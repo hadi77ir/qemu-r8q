@@ -19,8 +19,10 @@ previous attempt's real blocker. Selective ranged fetch
 (AES-128-ECB decrypt per 1-4 MiB HTTP Range chunk, parallel,
 resumable) fetched each component separately; every component's
 zip CRC32 verified against the central directory. No IMEI/serial
-was sent. HOME_CSC was not fetched (duplicate of CSC for our
-purposes; CSC carries the PIT).
+was sent. HOME_CSC was also fetched and verified (164,024,511 B,
+CRC32 `daa406b6`, sha256
+`64a2785b2fbad4f7c30729b4cce8fa85d26d767d097c8657d8fdb47b9c760e13`);
+CSC carries the PIT.
 
 | Component | Compressed fetched (B) | Tar size (B) | CRC32 | sha256 (tar) |
 |---|---:|---:|---|---|
@@ -121,28 +123,89 @@ on hardware, so zeros are the honest starting point.
 
 ## Bring-up stop points (verified runs, 2026-12-15)
 
-1. **PBL stub -> XBL_SEC (EL3)**: works. XBL_SEC sets SCR_EL3/
-   VBAR_EL3, own stack, reads PRNG at `0x791000` (ACK model:
-   config + status-ready + random data), then faults in its
-   MMU map code: data abort FAR=0 at ELR `0x146a1620`
-   (`ldr x8, [x20, w9, uxtw #3]`, page-table root x20 = 0),
-   i.e. a field of the fabricated PBL shared data (or a config
-   structure it points to) that should carry the page-table /
-   memory-region base is still zero. Its exception handler then
-   alignment-faults storing SCR_EL3 to `0x146abc2c`
-   (SCTLR_EL3 alignment check; handler assumes A=0). This is
-   the current exact stop for the faithful chain.
-2. **SBL1 direct entry (EL1, x0 = fabricated shared data)**:
-   runs main, copies shared data, then reaches the error/dump
-   path (`boot_dload_dump.c`) with a corrupted stack
-   (SP in text at `0x14838ac0`, undefined instruction from
-   overwritten code) -- a downstream consequence of missing
-   PBL/XBL_SEC-established state, not a separate bug to chase
-   before (1) is fixed.
-3. TZ/HYP/ABL/kernel/Android: not reached yet; no stage beyond
-   XBL_SEC has executed. ABL surface (UFS DXE, GOP at
-   `0x9c000000`, AVB, Odin) and kernel handoff remain ahead,
-   in that order.
+Run recipe (snapshot drives, stock binaries outside repo):
+
+```
+timeout 100 build/qemu-system-aarch64 \
+  -machine r8q,stock-boot=on,stock-entry=0x1469b000 -smp 1 -m 8G \
+  -kernel ~/workspace/ingredients/r8q-stock/bl/xbl.elf \
+  -drive file=.../luns-guid/lun0.img,format=raw,snapshot=on,if=none,id=lun0 \
+  -device ufs-lu,bus=ufs0,drive=lun0,lun=0   # ... lun1..lun3 likewise
+  -display none -serial none -monitor none \
+  -trace ufs_exec_scsi_cmd -d unimp,guest_errors,int -D run.log
+```
+
+SBL1 UART output is writes to the GENI window `0x00a90000+0x700`
+(4 ASCII bytes LE per write) in the `-d unimp` log; decode those
+to read the boot log. Boot to the current stop takes ~60-100 s
+host time under the shared-CPU limit; the error handler then
+loops, so timeout kill is expected.
+
+Verified stage by stage:
+
+1. **PBL stub -> XBL_SEC (EL3)**: works. Stub loads outer +
+   nested XBL_SEC ELF segments, fabricates shared data/info
+   struct (boot media = UFS), EL3 identity page tables
+   (TTBR0_EL3 `0x14610000`, MMU/caches on, MAIR/TCR set),
+   page-table pool, callback table and crypto ops (below).
+   XBL_SEC init tables complete and it `eret`s EL3 -> EL1 to
+   SBL1 `0x148157a8`, x0 = info struct `0x14609000`.
+   ACK models that got it there: PRNG (deterministic xorshift,
+   not real entropy), QFPROM/TCSR reading 0 (unfused/dev-like,
+   unverified), GCC (bit30 ones, PLL bit0 self-clear, bit31
+   only at `0x189004`), SMMU/xPU ID registers (plausible
+   values), LLCC bit7, SPMI arbiter/APID/EE, catch-all sparse
+   register file for unmodelled low MMIO.
+2. **PBL callbacks / crypto (bootrom scope)**: callback
+   `+0x148` returns `p_type == PT_LOAD` (segment-type byte);
+   `+0x120/+0x140/+0x150` return expected magics, `+0x128`
+   returns 0; other entries are still null. Crypto ops table
+   (info+0xf8) is a freestanding SHA-256/384/512
+   (`contrib/r8q/pbl-crypto.c`, blob at SRAM `0x14662000`), so
+   SMC215 hash verification of xbl_config passes. Authentication
+   is not hardware-faithful: magic callbacks and zero QFPROM
+   already weaken it.
+3. **SBL1 (EL1)**: works through clock/RPMh/GCC/SPMI init,
+   `boot_flash_init` over stock UFS LUNs (83 SCSI commands,
+   25 SMCs in the verified run), Auth Metadata,
+   `sbl1_xblconfig_init`, CDT (`Using default CDT`, Platform
+   ID 8), devcfg init, and PM device init: PMIC probe
+   (slaves 0,2,4 model 0x24 presets), PBS RAM image verify,
+   834 `PM_SET_VAL` PASS / 0 violations, `PBS_GET:0/1 =
+   0x5352`, `Device Init # SPMI Transn: 80499`,
+   `Driver Init # SPMI Transn: 275`.
+   Key fixes: Qualcomm GPT type GUIDs in the LUN builder
+   (SBL1 partition open is by type GUID), UFS pre-enabled
+   HCE/UCRDY, M-TX/M-RX FSM DME attributes, boot W-LUN alias,
+   device W-LUN TUR, minimal configuration descriptor, SPMI
+   APID status ones=1, (slave,peripheral,addr) PMIC register
+   file keyed by arbiter PPID mapping, PBS RAM behind
+   peripheral 0x70, host-time timer at 1/4 nominal 19.2 MHz.
+4. **Current exact stop**: `Error code 22000004 at
+   sbl1_hw.c Line 568`, call stack `14817278, 148362C0,
+   1483637C, 148368C8, 1481584C`, then
+   `sbl_error_handler FAIL: DDR not initialized` / hard-reset
+   loop. This is the PM stage after device init
+   (`0x1481feb0` -> `0x1481ed38` regulator/clock device
+   calls returning 4 = device not created). Peripheral
+   type/subtype presets that make the device scan create
+   regulator devices hang in the creator
+   (`0x14824948`, devcfg property 104 count 0 for PMIC
+   index 2), so the real PMIC model/peripheral map and
+   devcfg counts need modelling, not presets. DDR init,
+   TZ/HYP/ABL/kernel/Android have not run yet.
+5. **UFS race (known, unresolved)**: identical snapshot runs
+   nondeterministically fail earlier at
+   `boot_sdcc_coldplug.c` line 326/315 with 3 SMCs / 12 SCSI
+   commands (boot-LUN GPT reads only). Guest timer timeouts
+   race QEMU bottom-half/block completion under the
+   shared-CPU limit; synchronous doorbell/sendback was tried
+   and changed the failure (line 329, query errors), so it
+   was reverted. Rerun until SMC count > 3.
+
+TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
+(UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
+in that order, after PM/DDR.
 
 ## Locally verified LineageOS ingredients (outside repo)
 
