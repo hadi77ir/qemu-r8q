@@ -1,0 +1,55 @@
+# r8q additions for the Droidius host container.
+#
+# Layer over the existing droidius-host compose file, from that
+# directory:
+#
+#   docker compose -f docker-compose.yml \
+#                  -f /path/to/qemu-r8q/contrib/r8q/host/docker-compose.r8q.yml \
+#                  up -d --build
+#
+# Or fold these keys into docker-compose.yml by hand; see
+# ../HOST-BRINGUP.md for why each one is here.  Nothing here
+# publishes a port beyond loopback: reach VNC/gdb through the
+# Tailscale SSH tunnel, never directly.
+
+services:
+  droidius:
+    # GTK/SDL/VNC framebuffer sharing; default 64 MiB /dev/shm is
+    # tight for a 1080x2400 surface plus virgl.
+    shm_size: "1gb"
+    devices:
+      # Host GPU for egl-headless / virglrenderer (Venus probe,
+      # virtio-gpu-gl).  Remove if the host has no /dev/dri --
+      # compose fails to start when a listed device is absent.
+      - /dev/dri
+      # Host audio for -audiodev pa/alsa.  Same caveat: remove
+      # if absent; -audiodev wav/none need no device.
+      - /dev/snd
+      # Optional, uncomment when needed:
+      # - /dev/bus/usb   # Odin/fastboot gadget passthrough (later)
+      # - /dev/kvm       # useless for the aarch64 r8q guest on an
+      #                  # x86_64 host (TCG only); only for x86
+      #                  # guests sharing this container
+      # - /dev/net/tun   # tap networking; slirp needs nothing
+    # Device-node group access.  GIDs are host-specific: check
+    # `getent group render video audio` on the host and put the
+    # numeric GIDs here (group names resolve inside the container,
+    # whose /etc/group will not match the host).
+    # group_add:
+    #   - "105"  # render (example only)
+    #   - "44"   # video  (example only)
+    #   - "29"   # audio  (example only)
+    ports:
+      # QEMU VNC display (r8q panel + touch pointer), loopback only.
+      - "127.0.0.1:5900:5900"
+      # QEMU gdbstub (-s), loopback only.
+      - "127.0.0.1:1234:1234"
+    environment:
+      # Headless-first: VNC is the display path over Tailscale.
+      # For a local X11/Wayland session instead, mount the socket
+      # and set DISPLAY; see HOST-BRINGUP.md.
+      LIBGL_ALWAYS_SOFTWARE: "0"
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 16384
