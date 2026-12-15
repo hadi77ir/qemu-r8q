@@ -254,13 +254,44 @@ static void sm8250_pmic_init(void)
     if (!sm8250_pmic_init_done) {
         memset(sm8250_pmic_regs, 1, sizeof(sm8250_pmic_regs));
         for (slave = 0; slave < 6; slave += 2) {
+            /* Chip subtype @revid+5: PM8150 0x1e, PM8150B 0x20,
+             * PM8150L 0x1f (mainline qcom-spmi-pmic.c). */
+            static const uint8_t subtype[3] = { 0x1e, 0x20, 0x1f };
             sm8250_pmic_regs[slave][1][0x04] = 0x51;
-            sm8250_pmic_regs[slave][1][0x05] = 0x1e;
+            sm8250_pmic_regs[slave][1][0x05] = subtype[slave / 2];
             sm8250_pmic_regs[slave][10][0x04] = 0x01;
             sm8250_pmic_regs[slave][10][0x05] = 0x06;
             sm8250_pmic_regs[slave][0x70][0x00] = 0x00;
             sm8250_pmic_regs[slave][0x70][0x01] = 0x03;
             sm8250_pmic_regs[slave][0x70][0x04] = 0x16;
+        }
+        /*
+         * Regulator peripherals from SBL1's own scan bitmap
+         * (devcfg prop131, observed): PM8150 slave1 SMPS ctl
+         * triplets 0x14..0x2f step 3 (10 rails), LDO 0x40..0x51
+         * (18); PM8150L slave5 SMPS 0x14..0x29 step 3 (8),
+         * LDO 0x40..0x4a (11).  Types from mainline
+         * qcom_spmi-regulator.c: FTS SMPS 0x1c/0x08, LDO
+         * 0x04 (subtype current class, N600=0x04 placeholder).
+         * Hardware effect nullified: writes stick, reads ack.
+         */
+        {
+            static const struct { unsigned slave, smps, ldo; } pm[2] = {
+                { 1, 10, 18 }, { 5, 8, 11 },
+            };
+            unsigned i, j;
+            for (i = 0; i < 2; i++) {
+                for (j = 0; j < pm[i].smps; j++) {
+                    unsigned periph = 0x14 + j * 3;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x04] = 0x1c;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x05] = 0x08;
+                }
+                for (j = 0; j < pm[i].ldo; j++) {
+                    unsigned periph = 0x40 + j;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x04] = 0x04;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x05] = 0x04;
+                }
+            }
         }
         sm8250_pmic_regs[0][8][0x8c] = 0x10;
         sm8250_pmic_regs[0][8][0xda] = 0x04;
@@ -320,6 +351,61 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         if (s->regs && (offset + 0x18 + (len > 4 ? 4 : 0)) / 4 <
                         s->size / 4) {
             s->regs[(offset + 0x18 + (len > 4 ? 4 : 0)) / 4] = data;
+        }
+        if (addr == 0 && len == 7) {
+            /*
+             * Nullified devcfg counts (Augustus: nullify
+             * no-effect parts in QEMU), installed on first PM
+             * scan read: after XBL_SEC segment auth (patching
+             * earlier breaks boot_elf_loader auth), before the
+             * first regulator creator call.  Under default CDT
+             * (subtype 0, QFPROM unfused) devcfg fetch returns
+             * 0 for SMPS count (prop 102) / LDO count (104),
+             * creator assert-loops, DDR never reached.  Counts
+             * are hardware facts (scan bitmap + mainline
+             * inventory): PM8150 index0 10/18, PM8150L index2
+             * 8/11.  Stub answers only 102/104, else original
+             * prologue + fallthrough.  HYJ1 build, exact
+             * first-word match required.
+             */
+            static bool counts_installed;
+            if (!counts_installed) {
+                static const uint32_t stub[] = {
+                    0x7101981f, 0x540000a0, 0x7101a01f, 0x540001a0,
+                    0xa9be4ff4, 0x17fecec1,
+                    0x7100003f, 0x540000a0, 0x7100083f, 0x540000a0,
+                    0x52800000, 0xd65f03c0, 0x52800140, 0xd65f03c0,
+                    0x52800100, 0xd65f03c0,
+                    0x7100003f, 0x540000a0, 0x7100083f, 0x540000a0,
+                    0x52800000, 0xd65f03c0, 0x52800240, 0xd65f03c0,
+                    0x52800160, 0xd65f03c0,
+                };
+                uint32_t orig = 0, branch = 0x1401313b;
+                counts_installed = true;
+                physical_memory_read(0x1482a314ULL, &orig,
+                                     sizeof(orig));
+                if (orig == 0xa9be4ff4U) {
+                    physical_memory_write(0x14876800ULL, stub,
+                                          sizeof(stub));
+                    physical_memory_write(0x1482a314ULL, &branch,
+                                          sizeof(branch));
+                    qemu_log_mask(LOG_UNIMP,
+                        "spmi: devcfg PMIC count nullification "
+                        "installed (prop 102/104)\n");
+                } else {
+                    qemu_log_mask(LOG_UNIMP,
+                        "spmi: devcfg fetch orig=%#010x, "
+                        "nullification skipped\n", orig);
+                }
+            }
+            /* SBL1 PM peripheral scan read (devcfg prop131 bitmap). */
+            uint32_t map = sm8250_spmi_map[ch];
+            uint8_t *r = sm8250_pmic_reg(ch, 0);
+            qemu_log_mask(LOG_UNIMP,
+                "spmi-scan ch=%u slave=%u periph=%02x "
+                "b0=%02x b1=%02x type=%02x subtype=%02x\n",
+                ch, (map >> 16) & 0xf, (map >> 8) & 0xff,
+                r[0], r[1], r[4], r[5]);
         }
     }
     if (size == 4 && s->is_spmi_apid && (val & (1U << 26)) &&
