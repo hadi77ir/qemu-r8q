@@ -31,6 +31,40 @@ BLOCK = 4096
 GPT_ENTRIES = 128
 GPT_ENTRY_SIZE = 128
 TYPE_GUID = uuid.UUID("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")
+# Qualcomm boot partitions are found by SBL1 by GPT *type* GUID, not
+# by name: the GUID table in stock xbl.elf (SBL1) is, in order, xbl,
+# uefi/abl, tz, hyp, ddr, cdt, secdata, devcfg, apdp, ?, aop,
+# xbl_config, multiimgoem, multiimgqti, cpucp, ?, ?.  With every
+# partition typed Microsoft Basic Data, SBL1's first open
+# (partition id 27 -> multiimgoem) fails and boot stops at
+# boot_elf_loader.c:1359.  GUIDs below are Qualcomm's published
+# partition-label -> type-UUID mapping (Dragonwing partition-table
+# doc); the _a variants are the ones SBL1's table carries.  Samsung
+# partitions with no Qualcomm GUID keep Basic Data for now.
+TYPE_GUIDS = {k: uuid.UUID(v) for k, v in {
+    "xbl": "DEA0BA2C-CBDD-4805-B4F9-F428251C3E98",
+    "xbl_config": "5A325AE4-4276-B66D-0ADD-3494DF27706A",
+    "abl": "400FFDCD-22E0-47E7-9A23-F16ED9382388",
+    "tz": "A053AA7F-40B8-4B1C-BA08-2F68AC71A4F4",
+    "hyp": "E1A6A689-0C8D-4CC6-B4E8-55A4320FBD8A",
+    "ddr": "20A0C19C-286A-42FA-9CE7-F64C3226A794",
+    "secdata": "76CFC7EF-039D-4E2C-B81E-4DD8C2CB2A93",
+    "devcfg": "F65D4B16-343D-4E25-AAFC-BE99B6556A6D",
+    "apdp": "E6E98DA2-E22A-4D12-AB33-169E7DEAA507",
+    "aop": "D69E90A5-4CAB-0071-F6DF-AB977F141A7F",
+    "multiimgoem": "E126A436-757E-42D0-8D19-0F362F7A62B8",
+    "multiimgqti": "846C6F05-EB46-4C0A-A1A3-3648EF3F9D0E",
+    "keymaster": "A11D2A7C-D82A-4C2F-8A01-1805240E6626",
+    "uefisecapp": "BE8A7E08-1B7A-4CAE-993A-D5B7FB55B3C2",
+    "qupfw": "21D1219F-2ED1-4AB4-930A-41A16AE75F7F",
+    "devinfo": "65ADDCF4-0C5C-4D9A-AC2D-D90B5CBFCD03",
+    "spunvm": "E42E2B4C-33B0-429B-B1EF-D341C547022C",
+    "limits": "10A0C19C-516A-5444-5CE3-664C3226A794",
+    "logfs": "BC0330EB-3410-4951-A617-03898DBE3372",
+    "toolsfv": "97745ABA-135A-44C3-9ADC-05616173C24C",
+    "logdump": "5AF80809-AABB-4943-9168-CDFC38742598",
+    "persist": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+}.items()}
 NS = uuid.UUID("72685f71-0000-4000-8000-000000000001")
 
 def parse_pit(path):
@@ -196,7 +230,8 @@ def build_lun(lun, parts, dirs, out_path, userdata_blocks):
         name = p["name"].lower()
         uniq = uuid.uuid5(NS, f"r8q-stock:lun{lun}:{name}")
         struct.pack_into("<16s16sQQQ", entries, i * GPT_ENTRY_SIZE,
-                         TYPE_GUID.bytes_le, uniq.bytes_le,
+                         TYPE_GUIDS.get(name, TYPE_GUID).bytes_le,
+                         uniq.bytes_le,
                          p["start"], p["start"] + blocks - 1, 0)
         enc = name.encode("utf-16-le")
         entries[i * GPT_ENTRY_SIZE + 56:i * GPT_ENTRY_SIZE + 56 + len(enc)] = enc
