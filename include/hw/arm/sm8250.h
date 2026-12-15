@@ -1,0 +1,97 @@
+/*
+ * Qualcomm SM8250 (kona) SoC definitions, as used by the Samsung
+ * Galaxy S20 FE 5G (SM-G781B, "r8q") machine.
+ *
+ * Addresses and SPI numbers are taken from the r8q DTB-verified
+ * memory map in docs/system/arm/r8q-design-notes.md.  Anything in
+ * the "QEMU-only" window below is NOT part of the SM8250 address
+ * map; it exists so a mainline kernel can be developed against
+ * this machine before the real GENI UART / display / USB blocks
+ * are modelled.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef HW_ARM_SM8250_H
+#define HW_ARM_SM8250_H
+
+#include "hw/core/sysbus.h"
+#include "hw/intc/arm_gicv3_common.h"
+#include "qemu/units.h"
+#include "target/arm/cpu.h"
+
+#define TYPE_SM8250 "sm8250"
+OBJECT_DECLARE_SIMPLE_TYPE(Sm8250State, SM8250)
+
+enum {
+    SM8250_NUM_CPUS = 8,        /* 4x Cortex-A55 + 4x Cortex-A77 (Kryo 585) */
+    SM8250_NUM_LITTLE_CPUS = 4,
+    /*
+     * GICv3 num-irq, counting the 32 SGI/PPI lines.  The r8q DTB
+     * references SPIs up to 0x2a1 and the SM8250 MBI alias window
+     * covers SPIs 864-895, so expose the architectural maximum
+     * (GICV3_MAXIRQ) rather than trimming to the blocks modelled
+     * so far; unmodelled SPIs simply never fire.
+     */
+    SM8250_NUM_IRQS = 992,
+    SM8250_NUM_SPIS = SM8250_NUM_IRQS - GIC_INTERNAL,
+};
+
+/* DRAM: 8 GiB SKU; smaller -m values are accepted by the board. */
+#define SM8250_DRAM_BASE        0x80000000ULL
+#define SM8250_DRAM_SIZE_MAX    (8 * GiB)
+/* ABL continuous-splash framebuffer carveout inside DRAM. */
+#define SM8250_SPLASH_FB_BASE   0x9c000000ULL
+#define SM8250_SPLASH_FB_SIZE   0x2300000ULL
+
+/* GICv3 (DTB-verified).  Redistributors: 8 frames of 0x20000. */
+#define SM8250_GIC_DIST_BASE    0x17a00000ULL
+#define SM8250_GIC_REDIST_BASE  0x17a60000ULL
+
+/* UFS host controller: the boot device. */
+#define SM8250_UFS_BASE         0x1d84000ULL
+#define SM8250_UFS_SIZE         0x3000ULL
+#define SM8250_UFS_SPI          0x109
+
+/*
+ * QEMU-only development window.  This range is a gap in the
+ * DTB-verified map: DISPCC ends at 0x0af20000 and the PDC starts
+ * at 0x0b220000.  Nothing on real SM8250 hardware lives here;
+ * a production r8q DT must not describe these nodes, and a
+ * development DT must add them explicitly.
+ */
+#define SM8250_QEMU_DEV_BASE    0x0b100000ULL
+#define SM8250_VIRTIO_MMIO_BASE SM8250_QEMU_DEV_BASE
+#define SM8250_VIRTIO_MMIO_STRIDE 0x1000ULL
+#define SM8250_VIRTIO_MMIO_COUNT  8
+#define SM8250_VIRTIO_MMIO_SPI    0x300  /* SPIs 0x300..0x307 */
+#define SM8250_PL011_BASE \
+    (SM8250_QEMU_DEV_BASE + SM8250_VIRTIO_MMIO_COUNT * \
+     SM8250_VIRTIO_MMIO_STRIDE)          /* 0x0b108000 */
+#define SM8250_PL011_SPI        0x308
+
+struct Sm8250State {
+    SysBusDevice parent_obj;
+
+    ARMCPU cpu[SM8250_NUM_CPUS];
+    GICv3State gic;
+
+    /*
+     * GIC SPI input lines, indexed by SPI number (spi[n] is the
+     * line for DT "interrupts = <0 n 4>", INTID n + 32).  Kept
+     * here so board-level code (r8q peripherals) can wire stub
+     * devices without reaching into the GIC.
+     */
+    qemu_irq spi[SM8250_NUM_SPIS];
+
+    /*
+     * Expose EL2 to the guest.  Default false: the pragmatic
+     * stub boot chain enters the kernel at Non-secure EL1 with
+     * PSCI provided by QEMU's SMC emulation (standing in for
+     * PBL/TZ/HYP).  Set true to boot at EL2 instead (e.g. for
+     * KVM or EDK2-at-EL2 experiments).
+     */
+    bool guest_el2;
+};
+
+#endif /* HW_ARM_SM8250_H */

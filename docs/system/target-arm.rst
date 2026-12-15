@@ -97,6 +97,7 @@ Board-specific documentation
    arm/imx8m
    arm/orangepi
    arm/raspi
+   arm/r8q
    arm/collie
    arm/sx1
    arm/stellaris

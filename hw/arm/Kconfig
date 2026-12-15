@@ -648,6 +648,22 @@ config FSL_IMX8MM_EVK
     depends on TCG
     select FSL_IMX8MM
 
+config SM8250
+    bool
+    select ARM_GIC
+    select ARM_GICV3
+    select PL011
+    select UFS_SYSBUS
+    select UNIMP
+    select VIRTIO_MMIO
+
+config R8Q
+    bool
+    default y
+    depends on AARCH64
+    depends on TCG
+    select SM8250
+
 config TEGRA241_CMDQV
     bool
     depends on ARM_SMMUV3_ACCEL
