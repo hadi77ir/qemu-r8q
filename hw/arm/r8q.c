@@ -273,6 +273,30 @@ static void r8q_pbl_load(MachineState *machine)
         }
         memcpy(shared + 0x98, &info, sizeof(info));
     }
+    /*
+     * PBL callback table (info+0xd0, copied by XBL_SEC to
+     * 0x146abdb8): entries +0xf8/+0x100/+0x110 are called by
+     * the SMC 0x82000119 handler and must return 0x02ecb770.
+     * Point them at a tiny stub routine in SRAM; the real
+     * PBL services behind them are not modelled yet.
+     */
+    {
+        static const uint32_t stub[] = {
+            0x5296ee00U, /* mov w0, #0xb770 */
+            0x72a05d80U, /* movk w0, #0x2ec, lsl #16 */
+            0xd65f03c0U, /* ret */
+        };
+        uint64_t stub_addr = 0x14660000ULL;
+        uint64_t table = R8Q_PBL_SHARED_BASE + 0x5000;
+        static const int offs[] = { 0xf8, 0x100, 0x110 };
+        int i;
+
+        physical_memory_write(stub_addr, stub, sizeof(stub));
+        for (i = 0; i < ARRAY_SIZE(offs); i++) {
+            physical_memory_write(table + offs[i], &stub_addr,
+                                  sizeof(stub_addr));
+        }
+    }
     memcpy(shared + 0xd0, &sub, sizeof(sub));
     memcpy(shared + 0xe8, &scratch, sizeof(scratch));
     physical_memory_write(R8Q_PBL_SHARED_BASE, shared, sizeof(shared));

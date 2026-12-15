@@ -44,10 +44,6 @@ static const struct {
 } sm8250_unimp[] = {
     /* Clocks / power / pin control */
     { 0x0f000000, 0x1000000, "sm8250-tlmm" },
-    { 0x0c440000, 0x1100, "sm8250-spmi-arbiter" },
-    { 0x0c600000, 0x2000000, "sm8250-spmi-apid" },
-    { 0x0e600000, 0x100000, "sm8250-spmi-ee" },
-    { 0x0e700000, 0xa0000, "sm8250-spmi-ee2" },
     { 0x0c300000, 0x1000, "sm8250-aop-qmp-mailbox" },
     { 0x0b220000, 0x30000, "sm8250-pdc" },
     { 0x09200000, 0x1d0000, "sm8250-llcc" },
@@ -592,6 +588,21 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      */
     sm8250_ack_create(0x00a90000, 0x10000, "sm8250-qce",
                       0x003f0000U, false);
+    /*
+     * SPMI arbiter/APID/EE: XBL_SEC SMC handler programs APID
+     * ownership for all PIDs, then issues an EE command at
+     * +0x1ff80 and polls status at +0x1ff88.  Accept-and-
+     * complete: register files, EE status reads done (bit0).
+     * No PMIC register semantics yet.
+     */
+    sm8250_ack_create(0x0c440000, 0x1100, "sm8250-spmi-arbiter",
+                      0, false);
+    sm8250_ack_create(0x0c600000, 0x2000000, "sm8250-spmi-apid",
+                      0, false);
+    sm8250_ack_create(0x0e600000, 0x100000, "sm8250-spmi-ee",
+                      1U, false);
+    sm8250_ack_create(0x0e700000, 0xa0000, "sm8250-spmi-ee2",
+                      1U, false);
     /*
      * APSS/APCS clock window: SBL1 clock enable polls bit30
      * (and bit31) at 0x17c21000 after enabling a GCC branch;
