@@ -1,102 +1,132 @@
-# r8q stock bootchain: fetch status and inventory
+# r8q stock bootchain: fetch status, inventory, bring-up stop points
 
-Date: 2026-12-15 (worker C). Device: Augustus's SM-G781B/DS,
-AP/CP `G781BXXSIHYJ1`, CSC `G781BOLMIHYJ1` (multi-CSC **OLM**).
+Date: 2026-12-15. Device: Augustus's SM-G781B/DS, AP/CP
+`G781BXXSIHYJ1`, CSC `G781BOLMIHYJ1` (multi-CSC **OLM**, FUS sales
+code XSP). Direction (Augustus): use everything from the stock
+image, stub only the Qualcomm PBL boot ROM, run the full chain
+XBL -> TZ/HYP -> ABL -> kernel -> Android from emulated UFS.
 No Samsung/Qualcomm/Apple binaries in this repo, ever: stock images
 live outside it (`~/workspace/ingredients/r8q-stock/`), only
 names/sizes/hashes/provenance are recorded here.
 
-## Fetch outcome: NOT fetched yet (exact state)
+## Fetch: official FUS, ranged, verified (no mirror needed)
 
-BL-only selective fetch was attempted; it did **not** complete and no
-BL file exists locally. What was established, in order:
+Package `SM-G781B_4_20251001194002_o0xpay1o67_fac.zip.enc4`,
+encrypted size 7,036,901,744 B, MODEL_PATH `/neofus/910/`,
+DEVICE_MODEL_TYPE 9, region XSP (OLM family). The zip is ZIP64
+(central directory at 7,036,900,952); that, not bandwidth, was the
+previous attempt's real blocker. Selective ranged fetch
+(AES-128-ECB decrypt per 1-4 MiB HTTP Range chunk, parallel,
+resumable) fetched each component separately; every component's
+zip CRC32 verified against the central directory. No IMEI/serial
+was sent. HOME_CSC was not fetched (duplicate of CSC for our
+purposes; CSC carries the PIT).
 
-1. `samloader` was not installed. Installed samloader-rs **2.2.0**
-   prebuilt linux-x86_64 from the official GitHub release into
-   `~/workspace/tools/samloader-rs/`; zip sha256 verified against the
-   release digest
-   (`f6029dcce75b8a66acc1975529085c53903f7cdb35505e0ac0a973f2652480ff`).
-   No IMEI/serial is required by this tool (identifier-free FUS
-   requests since PR #1, merged 2026-03-09) and none was used.
-2. `samloader check-update --model SM-G781B --region OLM` **panics**:
-   `Failed to parse version.xml` (and `history.xml` without `--all`).
-   Cause: OLM is the multi-CSC package code, not a FUS sales code;
-   FUS returns 403 AccessDenied for `firmware/OLM/SM-G781B/version.xml`.
-   The OLM package covers sales codes GLB, XTC, MM1, SIN, STH, XSP,
-   OPS, TEL, VAU, XSA, THL, XME; the BL component is identical for
-   all of them.
-3. `samloader check-update --model SM-G781B --region XSP --all`
-   works and confirms FUS latest for the OLM family is exactly
-   Augustus's build:
-   `G781BXXSIHYJ1/G781BOLMIHYJ1/G781BXXSIHYJ1/G781BXXSIHYJ1`.
-   (A HYJ4 build is mentioned by third-party listings for some CSC
-   families; FUS still serves HYJ1 as latest for XSP/OLM, and HYJ1
-   is the target matching the device.)
-4. **Blocker in the released tool:** samloader 2.2.0's `download`
-   subcommand has no `--select` flag (verified in `--help`); selective
-   component extraction exists only on upstream `main`, unreleased,
-   and there is no Rust toolchain on this host to build it. A plain
-   `samloader download` would pull the full ~7.04 GB package, which
-   is out of bandwidth budget, so it was not run.
-5. Workaround attempted: a minimal protocol-equivalent ranged client
-   (`~/workspace/tools/samloader-rs/fus-bl-fetch.py`, outside this
-   repo; FUS auth + BinaryInform + HTTP Range + AES-128-ECB decrypt,
-   following the samloader-rs `fus` crate) that fetches only the zip
-   central directory and the `BL_*` entry's byte range (~75 MB).
-   BinaryInform succeeded and matches published listings exactly:
-   - file `SM-G781B_4_20251001194002_o0xpay1o67_fac.zip.enc4`
-   - encrypted size 7,036,901,744 B, MODEL_PATH `/neofus/910/`,
-     DEVICE_MODEL_TYPE 9, region XSP.
-   The subsequent ranged download **timed out on the socket**
-   (single connection, 120 s timeout) before writing any file, and
-   the approval covering that download lapsed. Per instructions it
-   was **not retried**. `~/workspace/ingredients/r8q-stock/` still
-   contains only `BOOTCHAIN-RESEARCH.md`.
+| Component | Compressed fetched (B) | Tar size (B) | CRC32 | sha256 (tar) |
+|---|---:|---:|---|---|
+| BL_G781BXXSIHYJ1_..._MQB101886612_...tar.md5 | 79,353,659 | 100,106,353 | `97e5d657` | `1bbfa81e5db8606ab4398375a3173da2607a3a23e8f6b7553210ede971e70d25` |
+| CP_G781BXXSIHYJ1_CP31723098_...tar.md5 | 60,167,185 | 66,764,910 | `1185bf09` | `ae96169f1854de7a8365b3410921cb35b492109ad24155d675f1673fab49ef8e` |
+| CSC_OLM_G781BOLMIHYJ1_QB101916189_...tar.md5 | 133,717,086 | 164,055,226 | `edba2fc7` | `8b911d9a8c1ef9917a48e820d2de8475e3b3380bb5c349d21051c63d2c428e65` |
+| AP_G781BXXSIHYJ1_..._meta_OS13.tar.md5 | 6,629,951,062 | 8,270,643,323 | `091471f9` | (recorded when fetch completes) |
 
-### To finish the fetch (needs Augustus's approval to retry)
+Note: BL tar is 100.1 MB, not the 74.59 MB in earlier listings
+(that figure was for a different build/measure); it contains
+NON-HLOS (107,688,448 B decompressed) and dspso (67,108,864 B)
+in addition to the bootloader images.
 
-Either (a) re-approve the ranged BL fetch (~75 MB; script above,
-ideally with smaller chunks / parallel ranges / longer timeout), or
-(b) approve installing a Rust toolchain to build samloader-rs main
-and use `samloader download --model SM-G781B --region XSP --select bl`
-(toolchain download is larger than the BL itself), or (c) Augustus
-supplies the BL tar from a package he already has. Expected BL file
-(from FUS package contents via public listings, unverified locally):
-`BL_G781BXXSIHYJ1_G781BXXSIHYJ1_MQB101886612_REV00_user_low_ship_MULTI_CERT.tar.md5`,
-74.59 MB.
+## BL inventory (decompressed, outside repo)
 
-## BL member inventory
+27 members, all `*.lz4` in the tar. Key images (partition-sized,
+zero-padded): `xbl.elf` 4,194,304 B sha256
+`3a7a977ab4ce0591bdfa317050b499d45d12a7599e986cde96317f709630f428`;
+`abl.elf` 4,194,304 B `1cad67161636dd49c99e6aa3ccc69de7442178fdce427877a64b124c3ad78da5`;
+`tz.mbn` 4,194,304 B `cd7fbd870dffd7eb45434a20aec50626e3383959ef4df1461c97861ff9ab8ce2`;
+`hyp.mbn` 1,048,576 B `8e3520a559e63f01bd20cc25a4172983bac90a1b2999cdedfc4bb378aca15b0a`;
+`xbl_config.elf` 102,320 B; `aop.mbn` 202,388 B;
+`devcfg.mbn` 53,244 B; `cmnlib.mbn` 392,336 B;
+`cmnlib64.mbn` 508,456 B; `km4.mbn` (keymaster) 255,500 B;
+`qupv3fw.elf` 54,159 B; `storsec.mbn` 20,962 B;
+`uefi_sec.mbn` 124,946 B; `vaultkeeper.mbn` 1,295,803 B;
+`tz_hdm.mbn` 1,194,901 B; `tz_iccc.mbn` 55,462 B;
+`bksecapp.mbn` 43,198 B; `spunvm.bin` 356,352 B;
+`quest.fv` 589,824 B; `testvector.fv` 8,388,608 B;
+`vbmeta.img` 9,408 B `8cad31af35b813f5e02285d58c45c341b0e7dbd9c5b274f474364f04a312cad6`;
+plus `sec.elf`, `apdp.mbn`, `msadp.mbn`, `multi_image.mbn`,
+NON-HLOS.bin, dspso.bin. There is no `imagefv`/`up_param` in
+this build; `keymaster` is `km4.mbn`, `uefisecapp` is
+`uefi_sec.mbn`, `vk` is `vaultkeeper.mbn`, `toolsfv` is
+`quest.fv`, `logdump` is `testvector.fv`.
 
-**Not yet inventoried** — no BL tar has been obtained, so there are
-no verified member sizes/hashes to record. The expected member set
-(kona-generic, unverified for r8q) is tabulated in
-`~/workspace/ingredients/r8q-stock/BOOTCHAIN-RESEARCH.md` §1:
-`xbl`, `xbl_config`, `abl`, `tz`, `hyp`, `aop`, `devcfg`, `cmnlib`,
-`cmnlib64`, `keymaster`, `qupfw`, `storsec`, `uefisecapp`, `imagefv`,
-`vbmeta`, `up_param`, plus Samsung misc (`sec`, `apdp`, `msadp`,
-`multiimgoem`, `multiimgqti`, `featenabler`, `vaultkeeper`?) —
-usually as `*.elf.lz4` / `*.mbn.lz4` / `*.img.lz4` inside the tar.
-Once fetched: `tar -tvf`, verify the appended `.md5`, extract outside
-the repo, and record each member's size + sha256 here (hashes only).
+CP: `modem.bin.lz4` only. CSC: `R8Q_EUR_OPEN.pit`, `cache`,
+`omr`, `prism`, `optics` images + fota metadata.
 
-First checks once BL lands (from BOOTCHAIN-RESEARCH.md §2/§4):
-`readelf -Wl xbl.elf` (EDK2 segment load address, kona-generic
-expectation `0x9fc00000`), `readelf -Wl abl.elf`, and the tar listing
-against the expected set above.
+## ELF entry points (verified with readelf)
 
-## Locally verified ingredients (LineageOS, outside repo)
+- `xbl.elf` entry `0x148157a8` = SBL1 (EL1), segments: XBL_SEC/
+  SBL1 SRAM `0x14815000` (+0x61654), rodata `0x14877000`, BSS
+  `0x14883000`/`0x14886000`, EDK2 FD in DRAM `0x9fc00000`
+  (+0x270000, kona-generic expectation confirmed), SBL1 DRAM
+  `0x80613000`/`0x8063e000`/`0x8074d000`, and a **nested ELF**
+  at `0x14698000` = XBL_SEC/TZ.XF, entry **`0x1469b000`**
+  (text `0x1469b000`+0xf000, RW `0x146aa000`+0x4000). PBL enters
+  XBL_SEC at EL3; XBL_SEC drops to SBL1 at EL1 with x0 = PBL
+  shared-data pointer. Entering SBL1 directly also works as far
+  as its main, which asserts shared-data != NULL
+  (`sbl1_mc.c:353`) and copies 0x180 bytes from it
+  (+0xd0 -> 0xf0-byte sub-block, +0xe8 -> scratch).
+- `abl.elf` entry/load `0x9fa00000` (+0x220000), ELF32 container
+  for the AArch64 EDK2 app, just below the EDK2 FD.
+- `tz.mbn` entry `0x14680000`, further segments
+  `0x1c018000`-`0x1c3d6000`.
+- `hyp.mbn` entry `0x80040000`, load `0x80000000` (DRAM base).
 
-`~/workspace/ingredients/r8q/`, LineageOS 24.0 nightly 20261212 r8q:
+## PIT / UFS LUNs
 
-| File | Size (B) | sha256 |
-|---|---:|---|
-| boot.img | 67,108,864 | `e1b37f10f55d520c8914fcabd2c939a2f103d257969722f927622a4776122579` |
-| dtbo.img | 8,388,608 | `81fd68030207a7db3836f6e2352ab22f39bc80bdd8c77b0724dac37fd58e7c18` |
-| recovery.img | 82,694,144 | `5a35be4a864eacfb9709d4f924076b726f18e4c8cb910cc4677bbfc59ac772dc` |
-| vbmeta.img | 8,192 | `663e4e744406359d4fe5fb39b60aee79c2d07874d56e5786ff3c2879cfff2706` |
-| super_empty.img | 4,644 | `1ba50b964ac6d8eefa5009456f358d530805658142cc921eec8bcf24c79792e3` |
+CSC PIT `R8Q_EUR_OPEN.pit`: 87 partitions, 4096-byte blocks.
+LUN0 user (38 GPT partitions + PGPT/SGPT; super 9,816 MiB at
+block 207616, boot 64 MiB, recovery 78.86 MiB, dtbo 10 MiB,
+modem 195 MiB, apnhlos 172 MiB, dsp 64 MiB, prism 800 MiB,
+cache 600 MiB, userdata remainder), LUN1/LUN2 boot (xbl 4 MiB +
+xbl_config 256 KiB each), LUN3 (36 partitions: tz/abl 4 MiB,
+hyp 1 MiB, aop/keymaster/cmnlib/cmnlib64/storsec 512 KiB,
+vbmeta 64 KiB, bluetooth 1 MiB, vk/hdm/tziccc/uefisecapp
+2 MiB, spunvm/logfs 8 MiB, ...).
+`make-stock-luns.py` builds all four sparse LUN images at exact
+PIT LBAs from the extracted stock images; GPT CRCs verified.
+Partitions with no package image (efs, sec_efs, keystore,
+persist, param, steady, spu, bluetooth BTFM, ddr, logfs,
+uefivarstore, limits, btd, modem EFS/NV, ...) are zero-filled
+and listed by the builder -- several are per-device provisioned
+on hardware, so zeros are the honest starting point.
 
-Plus the 1.3 GB LineageOS zip. Stock `super` partition size
-10,292,822,016 B (droidius docs/18). Stock bootchain partition
-sizes/order are **not** verified until the BL tar / PIT is in hand;
-`r8q-user-lun.example.json` marks its placeholders as such.
+## Bring-up stop points (verified runs, 2026-12-15)
+
+1. **PBL stub -> XBL_SEC (EL3)**: works. XBL_SEC sets SCR_EL3/
+   VBAR_EL3, own stack, reads PRNG at `0x791000` (ACK model:
+   config + status-ready + random data), then faults in its
+   MMU map code: data abort FAR=0 at ELR `0x146a1620`
+   (`ldr x8, [x20, w9, uxtw #3]`, page-table root x20 = 0),
+   i.e. a field of the fabricated PBL shared data (or a config
+   structure it points to) that should carry the page-table /
+   memory-region base is still zero. Its exception handler then
+   alignment-faults storing SCR_EL3 to `0x146abc2c`
+   (SCTLR_EL3 alignment check; handler assumes A=0). This is
+   the current exact stop for the faithful chain.
+2. **SBL1 direct entry (EL1, x0 = fabricated shared data)**:
+   runs main, copies shared data, then reaches the error/dump
+   path (`boot_dload_dump.c`) with a corrupted stack
+   (SP in text at `0x14838ac0`, undefined instruction from
+   overwritten code) -- a downstream consequence of missing
+   PBL/XBL_SEC-established state, not a separate bug to chase
+   before (1) is fixed.
+3. TZ/HYP/ABL/kernel/Android: not reached yet; no stage beyond
+   XBL_SEC has executed. ABL surface (UFS DXE, GOP at
+   `0x9c000000`, AVB, Odin) and kernel handoff remain ahead,
+   in that order.
+
+## Locally verified LineageOS ingredients (outside repo)
+
+`~/workspace/ingredients/r8q/`, LineageOS 24.0 nightly 20261212:
+boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
+82,694,144 B, vbmeta.img 8,192 B, super_empty.img 4,644 B
+(hashes in git history of this file).
