@@ -16,6 +16,7 @@
 #define HW_ARM_SM8250_H
 
 #include "hw/core/sysbus.h"
+#include "system/memory.h"
 #include "hw/intc/arm_gicv3_common.h"
 #include "qemu/units.h"
 #include "target/arm/cpu.h"
@@ -70,6 +71,20 @@ enum {
      SM8250_VIRTIO_MMIO_STRIDE)          /* 0x0b108000 */
 #define SM8250_PL011_SPI        0x308
 
+/*
+ * On-chip SRAM / secure memory, sized from the stock HYJ1 ELF
+ * segment maps (xbl.elf entry 0x148157a8, segments spanning
+ * 0x14698000..0x148c0000, xbl_config at 0x148d0000; tz.mbn entry
+ * 0x14680000 with segments in 0x1c018000..0x1c438000).  PBL loads
+ * XBL here before DDR exists; TZ keeps its secure region at
+ * 0x1c000000.  Both are plain RAM in this model (no xPU firewall
+ * enforcement yet -- NS code can reach them, unlike hardware).
+ */
+#define SM8250_SRAM_BASE        0x14600000ULL
+#define SM8250_SRAM_SIZE        0x00300000ULL
+#define SM8250_TZ_RAM_BASE      0x1c000000ULL
+#define SM8250_TZ_RAM_SIZE      0x00800000ULL
+
 struct Sm8250State {
     SysBusDevice parent_obj;
 
@@ -92,6 +107,16 @@ struct Sm8250State {
      * KVM or EDK2-at-EL2 experiments).
      */
     bool guest_el2;
+    /*
+     * Stock boot chain: EL3+EL2 present (XBL_SEC/TZ at EL3, QHEE
+     * hyp at EL2), GIC security extensions on, secondary CPUs
+     * start powered off for the firmware to release.  Set by the
+     * board's stock-boot property; the PBL stub is the board
+     * loading xbl.elf segments and entering at its ELF entry.
+     */
+    bool secure;
+    MemoryRegion sram;    /* IMEM/OCMEM window holding XBL/TZ */
+    MemoryRegion tz_ram;  /* TZ secure-memory window */
 };
 
 #endif /* HW_ARM_SM8250_H */

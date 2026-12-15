@@ -22,6 +22,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/unimp.h"
+#include "qemu/log.h"
 #include "hw/virtio/virtio-mmio.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -42,13 +43,11 @@ static const struct {
     const char *name;
 } sm8250_unimp[] = {
     /* Clocks / power / pin control */
-    { 0x00100000, 0x1f0000, "sm8250-gcc" },
     { 0x0f000000, 0x1000000, "sm8250-tlmm" },
     { 0x0c440000, 0x1100, "sm8250-spmi-arbiter" },
     { 0x0c600000, 0x2000000, "sm8250-spmi-apid" },
     { 0x0e600000, 0x100000, "sm8250-spmi-ee" },
     { 0x0e700000, 0xa0000, "sm8250-spmi-ee2" },
-    { 0x18200000, 0x30000, "sm8250-rpmh-rsc" }, /* 3 windows of 0x10000 */
     { 0x0c300000, 0x1000, "sm8250-aop-qmp-mailbox" },
     { 0x0b220000, 0x30000, "sm8250-pdc" },
     { 0x09200000, 0x1d0000, "sm8250-llcc" },
@@ -59,8 +58,7 @@ static const struct {
     { 0x03d90000, 0x9000, "sm8250-gpucc" },
     { 0x0af00000, 0x20000, "sm8250-dispcc" },
     /* Security / boot state */
-    { 0x00780000, 0x5000, "sm8250-qfprom" },
-    { 0x146bf000, 0x1000, "sm8250-imem" },
+    /* IMEM is inside the SRAM RAM window, see sm8250.h */
     { 0x17c10000, 0x1000, "sm8250-watchdog" },
     /* Inter-processor / remoteproc plumbing (SLPI, modem, ...) */
     { 0x00408000, 0x1000, "sm8250-ipcc" },
@@ -82,7 +80,6 @@ static const struct {
     { 0x03d00000, 0x40000, "sm8250-kgsl-gpu" },
     { 0x03da0000, 0x10000, "sm8250-gpu-smmu" },
     /* IOMMU / crypto / modem data path */
-    { 0x15000000, 0x100000, "sm8250-apps-smmu" },
     { 0x01dc4000, 0x1c000, "sm8250-qce2" }, /* trimmed at qce base */
     { 0x01de0000, 0x20000, "sm8250-qce" },
     { 0x01e00000, 0x10000, "sm8250-ipa" }, /* nominal window */
@@ -96,6 +93,247 @@ static const struct {
     { 0x60000000, 0x1000000, "sm8250-pcie0-config" },
     { 0x64000000, 0x1000000, "sm8250-pcie2-config" },
 };
+
+
+/*
+ * ACK register-file model for SM8250 blocks the stock boot chain
+ * polls: writes are stored, reads return the stored value ORed
+ * with a per-block "ones" mask (status/lock/ready bits that read
+ * as complete).  This is deliberately not register-accurate; each
+ * block promoted here was observed blocking XBL_SEC/SBL1/TZ/ABL
+ * or the kernel, and the mask records exactly the bits that
+ * stage polls.  Accesses log under LOG_UNIMP like the stubs.
+ *
+ * PRNG (0x791000, observed in XBL_SEC): +0x100 config (0xcccc),
+ * +0x104 enable (2), +0x04 status bit0 = data ready, +0x00 data.
+ * Modelled with a deterministic xorshift so runs reproduce; this
+ * is NOT a source of real entropy for keys.
+ */
+#define TYPE_SM8250_ACK "sm8250-ack"
+OBJECT_DECLARE_SIMPLE_TYPE(Sm8250AckState, SM8250_ACK)
+
+struct Sm8250AckState {
+    SysBusDevice parent_obj;
+    MemoryRegion iomem;
+    uint32_t *regs;
+    GHashTable *sparse; /* register file for catch-all windows */
+    uint32_t size;
+    uint32_t ones;
+    uint32_t prng_state;
+    bool is_prng;
+    bool smmu_idr;
+    bool is_timer;
+    bool self_clear_bit0;
+    bool is_rpmh;
+    bool is_gcc;
+    uint32_t timer_count;
+    char *name;
+};
+
+static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
+{
+    Sm8250AckState *s = opaque;
+    uint32_t val;
+
+    if (s->is_prng && offset == 0) {
+        uint32_t x = s->prng_state;
+
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        s->prng_state = x;
+        val = x;
+    } else if (s->is_prng && offset == 4) {
+        val = 1; /* data ready */
+    } else if (s->is_gcc && offset == 0x89004) {
+        val = (s->regs[offset / 4] | s->ones | 0x80000000U);
+    } else if (s->is_timer && offset == 0x1000) {
+        /*
+         * APSS timer count SBL1 delay loops poll at 0x17c21000;
+         * advance fast so udelay() terminates, keep bit30/31 set
+         * for the clock-enable poll on the same register.
+         */
+        s->timer_count += 0x10000;
+        val = 0xc0000000U | (s->timer_count & 0x3fffffffU);
+    } else if (s->is_prng && offset == 0x140) {
+        val = 1u << 25; /* SBL1 polls ready, bit26 = error */
+    } else if (s->smmu_idr && offset == 0x9044) {
+        /* LLCC status bit7 SBL1 polls at 0x88e7044. */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 0x80U;
+    } else if (s->smmu_idr && offset >= 0x3ec && offset <= 0x3fc &&
+               !(s->regs && s->regs[offset / 4])) {
+        /*
+         * SMMU/xPU ID registers XBL_SEC parses at base+0x3ec..:
+         * +0x3f8 low bits = version 2, bits16.. = context banks-1;
+         * +0x3ec low byte = stream IDs-1.  Plausible SM8250 values.
+         */
+        static const uint32_t idr[5] = {
+            0x0000003f, 0x00000000, 0x003f003f, 0x003f0002, 0x00000000
+        };
+
+        val = idr[(offset - 0x3ec) / 4];
+    } else if (s->regs && offset / 4 < s->size / 4) {
+        val = s->regs[offset / 4] | s->ones;
+    } else if (s->sparse) {
+        val = GPOINTER_TO_UINT(g_hash_table_lookup(
+                  s->sparse, GUINT_TO_POINTER((guint)(offset / 4)))) |
+              s->ones;
+    } else {
+        val = s->ones;
+    }
+    qemu_log_mask(LOG_UNIMP, "%s: read  %#06" HWADDR_PRIx " -> %#010x\n",
+                  s->name, offset, val);
+    return val;
+}
+
+static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
+                             unsigned size)
+{
+    Sm8250AckState *s = opaque;
+
+    qemu_log_mask(LOG_UNIMP, "%s: write %#06" HWADDR_PRIx " <- %#010" PRIx64
+                  "\n", s->name, offset, val);
+    if (s->regs && offset / 4 < s->size / 4) {
+        if (size == 8) {
+            s->regs[offset / 4] = val;
+            if (offset / 4 + 1 < s->size / 4) {
+                s->regs[offset / 4 + 1] = val >> 32;
+            }
+        } else if (size == 4) {
+            s->regs[offset / 4] = val;
+            if (s->self_clear_bit0) {
+                /* GCC PLL update trigger bit0 self-clears. */
+                s->regs[offset / 4] &= ~1U;
+            }
+            if (s->is_rpmh && (offset & 0xfff) == 0x28 && (val & 1)) {
+                /*
+                 * RPMh TCS trigger: accept-and-complete, set
+                 * completion bit29 in the TCS status register
+                 * SBL1 polls (observed at 0x18280000).
+                 */
+                s->regs[(offset & ~0xfffull) / 4] |= 1U << 29;
+            }
+        } else {
+            uint32_t mask = (1u << (size * 8)) - 1;
+            int shift = (offset & 3) * 8;
+
+            s->regs[offset / 4] = (s->regs[offset / 4] &
+                                   ~(mask << shift)) |
+                                  ((uint32_t)val << shift);
+        }
+    } else if (s->sparse) {
+        /*
+         * Catch-all window: sparse register file so stock code
+         * that writes a control register and verifies readback
+         * (e.g. XBL_SEC SMMU/xPU config at 0x1dc1010) succeeds
+         * for blocks not yet promoted to a named ACK model.
+         */
+        guint key = (guint)(offset / 4);
+        uint32_t cur = GPOINTER_TO_UINT(g_hash_table_lookup(
+                           s->sparse, GUINT_TO_POINTER(key)));
+
+        if (size == 8) {
+            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
+                                GUINT_TO_POINTER((guint)val));
+            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key + 1),
+                                GUINT_TO_POINTER((guint)(val >> 32)));
+        } else if (size == 4) {
+            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
+                                GUINT_TO_POINTER((guint)val));
+        } else {
+            uint32_t mask = (1u << (size * 8)) - 1;
+            int shift = (offset & 3) * 8;
+
+            cur = (cur & ~(mask << shift)) | ((uint32_t)val << shift);
+            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
+                                GUINT_TO_POINTER(cur));
+        }
+    }
+}
+
+static const MemoryRegionOps sm8250_ack_ops = {
+    .read = sm8250_ack_read,
+    .write = sm8250_ack_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void sm8250_ack_realize(DeviceState *dev, Error **errp)
+{
+    Sm8250AckState *s = SM8250_ACK(dev);
+
+    /* Catch-all windows get a sparse register file instead. */
+    s->regs = s->size <= 0x1000000 ? g_new0(uint32_t, s->size / 4) : NULL;
+    if (!s->regs) {
+        s->sparse = g_hash_table_new(g_direct_hash, g_direct_equal);
+    }
+    s->prng_state = 0x9e3779b9;
+    memory_region_init_io(&s->iomem, OBJECT(dev), &sm8250_ack_ops, s,
+                          s->name, s->size);
+    sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
+}
+
+static const Property sm8250_ack_properties[] = {
+    DEFINE_PROP_UINT32("size", Sm8250AckState, size, 0x1000),
+    DEFINE_PROP_UINT32("ones", Sm8250AckState, ones, 0),
+    DEFINE_PROP_BOOL("prng", Sm8250AckState, is_prng, false),
+    DEFINE_PROP_BOOL("smmu-idr", Sm8250AckState, smmu_idr, false),
+    DEFINE_PROP_BOOL("timer", Sm8250AckState, is_timer, false),
+    DEFINE_PROP_BOOL("self-clear-bit0", Sm8250AckState,
+                     self_clear_bit0, false),
+    DEFINE_PROP_BOOL("rpmh", Sm8250AckState, is_rpmh, false),
+    DEFINE_PROP_BOOL("gcc", Sm8250AckState, is_gcc, false),
+    DEFINE_PROP_STRING("ack-name", Sm8250AckState, name),
+};
+
+static void sm8250_ack_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    dc->realize = sm8250_ack_realize;
+    dc->desc = "SM8250 ACK register-file stub";
+    dc->user_creatable = false;
+    device_class_set_props(dc, sm8250_ack_properties);
+}
+
+static const TypeInfo sm8250_ack_info = {
+    .name = TYPE_SM8250_ACK,
+    .parent = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(Sm8250AckState),
+    .class_init = sm8250_ack_class_init,
+};
+
+static void sm8250_ack_create_prio(hwaddr base, uint32_t size,
+                                   const char *name, uint32_t ones,
+                                   bool is_prng, int priority)
+{
+    DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+    qdev_prop_set_uint32(dev, "size", size);
+    qdev_prop_set_uint32(dev, "ones", ones);
+    qdev_prop_set_bit(dev, "prng", is_prng);
+    object_property_set_str(OBJECT(dev), "ack-name", name, &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 0, base, priority);
+}
+
+static void sm8250_ack_create(hwaddr base, uint32_t size, const char *name,
+                              uint32_t ones, bool is_prng)
+{
+    sm8250_ack_create_prio(base, size, name, ones, is_prng, 0);
+}
+
+static void sm8250_smmu_ack_create(hwaddr base, const char *name)
+{
+    DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+    qdev_prop_set_uint32(dev, "size", 0x10000);
+    qdev_prop_set_bit(dev, "smmu-idr", true);
+    object_property_set_str(OBJECT(dev), "ack-name", name, &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, base);
+}
 
 static const char *sm8250_cpu_type(int index)
 {
@@ -165,11 +403,18 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
          */
         if (object_property_find(OBJECT(&s->cpu[i]), "has_el3")) {
             object_property_set_bool(OBJECT(&s->cpu[i]), "has_el3",
-                                     false, &error_abort);
+                                     s->secure, &error_abort);
         }
         if (object_property_find(OBJECT(&s->cpu[i]), "has_el2")) {
             object_property_set_bool(OBJECT(&s->cpu[i]), "has_el2",
-                                     s->guest_el2, &error_abort);
+                                     s->secure || s->guest_el2,
+                                     &error_abort);
+        }
+        if (s->secure && i > 0) {
+            /* Firmware (XBL/TZ) releases secondaries, as on HW. */
+            object_property_set_bool(OBJECT(&s->cpu[i]),
+                                     "start-powered-off", true,
+                                     &error_abort);
         }
         if (!qdev_realize(DEVICE(&s->cpu[i]), NULL, errp)) {
             return;
@@ -183,8 +428,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
 
         qdev_prop_set_uint32(gicdev, "num-cpu", ms->smp.cpus);
         qdev_prop_set_uint32(gicdev, "num-irq", SM8250_NUM_IRQS);
-        /* No secure world in the stub chain: all IRQs Non-secure. */
-        qdev_prop_set_bit(gicdev, "has-security-extensions", false);
+        /* Security extensions only for the stock chain. */
+        qdev_prop_set_bit(gicdev, "has-security-extensions", s->secure);
         qlist_append_int(redist_region_count, ms->smp.cpus);
         qdev_prop_set_array(gicdev, "redist-region-count",
                             redist_region_count);
@@ -274,6 +519,129 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                            s->spi[SM8250_PL011_SPI]);
     }
 
+    /* On-chip SRAM (XBL/TZ load window) + TZ secure memory. */
+    memory_region_init_ram(&s->sram, OBJECT(dev), "sm8250-sram",
+                           SM8250_SRAM_SIZE, &error_fatal);
+    memory_region_add_subregion(get_system_memory(), SM8250_SRAM_BASE,
+                                &s->sram);
+    memory_region_init_ram(&s->tz_ram, OBJECT(dev), "sm8250-tz-ram",
+                           SM8250_TZ_RAM_SIZE, &error_fatal);
+    memory_region_add_subregion(get_system_memory(), SM8250_TZ_RAM_BASE,
+                                &s->tz_ram);
+
+
+    /*
+     * Catch-all ACK over the low SoC MMIO space at overlap
+     * priority -1000: unmodelled blocks log and read as 0 instead
+     * of external-aborting the stock chain.  Real models and the
+     * named ACK blocks below (priority 0) win over it.  Promote
+     * a block out of the catch-all when a stage polls a status
+     * bit in it; the log is the spec.
+     */
+    sm8250_ack_create_prio(0x00000000, 0x20000000, "sm8250-mmio-ack",
+                           0, false, -1000);
+
+    /* Blocks the stock chain polls: ACK models (see above). */
+    sm8250_ack_create_prio(0x00791000, 0x1000, "sm8250-prng", 0, true, 1);
+    /* SBL1 uses the second PRNG instance at 0x793000. */
+    sm8250_ack_create_prio(0x00793000, 0x1000, "sm8250-prng2", 0, true, 1);
+    /* QFPROM: fuse reads return 0 (unfused/dev) for now. */
+    sm8250_ack_create(0x00780000, 0x5000, "sm8250-qfprom", 0, false);
+    /* TCSR/misc window XBL_SEC probes at 0x1fc2000/0x1fc4000. */
+    sm8250_ack_create(0x01fc0000, 0x10000, "sm8250-tcsr", 0, false);
+    /*
+     * GCC: XBL_SEC clock init polls bit31 (PLL lock) at
+     * 0x189004 only; SBL1 clock enable polls bit30 at the GCC
+     * base and branch enable polls bit31 clear at CBCRs such
+     * as 0x1710004, so bit31 must not read as always set.
+     * Register file preserves the rest of each RMW.
+     */
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x1f0000);
+        qdev_prop_set_uint32(dev, "ones", 0x40000000U);
+        qdev_prop_set_bit(dev, "self-clear-bit0", true);
+        qdev_prop_set_bit(dev, "gcc", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-gcc", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x00100000);
+    }
+    /*
+     * 0x09080010: XBL_SEC writes 0xf and requires readback of
+     * the low nibble (LLCC/config enable); register file only.
+     */
+    sm8250_ack_create(0x09080000, 0x10000, "sm8250-cfg-0908", 0, false);
+    /*
+     * LLCC/system-cache status windows SBL1 polls bit7 at
+     * 0xff1044 and 0x88e7044 during clock/cache init.
+     */
+    sm8250_ack_create(0x00ff0000, 0x10000, "sm8250-llcc0",
+                      0x80U, false);
+    /* 0x88e7044 is inside the 0x88de000 SMMU ACK window. */
+    /*
+     * 0x3c00000 window: SBL1 polls bit31 at base and bit0 at
+     * +0x8028 during clock/cache init.
+     */
+    sm8250_ack_create(0x03c00000, 0x100000, "sm8250-3c00",
+                      0x80000001U, false);
+    /*
+     * Crypto/QCE window at 0xa90000: SBL1 reads available
+     * FIFO space from bits14.. at +0xe24; report plenty.
+     */
+    sm8250_ack_create(0x00a90000, 0x10000, "sm8250-qce",
+                      0x003f0000U, false);
+    /*
+     * APSS/APCS clock window: SBL1 clock enable polls bit30
+     * (and bit31) at 0x17c21000 after enabling a GCC branch;
+     * read both as locked/on.
+     */
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x20000);
+        qdev_prop_set_uint32(dev, "ones", 0xc0000000U);
+        qdev_prop_set_bit(dev, "timer", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-apss-clk", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x17c20000);
+    }
+    /*
+     * RPMh RSC at 0x18200000 (TCS windows at +0x80000 etc.):
+     * accept-and-complete ACK, see write handler.
+     */
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x100000);
+        qdev_prop_set_bit(dev, "rpmh", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-rpmh", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x18200000);
+    }
+    /*
+     * SMMU/xPU blocks XBL_SEC configures from its table
+     * (bases observed in stock XBL_SEC, HYJ1): ACK + ID regs.
+     */
+    {
+        static const hwaddr smmu_bases[] = {
+            0x01dc1000, 0x0078e000, 0x088de000, 0x00614000,
+            0x06086000, 0x0061c000, 0x01522000, 0x0962e000,
+            0x090b2000, 0x003fe000, 0x00616000, 0x0eff0000,
+            0x01520000, 0x01524000, 0x0c290000, 0x004fe000,
+            0x002f0000, 0x001f8000, 0x001f0000,
+            0x15000000, 0x01dc0000,
+        };
+        int j;
+
+        for (j = 0; j < ARRAY_SIZE(smmu_bases); j++) {
+            sm8250_smmu_ack_create(smmu_bases[j], "sm8250-smmu-ack");
+        }
+    }
+
     /* Everything else on the SoC: log, don't abort. */
     for (i = 0; i < ARRAY_SIZE(sm8250_unimp); i++) {
         create_unimplemented_device(sm8250_unimp[i].name,
@@ -284,6 +652,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
 
 static const Property sm8250_properties[] = {
     DEFINE_PROP_BOOL("guest-el2", Sm8250State, guest_el2, false),
+    DEFINE_PROP_BOOL("secure", Sm8250State, secure, false),
 };
 
 static void sm8250_class_init(ObjectClass *oc, const void *data)
@@ -298,6 +667,7 @@ static void sm8250_class_init(ObjectClass *oc, const void *data)
 }
 
 static const TypeInfo sm8250_types[] = {
+    sm8250_ack_info,
     {
         .name = TYPE_SM8250,
         .parent = TYPE_SYS_BUS_DEVICE,
