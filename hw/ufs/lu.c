@@ -336,6 +336,10 @@ static UfsReqResult ufs_emulate_scsi_cmd(UfsLu *lu, UfsRequest *req)
             scsi_status = GOOD;
         }
         break;
+    case TEST_UNIT_READY:
+        /* W-LUNs are always ready (SBL1 TURs the device W-LUN). */
+        scsi_status = GOOD;
+        break;
     case REQUEST_SENSE:
         /* Just return no sense data */
         len = scsi_build_sense_buf(outbuf, sizeof(outbuf), SENSE_CODE(NO_SENSE),

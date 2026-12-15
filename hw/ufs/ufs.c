@@ -434,6 +434,9 @@ static uint32_t ufs_uic_dme_get_value(uint16_t attr_id)
         return 4;
     case UFS_ATTR_PA_PWRMODE:
         return (1 << 4) | 1;
+    case 0x0041: /* M-TX FSM state: HIBERN8 */
+    case 0x00c1: /* M-RX FSM state: HIBERN8 */
+        return 1;
     default:
         return 0;
     }
@@ -1157,7 +1160,20 @@ static UfsReqResult ufs_exec_scsi_cmd(UfsRequest *req)
         lu = &u->dev_wlu;
         break;
     case UFS_UPIU_BOOT_WLUN:
-        lu = &u->boot_wlu;
+        /*
+         * Boot W-LUN aliases the enabled boot LU (bBootLunEn
+         * 1 = boot A = LU 1, 2 = boot B = LU 2 in the r8q
+         * layout); fall back to LU 1 when unset, as PBL booted
+         * from it.  Only if no boot LU is attached does the
+         * stub W-LUN answer (and fail data commands).
+         */
+        if (u->attributes.boot_lun_en == 2 && u->lus[2]) {
+            lu = u->lus[2];
+        } else if (u->lus[1]) {
+            lu = u->lus[1];
+        } else {
+            lu = &u->boot_wlu;
+        }
         break;
     case UFS_UPIU_RPMB_WLUN:
         lu = &u->rpmb_wlu;
@@ -1986,6 +2002,27 @@ static QueryRespCode ufs_read_desc(UfsRequest *req)
         memcpy(&req->rsp_upiu.qr.data, &u->device_desc, sizeof(u->device_desc));
         status = UFS_QUERY_RESULT_SUCCESS;
         break;
+    case UFS_QUERY_DESC_IDN_CONFIGURATION:
+        /*
+         * Minimal configuration descriptor: header plus eight
+         * 26-byte LU config entries (0xE6 total).  Boot enable
+         * set, LU 0-3 enabled as in the r8q layout; SBL1 reads
+         * this to confirm boot LU configuration.
+         */
+        memset(&req->rsp_upiu.qr.data, 0, 0xe6);
+        req->rsp_upiu.qr.data[0] = 0xe6;
+        req->rsp_upiu.qr.data[1] = UFS_QUERY_DESC_IDN_CONFIGURATION;
+        req->rsp_upiu.qr.data[3] = 1; /* bBootEnable */
+        req->rsp_upiu.qr.data[5] = 1; /* bInitPowerMode: active */
+        req->rsp_upiu.qr.data[6] = 0x7f; /* bHighPriorityLUN */
+        for (int i = 0; i < 4; i++) {
+            uint8_t *lu = &req->rsp_upiu.qr.data[0x16 + i * 0x1a];
+
+            lu[0] = 1; /* bLUEnable */
+            lu[1] = (i == 1 || i == 2) ? 1 : 0; /* bBootLunID-ish */
+        }
+        status = UFS_QUERY_RESULT_SUCCESS;
+        break;
     case UFS_QUERY_DESC_IDN_UNIT:
         status = ufs_read_unit_desc(req);
         break;
@@ -2656,6 +2693,18 @@ static void ufs_init_hc(UfsHc *u)
         }
     }
     u->reg.ver = UFS_SPEC_VER;
+    if (u->params.pre_enabled) {
+        /*
+         * Boot ROM already enabled the controller and brought the
+         * link up to load the bootloader; SBL1 polls HCS.UCRDY
+         * before ever writing HCE.
+         */
+        u->reg.hce = FIELD_DP32(u->reg.hce, HCE, HCE, 1);
+        u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, UCRDY, 1);
+        u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, DP, 1);
+        u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, UTRLRDY, 1);
+        u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, UTMRLRDY, 1);
+    }
 
     memset(&u->device_desc, 0, sizeof(DeviceDescriptor));
     u->device_desc.length = sizeof(DeviceDescriptor);

@@ -105,6 +105,7 @@ typedef struct UfsParams {
     uint8_t mcq_maxq; /* MCQ Maximum number of Queues */
     uint32_t wb_max_size; /* WB Maximum allocation units */
     uint32_t wb_min_size; /* WB Minimum allocation units */
+    bool pre_enabled; /* HCE/UCRDY already set (boot ROM left it on) */
 } UfsParams;
 
 /*
@@ -340,7 +341,8 @@ static inline bool is_wlun(uint8_t lun)
     DEFINE_PROP_UINT32("wb-max-size", _state, hc.params.wb_max_size,      \
                        0x400),                                            \
     DEFINE_PROP_UINT32("wb-min-size", _state, hc.params.wb_min_size,      \
-                       0x100),
+                       0x100),                                            \
+    DEFINE_PROP_BOOL("pre-enabled", _state, hc.params.pre_enabled, false),
 
 /*
  * Common realize/unrealize/class-init for the wrappers.  The wrapper

@@ -69,7 +69,6 @@ static const struct {
     { 0x08804000, 0x1000, "sm8250-sdhci" },
     { 0x0a600000, 0x100000, "sm8250-usb0-dwc3" },
     { 0x0a800000, 0x100000, "sm8250-usb1-dwc3" },
-    { 0x01d87000, 0xe00, "sm8250-ufs-phy" },
     { 0x01d90000, 0x8000, "sm8250-ufs-ice" },
     /* Display / GPU / camera-adjacent */
     { 0x0ae00000, 0x84208, "sm8250-mdss" }, /* incl. DSI ctrl/PHY */
@@ -149,8 +148,15 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * advance fast so udelay() terminates, keep bit30/31 set
          * for the clock-enable poll on the same register.
          */
-        s->timer_count += 0x10000;
-        val = 0xc0000000U | (s->timer_count & 0x3fffffffU);
+        /*
+         * SBL1 get_timestamp() requires two consecutive reads to
+         * agree (stable sample), so advance in steps: same value
+         * for 16 reads, then jump.  A per-read increment loops
+         * forever in that sampler.
+         */
+        s->timer_count++;
+        val = s->ones |
+              (((s->timer_count >> 4) * 0x100U) & 0x3fffffffU);
     } else if (s->is_prng && offset == 0x140) {
         val = 1u << 25; /* SBL1 polls ready, bit26 = error */
     } else if (s->smmu_idr && offset == 0x9044) {
@@ -177,8 +183,10 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
     } else {
         val = s->ones;
     }
-    qemu_log_mask(LOG_UNIMP, "%s: read  %#06" HWADDR_PRIx " -> %#010x\n",
-                  s->name, offset, val);
+    if (!(s->is_timer && offset == 0x1000)) {
+        qemu_log_mask(LOG_UNIMP, "%s: read  %#06" HWADDR_PRIx
+                      " -> %#010x\n", s->name, offset, val);
+    }
     return val;
 }
 
@@ -487,6 +495,10 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         DeviceState *ufs = qdev_new("sysbus-ufs");
 
         ufs->id = g_strdup("ufs0");
+        if (s->secure) {
+            /* PBL stub: boot ROM left UFS enabled (see ufs.c). */
+            qdev_prop_set_bit(ufs, "pre-enabled", true);
+        }
         sysbus_realize_and_unref(SYS_BUS_DEVICE(ufs), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(ufs), 0, SM8250_UFS_BASE);
         sysbus_connect_irq(SYS_BUS_DEVICE(ufs), 0, s->spi[SM8250_UFS_SPI]);
@@ -545,6 +557,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     sm8250_ack_create(0x00780000, 0x5000, "sm8250-qfprom", 0, false);
     /* TCSR/misc window XBL_SEC probes at 0x1fc2000/0x1fc4000. */
     sm8250_ack_create(0x01fc0000, 0x10000, "sm8250-tcsr", 0, false);
+    /* UFS PHY: SBL1 programs init table, polls +0xd80 ready bit0. */
+    sm8250_ack_create(0x01d87000, 0xe00, "sm8250-ufs-phy", 1U, false);
     /*
      * GCC: XBL_SEC clock init polls bit31 (PLL lock) at
      * 0x189004 only; SBL1 clock enable polls bit30 at the GCC
@@ -618,6 +632,20 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 "sm8250-apss-clk", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x17c20000);
+    }
+    /*
+     * QTimer count at 0x0c221000: SBL1 udelay() polls it
+     * (19.2 MHz); advancing count terminates delays.
+     */
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x10000);
+        qdev_prop_set_bit(dev, "timer", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-qtimer", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0c220000);
     }
     /*
      * RPMh RSC at 0x18200000 (TCS windows at +0x80000 etc.):

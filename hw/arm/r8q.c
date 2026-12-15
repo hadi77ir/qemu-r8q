@@ -297,6 +297,18 @@ static void r8q_pbl_load(MachineState *machine)
                                   sizeof(stub_addr));
         }
     }
+    /*
+     * Boot media type at info+0xe0 struct +4 (SBL1
+     * boot_pbl_v2 getter): 8 = UFS, registers the UFS flash
+     * device; 0 leaves boot_flash_dev_if unregistered and
+     * SBL1 stops flashless.
+     */
+    {
+        uint32_t media = 8;
+
+        physical_memory_write(R8Q_PBL_SHARED_BASE + 0x6000 + 4,
+                              &media, sizeof(media));
+    }
     memcpy(shared + 0xd0, &sub, sizeof(sub));
     memcpy(shared + 0xe8, &scratch, sizeof(scratch));
     physical_memory_write(R8Q_PBL_SHARED_BASE, shared, sizeof(shared));
