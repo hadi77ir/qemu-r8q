@@ -27,7 +27,7 @@ purposes; CSC carries the PIT).
 | BL_G781BXXSIHYJ1_..._MQB101886612_...tar.md5 | 79,353,659 | 100,106,353 | `97e5d657` | `1bbfa81e5db8606ab4398375a3173da2607a3a23e8f6b7553210ede971e70d25` |
 | CP_G781BXXSIHYJ1_CP31723098_...tar.md5 | 60,167,185 | 66,764,910 | `1185bf09` | `ae96169f1854de7a8365b3410921cb35b492109ad24155d675f1673fab49ef8e` |
 | CSC_OLM_G781BOLMIHYJ1_QB101916189_...tar.md5 | 133,717,086 | 164,055,226 | `edba2fc7` | `8b911d9a8c1ef9917a48e820d2de8475e3b3380bb5c349d21051c63d2c428e65` |
-| AP_G781BXXSIHYJ1_..._meta_OS13.tar.md5 | 6,629,951,062 | 8,270,643,323 | `091471f9` | (recorded when fetch completes) |
+| AP_G781BXXSIHYJ1_..._meta_OS13.tar.md5 | 6,629,951,062 | 8,270,643,323 | `091471f9` | `2b8c7fa4c5612b691d83da9a8329e3789f3fe7cee886eb4439d6cce99026c0db` |
 
 Note: BL tar is 100.1 MB, not the 74.59 MB in earlier listings
 (that figure was for a different build/measure); it contains
@@ -59,6 +59,21 @@ this build; `keymaster` is `km4.mbn`, `uefisecapp` is
 
 CP: `modem.bin.lz4` only. CSC: `R8Q_EUR_OPEN.pit`, `cache`,
 `omr`, `prism`, `optics` images + fota metadata.
+AP: `boot.img` 67,108,864 B (header v2, kernel 53,477,388 B,
+cmdline `console=null androidboot.hardware=qcom ...`),
+`recovery.img` 82,694,144 B, `dtbo.img` 10,485,760 B,
+`super.img` (Android sparse, expands to 10,292,822,016 B, LP
+geometry magic verified plain), `userdata.img` (sparse,
+expands to 16 GiB plain F2FS), `persist.img` (sparse -> 32 MiB
+plain ext4), `vbmeta.img`/`vbmeta_samsung.img`, `misc.bin`,
+`dqmdbg.img`, plus an 864 MB fota.zip (not extracted).
+**Encryption: no package image is encrypted** -- super LP,
+userdata F2FS, prism/optics/cache/omr/persist ext4 magics all
+plain. Encryption only appears at runtime: FBE/metadata/
+keystore/keyrefuge/keydata/efs/sec_efs are per-device
+provisioned partitions with no package image (zero-filled in
+our LUNs); if Android bring-up hits FBE, Augustus can supply
+plain images -- it does not block the boot chain stages.
 
 ## ELF entry points (verified with readelf)
 
@@ -92,7 +107,12 @@ hyp 1 MiB, aop/keymaster/cmnlib/cmnlib64/storsec 512 KiB,
 vbmeta 64 KiB, bluetooth 1 MiB, vk/hdm/tziccc/uefisecapp
 2 MiB, spunvm/logfs 8 MiB, ...).
 `make-stock-luns.py` builds all four sparse LUN images at exact
-PIT LBAs from the extracted stock images; GPT CRCs verified.
+PIT LBAs from the extracted stock images, expanding Android
+sparse images (super/userdata/persist/cache/...) and streaming
+(no whole-image RAM load); GPT CRCs verified, super LP geometry
+and userdata F2FS magic verified at their partition offsets.
+Full-stock LUN0 is 29,944,205,312 B apparent (userdata 16 GiB),
+LUN1/LUN2 4,501,504 B, LUN3 51,163,136 B.
 Partitions with no package image (efs, sec_efs, keystore,
 persist, param, steady, spu, bluetooth BTFM, ddr, logfs,
 uefivarstore, limits, btd, modem EFS/NV, ...) are zero-filled

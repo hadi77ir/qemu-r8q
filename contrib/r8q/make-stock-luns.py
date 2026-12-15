@@ -59,12 +59,85 @@ def find_image(fn, dirs):
                 return p, lz4
     return None, False
 
-def image_bytes(path, is_lz4):
-    data = open(path, "rb").read()
+SPARSE_MAGIC = 0xED26FF3A
+
+def open_image(path, is_lz4):
+    f = open(path, "rb")
     if is_lz4:
         import lz4.frame
-        data = lz4.frame.decompress(data)
-    return data
+        return lz4.frame.LZ4FrameFile(f, "rb")
+    return f
+
+def sparse_total_blocks(path, is_lz4):
+    """Expanded size in blocks if the image is Android sparse, else None."""
+    with open_image(path, is_lz4) as f:
+        hdr = f.read(28)
+    if len(hdr) < 28:
+        return None
+    magic, _, _, _, _, blk_sz, total_blks = struct.unpack_from("<IHHHHII", hdr)
+    if magic != SPARSE_MAGIC:
+        return None
+    return total_blks * blk_sz // BLOCK
+
+def _chunks(head, src):
+    yield head
+    while True:
+        chunk = src.read(8 << 20)
+        if not chunk:
+            return
+        yield chunk
+
+def write_image(f, part_offset, path, is_lz4):
+    """Stream a partition image into the LUN at part_offset, expanding
+    Android sparse images (super/userdata/persist/... in the stock
+    package are sparse, not raw).  Returns (expanded_size, sha256).
+    Never loads a whole image into RAM."""
+    h = hashlib.sha256()
+    written = 0
+    f.seek(part_offset)
+    with open_image(path, is_lz4) as src:
+        head = src.read(28)
+        magic = struct.unpack_from("<I", head)[0] if len(head) >= 4 else 0
+        if magic != SPARSE_MAGIC:
+            for chunk in _chunks(head, src):
+                if chunk:
+                    f.write(chunk); h.update(chunk); written += len(chunk)
+            return written, h.hexdigest()
+        (_, _, _, file_hdr_sz, chunk_hdr_sz, blk_sz,
+         total_blks, total_chunks) = struct.unpack_from("<IHHHHIII", head)
+        if file_hdr_sz > 28:
+            src.read(file_hdr_sz - 28)
+        for _ in range(total_chunks):
+            chdr = src.read(chunk_hdr_sz)
+            ctype, _, chunk_blks, total_sz = struct.unpack_from("<HHII", chdr)
+            data_sz = total_sz - chunk_hdr_sz
+            if ctype == 0xCAC1:  # RAW
+                remaining = data_sz
+                while remaining:
+                    chunk = src.read(min(remaining, 8 << 20))
+                    if not chunk:
+                        raise SystemExit(f"{path}: truncated sparse RAW chunk")
+                    f.write(chunk); h.update(chunk)
+                    written += len(chunk); remaining -= len(chunk)
+            elif ctype == 0xCAC2:  # FILL
+                fill = src.read(4)
+                block = fill * (blk_sz // 4)
+                for _ in range(chunk_blks):
+                    f.write(block); h.update(block); written += blk_sz
+            elif ctype == 0xCAC3:  # DONT_CARE: leave sparse zeros, but
+                # the expanded hash must cover them
+                zero = b"\0" * blk_sz
+                for _ in range(chunk_blks):
+                    h.update(zero); written += blk_sz
+                f.seek(part_offset + written)
+            elif ctype == 0xCAC4:  # CRC32, no output
+                src.read(data_sz)
+            else:
+                raise SystemExit(f"{path}: bad sparse chunk type {ctype:#x}")
+    if written != total_blks * blk_sz:
+        raise SystemExit(f"{path}: sparse expanded {written} B, "
+                         f"header says {total_blks * blk_sz} B")
+    return written, h.hexdigest()
 
 def gpt_header(my_lba, alt_lba, first_usable, last_usable, disk_guid,
                entries_lba, entries_crc):
@@ -90,23 +163,36 @@ def build_lun(lun, parts, dirs, out_path, userdata_blocks):
             if blocks == 0:
                 continue
         path, is_lz4 = find_image(p["file"], dirs)
-        data = image_bytes(path, is_lz4) if path else None
-        if data is not None and len(data) > blocks * BLOCK:
-            raise SystemExit(
-                f"LUN{lun} {p['name']}: image {path} is {len(data)} B, "
-                f"partition is {blocks * BLOCK} B")
-        if data is None:
+        if path:
+            sp = sparse_total_blocks(path, is_lz4)
+            if sp is not None:
+                # e.g. userdata sparse expands to 16 GiB; the PIT
+                # remainder partition must be at least that large.
+                blocks = max(blocks, sp)
+                size = sp * BLOCK
+            else:
+                size = os.path.getsize(path)
+                if is_lz4:
+                    # Decompressed size unknown without reading it;
+                    # write_image enforces the partition bound via
+                    # the final size check below.
+                    size = None
+            if size is not None and size > blocks * BLOCK:
+                raise SystemExit(
+                    f"LUN{lun} {p['name']}: image {path} expands to "
+                    f"{size} B, partition is {blocks * BLOCK} B")
+        else:
             missing.append(p["name"])
-        resolved.append((p, blocks, data))
+        resolved.append((p, blocks, path, is_lz4))
     resolved.sort(key=lambda t: t[0]["start"])
-    last = max(p["start"] + b for p, b, _ in resolved)
+    last = max(p["start"] + b for p, b, _, _ in resolved)
     gpt_blocks = GPT_ENTRIES * GPT_ENTRY_SIZE // BLOCK
     total_blocks = last + gpt_blocks + 1  # backup entries + header
     first_usable = 2 + gpt_blocks
     last_usable = total_blocks - gpt_blocks - 2
 
     entries = bytearray(GPT_ENTRIES * GPT_ENTRY_SIZE)
-    for i, (p, blocks, _) in enumerate(resolved):
+    for i, (p, blocks, _, _) in enumerate(resolved):
         name = p["name"].lower()
         uniq = uuid.uuid5(NS, f"r8q-stock:lun{lun}:{name}")
         struct.pack_into("<16s16sQQQ", entries, i * GPT_ENTRY_SIZE,
@@ -136,17 +222,21 @@ def build_lun(lun, parts, dirs, out_path, userdata_blocks):
         f.write(gpt_header(total_blocks - 1, 1, first_usable, last_usable,
                            disk_guid, total_blocks - 1 - gpt_blocks,
                            entries_crc))
-        for p, blocks, data in resolved:
-            if data:
-                f.seek(p["start"] * BLOCK); f.write(data)
+        for p, blocks, path, is_lz4 in resolved:
+            if path:
+                size, sha = write_image(f, p["start"] * BLOCK, path, is_lz4)
+                if size > blocks * BLOCK:
+                    raise SystemExit(
+                        f"LUN{lun} {p['name']}: image {path} expanded "
+                        f"to {size} B, partition is {blocks * BLOCK} B")
+                p["_size"], p["_sha"] = size, sha
     print(f"LUN{lun}: {out_path} {total_blocks * BLOCK} B "
           f"({len(resolved)} partitions, zero-filled: "
           f"{', '.join(missing) if missing else 'none'})")
     return [dict(lun=lun, name=p["name"].lower(), start=p["start"],
-                 blocks=b, populated=data is not None,
-                 sha256=hashlib.sha256(data).hexdigest() if data else None,
-                 image_size=len(data) if data else 0)
-            for p, b, data in resolved]
+                 blocks=b, populated=path is not None,
+                 sha256=p.get("_sha"), image_size=p.get("_size", 0))
+            for p, b, path, _ in resolved]
 
 def main():
     ap = argparse.ArgumentParser()
