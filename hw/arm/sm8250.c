@@ -23,6 +23,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/unimp.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "hw/virtio/virtio-mmio.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -121,7 +122,9 @@ struct Sm8250AckState {
     bool self_clear_bit0;
     bool is_rpmh;
     bool is_gcc;
-    uint32_t timer_count;
+    bool is_spmi_ee;
+    bool is_spmi_apid;
+    bool is_spmi_arbiter;
     char *name;
 };
 
@@ -150,13 +153,25 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          */
         /*
          * SBL1 get_timestamp() requires two consecutive reads to
-         * agree (stable sample), so advance in steps: same value
-         * for 16 reads, then jump.  A per-read increment loops
-         * forever in that sampler.
+         * agree (stable sample), and its UFS polls time out in
+         * timer ticks while QEMU completes UFS commands from a
+         * bottom half on another thread.  A per-read advance
+         * makes those timeouts race host scheduling (the same
+         * stock boot nondeterministically timed out mid-scan),
+         * so run the count off host time at 1/4 of the nominal
+         * 19.2 MHz: ticks are ~0.21 us apart, consecutive reads
+         * usually agree, and guest timeouts are ~4x longer in
+         * host time than the hardware values SBL1 programmed.
          */
-        s->timer_count++;
+        static int64_t timer_epoch_ns;
+        int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_HOST);
+
+        if (!timer_epoch_ns) {
+            timer_epoch_ns = now_ns;
+        }
         val = s->ones |
-              (((s->timer_count >> 4) * 0x100U) & 0x3fffffffU);
+              ((uint32_t)((now_ns - timer_epoch_ns) / 208) &
+               0x3fffffffU);
     } else if (s->is_prng && offset == 0x140) {
         val = 1u << 25; /* SBL1 polls ready, bit26 = error */
     } else if (s->smmu_idr && offset == 0x9044) {
@@ -174,6 +189,10 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         };
 
         val = idr[(offset - 0x3ec) / 4];
+    } else if (s->is_spmi_ee && (offset & 0x7f) >= 0x18 &&
+               (offset & 0x7f) < 0x20 && s->regs) {
+        /* SPMI read data must be exact, not ORed with status ones. */
+        val = s->regs[offset / 4];
     } else if (s->regs && offset / 4 < s->size / 4) {
         val = s->regs[offset / 4] | s->ones;
     } else if (s->sparse) {
@@ -183,11 +202,79 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
     } else {
         val = s->ones;
     }
-    if (!(s->is_timer && offset == 0x1000)) {
+    if (!(s->is_timer && offset == 0x1000) &&
+        !strstr(s->name, "spmi") && !strstr(s->name, "mmio-ack") &&
+        !strstr(s->name, "qce")) {
         qemu_log_mask(LOG_UNIMP, "%s: read  %#06" HWADDR_PRIx
                       " -> %#010x\n", s->name, offset, val);
     }
     return val;
+}
+
+/*
+ * SPMI PMIC register file behind the arbiter EE/APID channel
+ * windows.  SBL1 command word (observed): bit27 = read,
+ * bit26 = write, bits4..11 = register address low byte (the
+ * peripheral is selected by the channel), bits0..3 = length-1.
+ * Read channels are in the EE window at channel*0x80 (command
+ * +0, status +8, data +0x18); write channels are in the APID
+ * window at channel*0x10000 (command +0, status +8, data
+ * +0x10).  The arbiter PPID mapping registers at +0x900+ch*4
+ * (written by SBL1 itself, observed) encode slave in
+ * bits16..19 and peripheral in bits8..15, so registers are
+ * keyed by (slave, peripheral, address) like real SPMI.
+ * Unwritten registers read as 1, matching the old
+ * accept-and-complete behaviour.  Presets are the values
+ * SBL1 checks: PMIC probe (peripheral 1 addr 0x04=0x51,
+ * 0x05=0x1e; peripheral 10 addr 0x04=0x01, 0x05=0x06 for
+ * model 0x24) on even slaves 0,2,4, PBS RAM size
+ * (peripheral 0x70 addr 0x00=0, 0x01=3, 0x04=0x16), and PON/status
+ * (slave 0 peripheral 8 addr 0x8c bit4, 0xda bit2) at
+ * sbl1_hw.c:566-568.  These are placeholders for the real
+ * PM8150-family register maps, not verified hardware values.
+ */
+static uint8_t sm8250_pmic_regs[16][256][256];
+/*
+ * PBS RAM behind peripheral 0x70: SBL1 sets a mode/pointer
+ * via addr 0x40..0x42, then streams image words through
+ * addr 0x48 (write) / 0x4c (read) and verifies readback
+ * (pm_pbs_ram_image_verify).  Model an auto-incrementing
+ * word RAM per slave, pointer reset on pointer-register
+ * writes.
+ */
+static uint32_t sm8250_pbs_ram[16][8192];
+static unsigned sm8250_pbs_ptr[16];
+static uint32_t sm8250_spmi_map[512];
+static bool sm8250_pmic_init_done;
+
+static void sm8250_pmic_init(void)
+{
+    unsigned slave;
+
+    if (!sm8250_pmic_init_done) {
+        memset(sm8250_pmic_regs, 1, sizeof(sm8250_pmic_regs));
+        for (slave = 0; slave < 6; slave += 2) {
+            sm8250_pmic_regs[slave][1][0x04] = 0x51;
+            sm8250_pmic_regs[slave][1][0x05] = 0x1e;
+            sm8250_pmic_regs[slave][10][0x04] = 0x01;
+            sm8250_pmic_regs[slave][10][0x05] = 0x06;
+            sm8250_pmic_regs[slave][0x70][0x00] = 0x00;
+            sm8250_pmic_regs[slave][0x70][0x01] = 0x03;
+            sm8250_pmic_regs[slave][0x70][0x04] = 0x16;
+        }
+        sm8250_pmic_regs[0][8][0x8c] = 0x10;
+        sm8250_pmic_regs[0][8][0xda] = 0x04;
+        sm8250_pmic_init_done = true;
+    }
+}
+
+static uint8_t *sm8250_pmic_reg(unsigned ch, unsigned addr)
+{
+    uint32_t map = ch < 512 ? sm8250_spmi_map[ch] : 0;
+
+    sm8250_pmic_init();
+    return &sm8250_pmic_regs[(map >> 16) & 0xf][(map >> 8) & 0xff]
+                            [addr & 0xff];
 }
 
 static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
@@ -195,8 +282,78 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
 {
     Sm8250AckState *s = opaque;
 
-    qemu_log_mask(LOG_UNIMP, "%s: write %#06" HWADDR_PRIx " <- %#010" PRIx64
-                  "\n", s->name, offset, val);
+    if (!strstr(s->name, "spmi") && !strstr(s->name, "mmio-ack")) {
+        qemu_log_mask(LOG_UNIMP, "%s: write %#06" HWADDR_PRIx
+                      " <- %#010" PRIx64 "\n", s->name, offset, val);
+    }
+    if (size == 4 && s->is_spmi_arbiter && offset >= 0x900 &&
+        offset < 0x900 + 512 * 4 && (offset & 3) == 0) {
+        sm8250_spmi_map[(offset - 0x900) / 4] = val;
+    }
+    if (size == 4 && s->is_spmi_ee && (val & (1U << 27)) &&
+        (offset & 0x7f) == 0 && offset / 0x80 < 512) {
+        unsigned ch = offset / 0x80;
+        unsigned addr = (val >> 4) & 0xff;
+        unsigned len = (val & 0xf) + 1;
+        uint32_t data = 0;
+        unsigned i;
+
+        if (addr == 0x4c && len == 4 &&
+            ((sm8250_spmi_map[ch] >> 8) & 0xff) == 0x70) {
+            unsigned slave = (sm8250_spmi_map[ch] >> 16) & 0xf;
+
+            data = sm8250_pbs_ram[slave]
+                   [sm8250_pbs_ptr[slave]++ & 8191];
+            if (s->regs && (offset + 0x18) / 4 < s->size / 4) {
+                s->regs[(offset + 0x18) / 4] = data;
+            }
+        } else for (i = 0; i < len && i < 8; i++) {
+            if (i == 4) {
+                if (s->regs && (offset + 0x18) / 4 < s->size / 4) {
+                    s->regs[(offset + 0x18) / 4] = data;
+                }
+                data = 0;
+            }
+            data |= (uint32_t)*sm8250_pmic_reg(ch, addr + i)
+                    << (8 * (i & 3));
+        }
+        if (s->regs && (offset + 0x18 + (len > 4 ? 4 : 0)) / 4 <
+                        s->size / 4) {
+            s->regs[(offset + 0x18 + (len > 4 ? 4 : 0)) / 4] = data;
+        }
+    }
+    if (size == 4 && s->is_spmi_apid && (val & (1U << 26)) &&
+        (offset & 0xffff) == 0 && offset / 0x10000 < 512) {
+        unsigned ch = offset / 0x10000;
+        unsigned addr = (val >> 4) & 0xff;
+        unsigned len = (val & 0xf) + 1;
+        uint32_t data = s->regs ? s->regs[(offset + 0x10) / 4] :
+            GPOINTER_TO_UINT(g_hash_table_lookup(
+                s->sparse,
+                GUINT_TO_POINTER((guint)((offset + 0x10) / 4))));
+        unsigned i;
+
+        if (((sm8250_spmi_map[ch] >> 8) & 0xff) == 0x70 &&
+            addr >= 0x40 && addr <= 0x42) {
+            sm8250_pbs_ptr[(sm8250_spmi_map[ch] >> 16) & 0xf] = 0;
+        }
+        if (addr == 0x48 && len == 4 &&
+            ((sm8250_spmi_map[ch] >> 8) & 0xff) == 0x70) {
+            unsigned slave = (sm8250_spmi_map[ch] >> 16) & 0xf;
+
+            sm8250_pbs_ram[slave][sm8250_pbs_ptr[slave]++ & 8191] =
+                data;
+        } else for (i = 0; i < len && i < 8; i++) {
+            if (i == 4) {
+                data = s->regs ? s->regs[(offset + 0x14) / 4] :
+                    GPOINTER_TO_UINT(g_hash_table_lookup(
+                        s->sparse,
+                        GUINT_TO_POINTER((guint)((offset + 0x14) / 4))));
+            }
+            *sm8250_pmic_reg(ch, addr + i) =
+                (data >> (8 * (i & 3))) & 0xff;
+        }
+    }
     if (s->regs && offset / 4 < s->size / 4) {
         if (size == 8) {
             s->regs[offset / 4] = val;
@@ -288,6 +445,10 @@ static const Property sm8250_ack_properties[] = {
                      self_clear_bit0, false),
     DEFINE_PROP_BOOL("rpmh", Sm8250AckState, is_rpmh, false),
     DEFINE_PROP_BOOL("gcc", Sm8250AckState, is_gcc, false),
+    DEFINE_PROP_BOOL("spmi-ee", Sm8250AckState, is_spmi_ee, false),
+    DEFINE_PROP_BOOL("spmi-apid", Sm8250AckState, is_spmi_apid, false),
+    DEFINE_PROP_BOOL("spmi-arbiter", Sm8250AckState,
+                     is_spmi_arbiter, false),
     DEFINE_PROP_STRING("ack-name", Sm8250AckState, name),
 };
 
@@ -609,12 +770,45 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * complete: register files, EE status reads done (bit0).
      * No PMIC register semantics yet.
      */
-    sm8250_ack_create(0x0c440000, 0x1100, "sm8250-spmi-arbiter",
-                      0, false);
-    sm8250_ack_create(0x0c600000, 0x2000000, "sm8250-spmi-apid",
-                      0, false);
-    sm8250_ack_create(0x0e600000, 0x100000, "sm8250-spmi-ee",
-                      1U, false);
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x1100);
+        qdev_prop_set_bit(dev, "spmi-arbiter", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-spmi-arbiter", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0c440000);
+    }
+    /*
+     * APID window also carries SBL1 SPMI write channels at
+     * +channel*0x10000: command +0, status +8 (bit0 = done,
+     * bits1..3 = errors), data +0x10/+0x14.  Read channels
+     * live in the EE window below with the same layout at
+     * +channel*0x80.  ones=1 makes every status read done.
+     */
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x2000000);
+        qdev_prop_set_uint32(dev, "ones", 1U);
+        qdev_prop_set_bit(dev, "spmi-apid", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-spmi-apid", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0c600000);
+    }
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x100000);
+        qdev_prop_set_uint32(dev, "ones", 1U);
+        qdev_prop_set_bit(dev, "spmi-ee", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-spmi-ee", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0e600000);
+    }
     sm8250_ack_create(0x0e700000, 0xa0000, "sm8250-spmi-ee2",
                       1U, false);
     /*
