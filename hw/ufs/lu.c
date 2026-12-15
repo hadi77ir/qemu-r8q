@@ -15,6 +15,7 @@
 #include "hw/scsi/scsi.h"
 #include "scsi/constants.h"
 #include "system/block-backend.h"
+#include "system/dma.h"
 #include "qemu/cutils.h"
 #include "trace.h"
 #include "ufs.h"
@@ -529,7 +530,8 @@ static void ufs_lu_realize(DeviceState *dev, Error **errp)
 {
     UfsLu *lu = DO_UPCAST(UfsLu, qdev, dev);
     BusState *s = qdev_get_parent_bus(dev);
-    UfsHc *u = UFS(s->parent);
+    /* The bus parent is the PCI or SysBus wrapper; the core is on the bus. */
+    UfsHc *u = UFS_BUS(s)->hc;
     BlockBackend *blk = lu->conf.blk;
 
     if (!ufs_lu_check_constraints(lu, errp)) {

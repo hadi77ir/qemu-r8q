@@ -11,8 +11,13 @@
 #ifndef HW_UFS_UFS_H
 #define HW_UFS_UFS_H
 
-#include "hw/pci/pci_device.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/scsi/scsi.h"
+#include "scsi/constants.h"
+#include "qemu/timer.h"
+#include "system/memory.h"
 #include "block/ufs.h"
 
 #define UFS_MAX_LUS 32
@@ -27,6 +32,11 @@ typedef struct UfsBusClass {
 
 typedef struct UfsBus {
     BusState parent_bus;
+    /*
+     * Host controller owning this bus (embedded in a PCI or SysBus
+     * wrapper device; see ufs-pci.c / ufs-sysbus.c).
+     */
+    struct UfsHc *hc;
 } UfsBus;
 
 #define TYPE_UFS_BUS "ufs-bus"
@@ -142,8 +152,21 @@ typedef struct UfsWb {
     uint64_t pinned_total_written_bytes;
 } UfsWb;
 
+/*
+ * Common UFS host controller core.  This is not a QOM object itself:
+ * the PCI device ("ufs", ufs-pci.c) and the SysBus device
+ * ("sysbus-ufs", ufs-sysbus.c) each embed one UfsHc and supply the
+ * transport-specific pieces through the fields below before calling
+ * ufs_hc_realize():
+ *
+ *  - @dma_as: address space for all DMA (PCI bus-master AS, or the
+ *    system address space for SysBus);
+ *  - @irq: interrupt line to drive with qemu_set_irq() (allocated
+ *    with pci_allocate_irq() on PCI, sysbus_init_irq() on SysBus).
+ */
 typedef struct UfsHc {
-    PCIDevice parent_obj;
+    DeviceState *dev; /* Owning wrapper device, set by ufs_hc_realize() */
+    AddressSpace *dma_as;
     UfsBus bus;
     MemoryRegion iomem;
     UfsReg reg;
@@ -270,8 +293,13 @@ static inline bool ufs_is_write_req(UfsRequest *req)
     return (cmd == WRITE_6) || (cmd == WRITE_10) || (cmd == WRITE_16);
 }
 
+/*
+ * PCI variant (ufs-pci.c); user interface unchanged from the
+ * original PCI-only device.
+ */
 #define TYPE_UFS "ufs"
-#define UFS(obj) OBJECT_CHECK(UfsHc, (obj), TYPE_UFS)
+/* SysBus variant (ufs-sysbus.c), for SoC integration. */
+#define TYPE_SYSBUS_UFS "sysbus-ufs"
 
 #define TYPE_UFS_LU "ufs-lu"
 #define UFSLU(obj) OBJECT_CHECK(UfsLu, (obj), TYPE_UFS_LU)
@@ -296,6 +324,38 @@ static inline bool is_wlun(uint8_t lun)
             lun == UFS_UPIU_UFS_DEVICE_WLUN || lun == UFS_UPIU_BOOT_WLUN ||
             lun == UFS_UPIU_RPMB_WLUN);
 }
+
+/*
+ * Properties shared by both wrappers.  Each wrapper embeds the core
+ * as a field named "hc", so property offsets are taken against the
+ * wrapper type:  static const Property props[] = {
+ *                     DEFINE_UFS_PROPERTIES(WrapperState) };
+ */
+#define DEFINE_UFS_PROPERTIES(_state)                                     \
+    DEFINE_PROP_STRING("serial", _state, hc.params.serial),               \
+    DEFINE_PROP_UINT8("nutrs", _state, hc.params.nutrs, 32),              \
+    DEFINE_PROP_UINT8("nutmrs", _state, hc.params.nutmrs, 8),             \
+    DEFINE_PROP_BOOL("mcq", _state, hc.params.mcq, false),                \
+    DEFINE_PROP_UINT8("mcq-maxq", _state, hc.params.mcq_maxq, 2),         \
+    DEFINE_PROP_UINT32("wb-max-size", _state, hc.params.wb_max_size,      \
+                       0x400),                                            \
+    DEFINE_PROP_UINT32("wb-min-size", _state, hc.params.wb_min_size,      \
+                       0x100),
+
+/*
+ * Common realize/unrealize/class-init for the wrappers.  The wrapper
+ * must set u->dma_as (and, on PCI, u->irq) before ufs_hc_realize();
+ * on SysBus it calls sysbus_init_mmio()/sysbus_init_irq() on
+ * u->iomem/u->irq afterwards.  @min_mmio_size floors the MMIO region
+ * size (the register file itself is u->reg_size bytes; PCI passes 0
+ * to keep its BAR size, SysBus passes the SoC window size).  The
+ * UFS bus is named after @dev's id, so the id must be set before
+ * realize for "-device ufs-lu,bus=<id>" to find it.
+ */
+bool ufs_hc_realize(UfsHc *u, DeviceState *dev, uint32_t min_mmio_size,
+                    Error **errp);
+void ufs_hc_unrealize(UfsHc *u);
+void ufs_hc_class_init(ObjectClass *oc);
 
 void ufs_build_upiu_header(UfsRequest *req, uint8_t trans_type, uint8_t flags,
                            uint8_t response, uint8_t scsi_status,
