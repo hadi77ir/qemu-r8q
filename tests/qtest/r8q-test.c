@@ -685,6 +685,640 @@ static void test_sysbus_ufs_sync_completion(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Strict-validation conformance                                       */
+/*                                                                     */
+/* Framework state (2026-12-16, core+wiring in 22ead70): core in     */
+/* hw/misc/r8q-strict.c, machine properties                           */
+/* strict-validation=off|warn|assert, -inject, -summary (spec         */
+/* contrib/r8q/STRICT-VALIDATION.md); checks wired into UFS           */
+/* (hw/ufs/ufs.c) and the SPMI/GCC ACK models                         */
+/* (r8q_strict_ack_access() in hw/arm/sm8250.c, incl. guest-visible   */
+/* gcc:pll-nolock injection); harness models have no check calls.     */
+/* These tests assert (a) the guest-visible contract below, which     */
+/* must hold in warn mode bit-for-bit, (b) zero S1+ violations in     */
+/* the summary on stock-good sequences, in both warn and assert       */
+/* mode, and (c) mode/inject property plumbing.  Remaining GAP:       */
+/* spmi:status-error injection is consumed/logged but has no          */
+/* guest-visible NAK yet; guest-triggerable UFS errors are asserted   */
+/* in full.                                                           */
+/*                                                                     */
+/* STRICT SPEC v0                                                      */
+/*  S1 Modes. "warn" (default, what these tests assert): a violation   */
+/*     is logged, the guest sees a masked/ignored write or a defined   */
+/*     error status, and the host never asserts, hangs, or corrupts    */
+/*     adjacent state; the next well-formed sequence succeeds          */
+/*     (recovery is part of every bad-access case below).  "assert"    */
+/*     (framework): S2+ violations abort the host for developer       */
+/*     builds.  Assert mode is qtested here only on stock-good        */
+/*     sequences (must not abort, zero S1+); abort-on-violation       */
+/*     needs a subprocess test -- GAP.                                */
+/*  S2 Zero violations on stock-good sequences: HCE -> UIC link        */
+/*     startup -> UTRLBA -> doorbell; SPMI map -> write -> read;       */
+/*     GCC CBCR enable -> bounded poll for CLK_OFF(bit31) clear;       */
+/*     PL011 TX-ready; harness ID/status reads.  Error/status bits     */
+/*     stay clear and every poll completes on the first bounded        */
+/*     window, with no retry or reset needed.                          */
+/*  S3 Reserved/RO: writes to RO or reserved registers are ignored;    */
+/*     reserved bits in a defined RW register read back masked where   */
+/*     the model defines the field (HCE, UTRLBA alignment, FB_FORMAT,  */
+/*     IRQ_ENABLE, SENSOR, DMA_LEN/PERIOD alignment, VOLUME clamp);    */
+/*     unknown harness offsets read 0 and ignore writes.  ACK-model    */
+/*     register files (GCC/SPMI/TLMM stubs) store RMW bits by design   */
+/*     -- only their ordering/status bits are conformance surface.     */
+/*  S4 Ordering: doorbell before HCE/list, CBCR poll before enable,    */
+/*     SPMI command in the wrong window or with no opcode bit, and     */
+/*     harness start with zero/bad geometry must not wedge the         */
+/*     device; completion (or a defined error) is bounded.             */
+/*  S5 DMA alignment: UTRLBA low bits are masked by the field; a       */
+/*     misaligned command descriptor / PRDT still completes exactly    */
+/*     once (OCS overwritten, doorbell cleared) -- tolerated in warn   */
+/*     mode, never a hang or a double completion.                      */
+/*  S6 IRQ ack: W1C ack clears only the bits written; acking 0 or      */
+/*     reserved bits is a no-op; the status re-raises on the next      */
+/*     event after a correct ack.                                      */
+/*  S7 Error injection (guest-triggerable today): UFS invalid          */
+/*     transaction/query opcode/bad LUN/bad UIC command surface a      */
+/*     guest-visible error (OCS != SUCCESS, query response code,       */
+/*     UCMDARG2 = FAILURE) with UTRCS/UCCS set, and the slot/device    */
+/*     is reusable.  SPMI NAK has an injection knob                   */
+/*     (spmi:status-error) but no guest-visible error bit yet (SPMI   */
+/*     status bits1..3 are the reserved error field), and GCC CBCR    */
+/*     clock-never-ack has no knob (ones=bit30 always acks;           */
+/*     gcc:pll-nolock is the wired GCC injection): those cases        */
+/*     assert bounded completion + no mutation only, and are marked   */
+/*     GAP -- they must additionally assert the error bit / poll       */
+/*     timeout surface once it exists.                                 */
+/* ------------------------------------------------------------------ */
+
+#define GCC_BASE         0x00100000ULL
+#define GCC_CBCR         (GCC_BASE + 0x71004) /* branch CBCR example */
+#define GCC_PLL_LOCK     (GCC_BASE + 0x89004) /* bit31 = PLL locked */
+#define SPMI_ARBITER     0x0c440000ULL
+#define SPMI_APID        0x0c600000ULL
+#define SPMI_EE          0x0e600000ULL
+#define TLMM_BASE        0x0f000000ULL
+#define GENI_UART_BASE   0x00988000ULL
+
+/* Bounded poll: returns false instead of hanging (S4/S7). */
+static bool strict_poll_clear(uint64_t addr, uint32_t mask)
+{
+    int i;
+
+    for (i = 0; i < 1000; i++) {
+        if (!(readl(addr) & mask)) {
+            return true;
+        }
+        clock_step(100);
+    }
+    return false;
+}
+
+/* --- SPMI helpers: channel map + APID write / EE read (S2) --- */
+#define SPMI_CH 7
+static void spmi_map(unsigned slave, unsigned periph)
+{
+    writel(SPMI_ARBITER + 0x900 + SPMI_CH * 4,
+           (slave << 16) | (periph << 8));
+}
+
+static void spmi_write(unsigned addr, uint32_t data, unsigned len)
+{
+    uint64_t ch = SPMI_APID + SPMI_CH * 0x10000;
+
+    writel(ch + 0x10, data);
+    if (len > 4) {
+        writel(ch + 0x14, data >> 16); /* test data fits the pattern */
+    }
+    writel(ch, (1u << 26) | (addr << 4) | (len - 1));
+}
+
+static uint32_t spmi_read(unsigned addr, unsigned len)
+{
+    uint64_t ch = SPMI_EE + SPMI_CH * 0x80;
+
+    writel(ch, (1u << 27) | (addr << 4) | (len - 1));
+    return readl(ch + 0x18);
+}
+
+/* strict-validation-summary via QOM: S1+ must stay zero (S0
+ * unmodelled-access notes are allowed once models are wired). */
+static void strict_assert_no_s1plus(const char *mode)
+{
+    QDict *resp = qtest_qmp(global_qtest,
+        "{'execute': 'qom-get', 'arguments': {'path': '/machine',"
+        " 'property': 'strict-validation-summary'}}");
+    const char *summary;
+    g_autofree char *mode_line = g_strdup_printf("mode=%s", mode);
+
+    g_assert(qdict_haskey(resp, "return"));
+    summary = qdict_get_str(resp, "return");
+    g_assert_true(strstr(summary, mode_line) != NULL);
+    g_assert_true(strstr(summary, "S1=0") != NULL);
+    g_assert_true(strstr(summary, "S2=0") != NULL);
+    g_assert_true(strstr(summary, "S3=0") != NULL);
+    qobject_unref(resp);
+}
+
+static void test_strict_stock_good_zero_violations(void)
+{
+    r8q_start(NULL);
+
+    /* SPMI stock-good: map, write, read back exact, status done. */
+    spmi_map(2, 0x42);
+    spmi_write(0x20, 0xa5, 1);
+    g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0xa5);
+    g_assert_cmpuint(readl(SPMI_EE + SPMI_CH * 0x80 + 8) & 0xe, ==, 0);
+    g_assert_true(readl(SPMI_EE + SPMI_CH * 0x80 + 8) & 1);
+
+    /* GCC stock-good: CBCR enable, CLK_OFF clears in bounded poll. */
+    writel(GCC_CBCR, readl(GCC_CBCR) | 1);
+    g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
+    g_assert_true(readl(GCC_PLL_LOCK) & (1u << 31)); /* PLL locked */
+
+    /* UART stock-good: PL011 TX empty, GENI stub reads truthful 0. */
+    g_assert_true(readl(PL011_BASE + 0x18) & (1u << 7));
+    g_assert_cmpuint(readl(GENI_UART_BASE), ==, 0);
+
+    /* TLMM stub + harness IDs: no error status anywhere. */
+    g_assert_cmpuint(readl(TLMM_BASE), ==, 0);
+    g_assert_cmphex(readl(TOUCH_BASE), ==, 0x46545335);
+    g_assert_cmpuint(readl(CAMERA_BASE + 0x08) & 2, ==, 0);
+    g_assert_cmpuint(readl(MDSS_HARNESS + 0x18), ==, 0);
+    strict_assert_no_s1plus("warn"); /* default mode */
+
+    qtest_end();
+}
+
+static void test_strict_spmi_conformance(void)
+{
+    uint64_t apid = SPMI_APID + SPMI_CH * 0x10000;
+    uint64_t ee = SPMI_EE + SPMI_CH * 0x80;
+
+    r8q_start(NULL);
+    spmi_map(2, 0x42);
+    spmi_write(0x20, 0x5a, 1);
+    g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0x5a);
+
+    /*
+     * Reserved opcode (neither read nor write bit) in either window,
+     * and wrong-window opcode (read bit in APID, write bit in EE):
+     * no PMIC mutation, bounded done status.  GAP(S7): no NAK error
+     * bit is designed yet, so error bits are not asserted here.
+     */
+    writel(apid + 0x10, 0xff);
+    writel(apid, 0x20 << 4);                 /* no opcode */
+    writel(apid, (1u << 27) | (0x20 << 4));  /* read in write window */
+    writel(ee, 0x20 << 4);                   /* no opcode */
+    writel(ee, (1u << 26) | (0x20 << 4));    /* write in read window */
+    g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0x5a);
+    g_assert_true(readl(apid + 8) & 1);
+    g_assert_true(readl(ee + 8) & 1);
+
+    /* Reserved command bits above the opcode are ignored (S3). */
+    writel(ee, 0xf0000000u | (1u << 27) | (0x20 << 4));
+    g_assert_cmphex(readl(ee + 0x18) & 0xff, ==, 0x5a);
+
+    /* Status ack: writing reserved/zero bits cannot clear done. */
+    writel(ee + 8, 0);
+    writel(ee + 8, 0xfffffffeu);
+    g_assert_true(readl(ee + 8) & 1);
+
+    /*
+     * Length crossing the peripheral address boundary wraps within
+     * the peripheral (addr & 0xff) instead of corrupting the next
+     * peripheral or crashing; restore the wrapped bytes after.
+     */
+    spmi_map(2, 0x43);
+    spmi_write(0xfc, 0x44332211, 4);
+    g_assert_cmphex(spmi_read(0xfc, 4), ==, 0x44332211);
+    spmi_write(0xfe, 0x0000bbaa, 4); /* fe,ff,00,01 */
+    g_assert_cmphex(spmi_read(0x00, 2) & 0xffff, ==, 0x0000);
+    g_assert_cmphex(spmi_read(0xfe, 2) & 0xffff, ==, 0xbbaa);
+
+    /* Recovery / isolation: the first peripheral is untouched. */
+    spmi_map(2, 0x42);
+    g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0x5a);
+    spmi_write(0x20, 0xa5, 1);
+    g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0xa5);
+
+    qtest_end();
+}
+
+static void test_strict_gcc_uart_tlmm_conformance(void)
+{
+    uint32_t fr;
+
+    r8q_start(NULL);
+
+    /*
+     * GCC CBCR ordering (S4): poll before enable is bounded (ACK
+     * model already reports on -- clock-never-ack injection is a
+     * GAP, S7); enable trigger bit0 self-clears; RMW bits survive.
+     */
+    g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
+    writel(GCC_CBCR, 0x11); /* enable + a preserved RMW bit */
+    g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
+    g_assert_cmpuint(readl(GCC_CBCR) & 1, ==, 0);    /* self-cleared */
+    g_assert_cmpuint(readl(GCC_CBCR) & 0x10, ==, 0x10);
+    g_assert_true(readl(GCC_CBCR) & (1u << 30));     /* ack ones */
+
+    /*
+     * Bad access: an all-ones CBCR write fakes CLK_OFF in the ACK
+     * register file; a bounded poll reports it (no hang) and a
+     * well-formed rewrite recovers (S1/S4).
+     */
+    writel(GCC_CBCR, 0xffffffffu);
+    g_assert_false(strict_poll_clear(GCC_CBCR, 1u << 31));
+    writel(GCC_CBCR, 1);
+    g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
+
+    /* PL011: FR is RO, ICR reserved ack is a no-op, TX still ready. */
+    fr = readl(PL011_BASE + 0x18);
+    writel(PL011_BASE + 0x18, 0xffffffffu);
+    g_assert_cmphex(readl(PL011_BASE + 0x18), ==, fr);
+    writel(PL011_BASE + 0x44, 0xffffffffu); /* ICR: ack everything */
+    writel(PL011_BASE + 0x44, 0);           /* ack nothing */
+    g_assert_true(readl(PL011_BASE + 0x18) & (1u << 7));
+    writel(PL011_BASE + 0x00, 'x');         /* DR: must not wedge */
+    g_assert_true(readl(PL011_BASE + 0x18) & (1u << 7));
+
+    /* GENI UART + TLMM are truthful stubs: writes do not stick. */
+    writel(GENI_UART_BASE + 0x100, 0xdeadbeef);
+    g_assert_cmpuint(readl(GENI_UART_BASE + 0x100), ==, 0);
+    writel(TLMM_BASE + 0x1000, 0xdeadbeef);
+    g_assert_cmpuint(readl(TLMM_BASE + 0x1000), ==, 0);
+    writel(TLMM_BASE + 0xff0000, 0xffffffffu); /* tail of window */
+    g_assert_cmpuint(readl(TLMM_BASE + 0xff0000), ==, 0);
+
+    qtest_end();
+}
+
+static void test_strict_harness_bad_access(void)
+{
+    uint32_t frames;
+
+    r8q_start("-audiodev none,id=aud0");
+
+    /* Display: RO panel ID, reserved format/enable bits masked. */
+    writel(MDSS_HARNESS + 0x04, 0xffffffffu);
+    g_assert_cmphex(readl(MDSS_HARNESS + 0x04), ==, 0x53364533);
+    writel(MDSS_HARNESS + 0x00, 0xffffffffu);
+    g_assert_cmpuint(readl(MDSS_HARNESS + 0x00), ==, 3);
+    writel(MDSS_HARNESS + 0x00, 0);
+    writel(MDSS_HARNESS + 0x1c, 0xffffffffu);
+    g_assert_cmpuint(readl(MDSS_HARNESS + 0x1c), ==, 1);
+    writel(MDSS_HARNESS + 0x1c, 0);
+    writel(MDSS_HARNESS + 0x18, 0xfffffffeu); /* ack reserved only */
+    g_assert_cmpuint(readl(MDSS_HARNESS + 0x18), ==, 0);
+    g_assert_cmpuint(readl(MDSS_HARNESS + 0x40), ==, 0); /* unknown */
+    writel(MDSS_HARNESS + 0x40, 0xffffffffu);
+    g_assert_cmpuint(readl(MDSS_HARNESS + 0x40), ==, 0);
+
+    /* Touch: RO status/coords, ack-0 no-op, sub-word ID read. */
+    writel(TOUCH_BASE + 0x04, 0xffffffffu);
+    writel(TOUCH_BASE + 0x08, 0xffffffffu);
+    g_assert_cmpuint(readl(TOUCH_BASE + 0x04), ==, 0);
+    g_assert_cmpuint(readl(TOUCH_BASE + 0x08), ==, 0);
+    writel(TOUCH_BASE + 0x18, 0);
+    g_assert_cmphex(qtest_readb(global_qtest, TOUCH_BASE), ==, 0x35);
+
+    /* Audio: run with no ring, misaligned period, then recover. */
+    writel(AUDIO_BASE + 0x0c, 0);
+    writel(AUDIO_BASE + 0x14, 0);
+    writel(AUDIO_BASE + 0x04, 1);
+    clock_step(25 * 1000 * 1000);
+    g_assert_cmpuint(readl(AUDIO_BASE + 0x1c), ==, 0); /* POS stuck */
+    writel(AUDIO_BASE + 0x04, 0);
+    writel(AUDIO_BASE + 0x18, 1026);                    /* misaligned */
+    g_assert_cmpuint(readl(AUDIO_BASE + 0x18), ==, 1024);
+    writel(AUDIO_BASE + 0x28, 0xfffffffeu);             /* ack reserved */
+    writel(AUDIO_BASE + 0x0c, SCRATCH);
+    writel(AUDIO_BASE + 0x14, 4096);
+    writel(AUDIO_BASE + 0x04, 1);
+    clock_step(11 * 1000 * 1000);
+    g_assert_true(readl(AUDIO_BASE + 0x08) & 4);        /* re-raised */
+    writel(AUDIO_BASE + 0x28, 0);                       /* ack-0: no-op */
+    g_assert_true(readl(AUDIO_BASE + 0x08) & 4);
+    writel(AUDIO_BASE + 0x28, 1);
+    g_assert_cmpuint(readl(AUDIO_BASE + 0x08) & 4, ==, 0);
+    writel(AUDIO_BASE + 0x04, 0);
+
+    /* Camera: zero/huge geometry, sensor mask, bad buffer, recover. */
+    frames = readl(CAMERA_BASE + 0x20);
+    writel(CAMERA_BASE + 0x0c, SCRATCH);
+    writel(CAMERA_BASE + 0x14, 0);
+    writel(CAMERA_BASE + 0x18, 2);
+    writel(CAMERA_BASE + 0x1c, 16);
+    writel(CAMERA_BASE + 0x04, 2);
+    g_assert_cmpuint(readl(CAMERA_BASE + 0x20), ==, frames);
+    writel(CAMERA_BASE + 0x14, 0xffffffffu); /* clamped, stride bad */
+    writel(CAMERA_BASE + 0x04, 2);
+    g_assert_cmpuint(readl(CAMERA_BASE + 0x20), ==, frames);
+    writel(CAMERA_BASE + 0x24, 0xff);
+    g_assert_cmpuint(readl(CAMERA_BASE + 0x24), ==, 3);
+    writel(CAMERA_BASE + 0x24, 0);
+    writel(CAMERA_BASE + 0x14, 4);
+    writel(CAMERA_BASE + 0x0c, 0xdead0000u); /* unmapped buffer */
+    writel(CAMERA_BASE + 0x04, 2);          /* bounded, no crash */
+    writel(CAMERA_BASE + 0x28, 1);
+    writel(CAMERA_BASE + 0x0c, SCRATCH);
+    frames = readl(CAMERA_BASE + 0x20);
+    writel(CAMERA_BASE + 0x04, 2);          /* recovery */
+    g_assert_cmpuint(readl(CAMERA_BASE + 0x20), ==, frames + 1);
+    g_assert_true(readl(CAMERA_BASE + 0x08) & 2);
+    writel(CAMERA_BASE + 0x28, 0);
+    g_assert_true(readl(CAMERA_BASE + 0x08) & 2);
+    writel(CAMERA_BASE + 0x28, 1);
+    g_assert_cmpuint(readl(CAMERA_BASE + 0x08) & 2, ==, 0);
+
+    qtest_end();
+}
+
+
+static void test_strict_assert_mode_and_inject_plumbing(void)
+{
+    QDict *resp;
+
+    /*
+     * Assert mode on a stock-good sequence: no abort, zero S1+.
+     * Injection spec is retained by the machine property; the
+     * spmi:status-error point is wired into the SPMI ACK model
+     * but consumed/logged only, with no guest-visible NAK yet
+     * (GAP S7), so no NAK is asserted here.
+     */
+    qtest_start("-machine r8q,strict-validation=assert,"
+                "strict-validation-inject=spmi:status-error:1 "
+                "-m 512M -smp 2 -display none");
+    resp = qtest_qmp(global_qtest,
+        "{'execute': 'qom-get', 'arguments': {'path': '/machine',"
+        " 'property': 'strict-validation'}}");
+    g_assert_cmpstr(qdict_get_str(resp, "return"), ==, "assert");
+    qobject_unref(resp);
+    resp = qtest_qmp(global_qtest,
+        "{'execute': 'qom-get', 'arguments': {'path': '/machine',"
+        " 'property': 'strict-validation-inject'}}");
+    g_assert_cmpstr(qdict_get_str(resp, "return"), ==,
+                    "spmi:status-error:1");
+    qobject_unref(resp);
+
+    spmi_map(2, 0x42);
+    spmi_write(0x20, 0xa5, 1);
+    g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0xa5);
+    writel(GCC_CBCR, readl(GCC_CBCR) | 1);
+    g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
+    strict_assert_no_s1plus("assert");
+    qtest_end();
+}
+
+/* One raw UTP request in @slot; returns OCS, acks IS.UTRCS. */
+static uint32_t strict_ufs_send_slot(unsigned slot, uint64_t cmd_desc)
+{
+    UtpTransferReqDesc utrd = { 0 };
+    UtpTransferReqDesc result;
+
+    utrd.header.dword_0 =
+        cpu_to_le32(1u << 28 | UFS_UTP_NO_DATA_TRANSFER |
+                    UFS_UTP_REQ_DESC_INT_CMD);
+    utrd.header.dword_2 = cpu_to_le32(UFS_OCS_INVALID_COMMAND_STATUS);
+    utrd.command_desc_base_addr_hi = cpu_to_le32(cmd_desc >> 32);
+    utrd.command_desc_base_addr_lo = cpu_to_le32(cmd_desc);
+    utrd.response_upiu_offset = cpu_to_le16(UTP_RSP_OFFSET / 4);
+    utrd.response_upiu_length = cpu_to_le16(sizeof(UtpUpiuRsp));
+    utrd.prd_table_offset = cpu_to_le16(UTP_PRDT_OFFSET / 4);
+    memwrite(UFS_UTRL + slot * sizeof(utrd), &utrd, sizeof(utrd));
+    ufs_wreg(A_UTRLDBR, 1u << slot);
+    ufs_wait_is(FIELD_DP32(0, IS, UTRCS, 1));
+    g_assert_cmpuint(ufs_rreg(A_UTRLDBR) & (1u << slot), ==, 0);
+    ufs_wreg(A_IS, FIELD_DP32(0, IS, UTRCS, 1));
+    memread(UFS_UTRL + slot * sizeof(result), &result, sizeof(result));
+    return le32_to_cpu(result.header.dword_2) & 0xf;
+}
+
+static uint32_t strict_ufs_nop(void)
+{
+    UtpUpiuReq req = { 0 };
+
+    req.header.trans_type = UFS_UPIU_TRANSACTION_NOP_OUT;
+    memwrite(UFS_CMD_DESC, &req, sizeof(req));
+    return strict_ufs_send_slot(0, UFS_CMD_DESC);
+}
+
+static void test_strict_ufs_conformance(void)
+{
+    g_autoptr(GError) err = NULL;
+    g_autofree char *dir = g_dir_make_tmp("r8q-ufs-strict-XXXXXX", &err);
+    g_autofree char *img = NULL;
+    g_autofree char *args = NULL;
+    uint32_t cap, ver;
+    int fd;
+
+    g_assert_no_error(err);
+    img = g_build_filename(dir, "lun0.img", NULL);
+    fd = g_open(img, O_CREAT | O_WRONLY | O_BINARY, 0600);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
+    close(fd);
+    args = g_strdup_printf(
+        "-drive file=%s,format=raw,if=none,id=ufsimg "
+        "-device ufs-lu,bus=ufs0,drive=ufsimg,lun=0", img);
+    ufs_sync_completion = false;
+    r8q_start(args);
+
+    /* RO/reserved registers ignore writes (S3). */
+    cap = ufs_rreg(A_CAP);
+    ver = ufs_rreg(A_VER);
+    ufs_wreg(A_CAP, 0xffffffffu);
+    ufs_wreg(A_VER, 0xffffffffu);
+    ufs_wreg(A_HCS, 0xffffffffu);
+    ufs_wreg(0x0c, 0xffffffffu); /* reserved between VER and HCPID */
+    g_assert_cmphex(ufs_rreg(A_CAP), ==, cap);
+    g_assert_cmphex(ufs_rreg(A_VER), ==, ver);
+    g_assert_cmpuint(ufs_rreg(0x0c), ==, 0);
+    ufs_wreg(A_HCE, 0xfffffffeu); /* reserved bits only: stays off */
+    g_assert_cmpuint(ufs_rreg(A_HCE), ==, 0);
+
+    /*
+     * Doorbell ordering (S4): ring before HCE and before UTRLBA is
+     * programmed.  The zeroed descriptor at address 0 decodes as
+     * NOP_OUT without the interrupt bit, so completion is bounded
+     * and reported via UTRLCNR with IS.UTRCS clear -- not a wedge,
+     * and not a spurious interrupt.  CNR ack-0 is a no-op (S6).
+     */
+    ufs_wreg(A_UTRLDBR, 1);
+    {
+        int i;
+
+        for (i = 0; i < 1000 && !(ufs_rreg(A_UTRLCNR) & 1); i++) {
+            clock_step(100);
+        }
+        g_assert_cmpint(i, <, 1000);
+    }
+    g_assert_cmpuint(ufs_rreg(A_UTRLDBR), ==, 0);
+    g_assert_cmpuint(ufs_rreg(A_IS) & FIELD_DP32(0, IS, UTRCS, 1),
+                     ==, 0);
+    ufs_wreg(A_UTRLCNR, 0);
+    g_assert_true(ufs_rreg(A_UTRLCNR) & 1);
+    ufs_wreg(A_UTRLCNR, 1);
+    g_assert_cmpuint(ufs_rreg(A_UTRLCNR) & 1, ==, 0);
+
+    /* HCE reserved bits masked; bad UIC command errors, not hangs. */
+    ufs_wreg(A_HCE, 0xffffffffu);
+    g_assert_cmpuint(ufs_rreg(A_HCE), ==, 1);
+    ufs_wreg(A_UCMDARG1, 0);
+    ufs_wreg(A_UCMDARG2, 0);
+    ufs_wreg(A_UCMDARG3, 0);
+    ufs_wreg(A_UICCMD, 0x7f);
+    ufs_wait_is(FIELD_DP32(0, IS, UCCS, 1));
+    g_assert_cmpuint(ufs_rreg(A_UCMDARG2), ==,
+                     UFS_UIC_CMD_RESULT_FAILURE);
+    ufs_wreg(A_IS, FIELD_DP32(0, IS, UCCS, 1));
+
+    /* Stock-good link startup + list programming (S2/S5). */
+    ufs_wreg(A_UICCMD, UFS_UIC_CMD_DME_LINK_STARTUP);
+    ufs_wait_is(FIELD_DP32(0, IS, UCCS, 1));
+    ufs_wreg(A_IS, FIELD_DP32(0, IS, UCCS, 1));
+    g_assert_cmpuint(ufs_rreg(A_UCMDARG2), ==, 0);
+    ufs_wreg(A_UTRLBA, UFS_UTRL | 0x3ff); /* alignment bits masked */
+    g_assert_cmphex(ufs_rreg(A_UTRLBA), ==, UFS_UTRL);
+    ufs_wreg(A_UTRLBAU, 0);
+    ufs_wreg(A_UTRLRSR, 1);
+    g_assert_cmpuint(strict_ufs_nop(), ==, UFS_OCS_SUCCESS);
+    g_assert_cmpuint(ufs_rreg(A_IS) &
+                     (FIELD_DP32(0, IS, UE, 1) |
+                      FIELD_DP32(0, IS, UTPES, 1) |
+                      FIELD_DP32(0, IS, HCFES, 1)), ==, 0);
+
+    /* IRQ ack semantics (S6): ack-0/reserved no-op, W1C clears. */
+    {
+        UtpUpiuReq req = { 0 };
+        UtpTransferReqDesc utrd = { 0 };
+
+        req.header.trans_type = UFS_UPIU_TRANSACTION_NOP_OUT;
+        memwrite(UFS_CMD_DESC, &req, sizeof(req));
+        utrd.header.dword_0 =
+            cpu_to_le32(1u << 28 | UFS_UTP_REQ_DESC_INT_CMD);
+        utrd.header.dword_2 =
+            cpu_to_le32(UFS_OCS_INVALID_COMMAND_STATUS);
+        utrd.command_desc_base_addr_lo = cpu_to_le32(UFS_CMD_DESC);
+        utrd.response_upiu_offset = cpu_to_le16(UTP_RSP_OFFSET / 4);
+        utrd.response_upiu_length = cpu_to_le16(sizeof(UtpUpiuRsp));
+        utrd.prd_table_offset = cpu_to_le16(UTP_PRDT_OFFSET / 4);
+        memwrite(UFS_UTRL, &utrd, sizeof(utrd));
+        ufs_wreg(A_UTRLDBR, 1);
+        ufs_wait_is(FIELD_DP32(0, IS, UTRCS, 1));
+        ufs_wreg(A_IS, 0);
+        ufs_wreg(A_IS, 1u << 31);
+        g_assert_true(ufs_rreg(A_IS) & FIELD_DP32(0, IS, UTRCS, 1));
+        ufs_wreg(A_IS, FIELD_DP32(0, IS, UTRCS, 1));
+        g_assert_cmpuint(ufs_rreg(A_IS) &
+                         FIELD_DP32(0, IS, UTRCS, 1), ==, 0);
+    }
+
+    /* Error injection: invalid transaction type (S7). */
+    {
+        UtpUpiuReq req = { 0 };
+        uint32_t ocs;
+
+        req.header.trans_type = 0x7f;
+        memwrite(UFS_CMD_DESC, &req, sizeof(req));
+        ocs = strict_ufs_send_slot(0, UFS_CMD_DESC);
+        g_assert_cmpuint(ocs, !=, UFS_OCS_SUCCESS);
+        g_assert_cmpuint(ocs, !=, UFS_OCS_INVALID_COMMAND_STATUS);
+        g_assert_cmpuint(strict_ufs_nop(), ==, UFS_OCS_SUCCESS);
+    }
+
+    /* Error injection: invalid query opcode surfaces both codes. */
+    {
+        UtpUpiuReq req = { 0 };
+        UtpUpiuRsp rsp;
+
+        req.header.trans_type = UFS_UPIU_TRANSACTION_QUERY_REQ;
+        req.header.query_func =
+            UFS_UPIU_QUERY_FUNC_STANDARD_READ_REQUEST;
+        req.qr.opcode = 0x7f;
+        req.qr.length = UFS_QUERY_DESC_MAX_SIZE;
+        memwrite(UFS_CMD_DESC, &req, sizeof(req));
+        g_assert_cmpuint(strict_ufs_send_slot(0, UFS_CMD_DESC), !=,
+                         UFS_OCS_SUCCESS);
+        memread(UFS_CMD_DESC + UTP_RSP_OFFSET, &rsp, sizeof(rsp));
+        g_assert_cmpuint(rsp.header.response, ==,
+                         UFS_QUERY_RESULT_INVALID_OPCODE);
+        g_assert_cmpuint(strict_ufs_nop(), ==, UFS_OCS_SUCCESS);
+    }
+
+    /* Error injection: SCSI to an unattached LUN. */
+    {
+        UtpUpiuReq req = { 0 };
+
+        req.header.trans_type = UFS_UPIU_TRANSACTION_COMMAND;
+        req.header.lun = 7;
+        req.sc.cdb[0] = 0x00; /* TEST UNIT READY */
+        memwrite(UFS_CMD_DESC, &req, sizeof(req));
+        g_assert_cmpuint(strict_ufs_send_slot(0, UFS_CMD_DESC), !=,
+                         UFS_OCS_SUCCESS);
+        g_assert_cmpuint(strict_ufs_nop(), ==, UFS_OCS_SUCCESS);
+    }
+
+    /* Misaligned command descriptor: completes exactly once (S5). */
+    {
+        UtpUpiuReq req = { 0 };
+        uint32_t ocs;
+
+        req.header.trans_type = UFS_UPIU_TRANSACTION_NOP_OUT;
+        memwrite(UFS_CMD_DESC + 2, &req, sizeof(req));
+        ocs = strict_ufs_send_slot(0, UFS_CMD_DESC + 2);
+        g_assert_cmpuint(ocs, !=, UFS_OCS_INVALID_COMMAND_STATUS);
+        g_assert_cmpuint(strict_ufs_nop(), ==, UFS_OCS_SUCCESS);
+    }
+
+    /*
+     * Multi-slot doorbell in one write: good slot 0 + invalid
+     * slot 1 both complete, CNR reports both, partial CNR ack
+     * clears only the acked slot (S4/S6).
+     */
+    {
+        UtpUpiuReq req = { 0 };
+        UtpTransferReqDesc utrd = { 0 };
+        int i;
+
+        req.header.trans_type = UFS_UPIU_TRANSACTION_NOP_OUT;
+        memwrite(UFS_CMD_DESC, &req, sizeof(req));
+        utrd.header.dword_0 =
+            cpu_to_le32(1u << 28 | UFS_UTP_REQ_DESC_INT_CMD);
+        utrd.header.dword_2 =
+            cpu_to_le32(UFS_OCS_INVALID_COMMAND_STATUS);
+        utrd.command_desc_base_addr_lo = cpu_to_le32(UFS_CMD_DESC);
+        utrd.response_upiu_offset = cpu_to_le16(UTP_RSP_OFFSET / 4);
+        utrd.response_upiu_length = cpu_to_le16(sizeof(UtpUpiuRsp));
+        utrd.prd_table_offset = cpu_to_le16(UTP_PRDT_OFFSET / 4);
+        memwrite(UFS_UTRL, &utrd, sizeof(utrd));
+        /* Slot 1: invalid transaction type at a second descriptor. */
+        req.header.trans_type = 0x7f;
+        memwrite(UFS_CMD_DESC + 0x10000, &req, sizeof(req));
+        utrd.command_desc_base_addr_lo =
+            cpu_to_le32(UFS_CMD_DESC + 0x10000);
+        memwrite(UFS_UTRL + sizeof(utrd), &utrd, sizeof(utrd));
+        ufs_wreg(A_UTRLCNR, 0x3); /* clear stale CNR first */
+        ufs_wreg(A_UTRLDBR, 0x3);
+        for (i = 0; i < 1000 &&
+                    (ufs_rreg(A_UTRLCNR) & 0x3) != 0x3; i++) {
+            clock_step(100);
+        }
+        g_assert_cmpuint(ufs_rreg(A_UTRLCNR) & 0x3, ==, 0x3);
+        g_assert_cmpuint(ufs_rreg(A_UTRLDBR) & 0x3, ==, 0);
+        ufs_wreg(A_IS, FIELD_DP32(0, IS, UTRCS, 1));
+        ufs_wreg(A_UTRLCNR, 0x1);
+        g_assert_cmpuint(ufs_rreg(A_UTRLCNR) & 0x3, ==, 0x2);
+        ufs_wreg(A_UTRLCNR, 0x2);
+        g_assert_cmpuint(strict_ufs_nop(), ==, UFS_OCS_SUCCESS);
+    }
+
+    qtest_end();
+    g_unlink(img);
+    g_rmdir(dir);
+}
+
+/* ------------------------------------------------------------------ */
 /* Strict validation                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -797,7 +1431,6 @@ static void test_strict_validation_inject(void)
     qtest_end();
 }
 
-
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -815,5 +1448,17 @@ int main(int argc, char **argv)
                    test_strict_validation_off_and_assert_s1);
     qtest_add_func("/r8q/strict-validation-inject",
                    test_strict_validation_inject);
+    qtest_add_func("/r8q/strict-stock-good-zero-violations",
+                   test_strict_stock_good_zero_violations);
+    qtest_add_func("/r8q/strict-spmi-conformance",
+                   test_strict_spmi_conformance);
+    qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
+                   test_strict_gcc_uart_tlmm_conformance);
+    qtest_add_func("/r8q/strict-harness-bad-access",
+                   test_strict_harness_bad_access);
+    qtest_add_func("/r8q/strict-ufs-conformance",
+                   test_strict_ufs_conformance);
+    qtest_add_func("/r8q/strict-assert-mode-and-inject-plumbing",
+                   test_strict_assert_mode_and_inject_plumbing);
     return g_test_run();
 }
