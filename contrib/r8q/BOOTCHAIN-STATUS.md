@@ -181,7 +181,7 @@ Verified stage by stage:
    APID status ones=1, (slave,peripheral,addr) PMIC register
    file keyed by arbiter PPID mapping, PBS RAM behind
    peripheral 0x70, host-time timer at 1/4 nominal 19.2 MHz.
-4. **Current exact stop (2026-12-15 evening round)**:
+4. **Current exact stop (2026-12-16, SMPS creator resolved)**:
    PM scan bitmap (devcfg prop131) now logged (`spmi-scan`
    under `-d unimp`): slaves 0-5, regulator peripherals
    PM8150 slave1 SMPS triplets 0x14..0x2f (10 rails) + LDO
@@ -190,22 +190,40 @@ Verified stage by stage:
    inventory (PM8150 a + PM8150L c RPMH regulators;
    PM8150B slave2/3 present in stock, unmodelled by Linux,
    MAX77705 does charge/PD/haptics). Chip subtypes preset
-   from mainline qcom-spmi-pmic.c (0x1e/0x20/0x1f), SMPS
-   type 0x1c/0x08 and LDO type 0x04 from
-   qcom_spmi-regulator.c; hardware effect nullified
-   (writes stick, reads ack). Devcfg SMPS/LDO counts
-   (prop 102/104) return 0 under default CDT subtype 0, so
-   counts are nullified in QEMU: stub installed on first
-   scan read (patching earlier breaks boot_elf_loader
-   auth, error 1000034) answering 10/18 (index0) and 8/11
-   (index2), exact HYJ1 first-word match required.
-   Verified: scan reaches slave1 periph 0x14 (first SMPS,
-   type 1c subtype 08) with nullification installed, then
-   hangs in/after the SMPS creator (0x14829114) before the
-   next scan read or any creator SPMI read -- allocator
-   (0x1482a430/0x1481daf0 heap pools) or creator assert
-   is the next surface; PC sample via monitor/gdb needed.
-   Without regulator presets the previous stop was
+   from mainline qcom-spmi-pmic.c (0x1e/0x20/0x1f).
+   Devcfg SMPS/LDO counts (prop 102/104) return 0 under
+   default CDT subtype 0, so counts are nullified in QEMU:
+   stub installed on first scan read (patching earlier
+   breaks boot_elf_loader auth, error 1000034) answering
+   10/18 (index0) and 8/11 (index2), exact HYJ1 first-word
+   match required.
+   SMPS creator hang resolved 2026-12-16: PC sampled 6x
+   via monitor on a race-free run (83 SCSI, scan stop
+   slave1 periph 0x14 type 1c subtype 08) at
+   `0x148292bc`, the creator's assert loop
+   (`str xzr,[sp]; ldr x21,[sp]; cbz x21,self`), with
+   subtype in x16=8, type x10=0x1c, allocator already
+   succeeded (entries alloc 0xc8 = 10 rails x 20 B).
+   Cause was the preset subtype, not the allocator/count
+   stub: creator entry accepts type 0x1c subtype
+   `& 0xfc == 8`, but its second check requires subtype
+   >= 0x0a (type 0x03 requires 0x0a).  These are
+   510-generation regulators (mainline
+   qcom_spmi-regulator.c): FTSMPS_510 0x1c/0x0b,
+   HFSMPS_510 0x03/0x0a (PM8150 S4/S5; 8x FTS510 +
+   2x HFS510), LDO_510 0x04/0x6a..0x7d (LDO creator
+   asserts subtype < 0x30, new layout >= 0x53; preset
+   0x6b N600_510 placeholder, PM8150L HFS/FTS split
+   unverified, all FTS510).  Hardware effect nullified
+   (writes stick, reads ack).
+   Verified after fix: scan completes all 47 regulators
+   (275 scan reads vs 64 at the hang), PM
+   `Driver Init # SPMI Transn: 432`, then new exact stop
+   `Error 22000006 at sbl1_hw.c Line 568` (PM driver-init
+   wrapper 0x1481feb0 returning 6, error-handler PC
+   0x14832d2c) -- DDR not yet reached, that PM
+   post-init return is the next surface.  Without
+   regulator presets the earlier stop was
    `Error 22000004 sbl1_hw.c:568` (device not created).
    DDR init, TZ/HYP/ABL/kernel/Android have not run yet.
    Research: Omamobile github.com/derekross/omamobile (MIT)

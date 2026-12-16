@@ -270,10 +270,25 @@ static void sm8250_pmic_init(void)
          * (devcfg prop131, observed): PM8150 slave1 SMPS ctl
          * triplets 0x14..0x2f step 3 (10 rails), LDO 0x40..0x51
          * (18); PM8150L slave5 SMPS 0x14..0x29 step 3 (8),
-         * LDO 0x40..0x4a (11).  Types from mainline
-         * qcom_spmi-regulator.c: FTS SMPS 0x1c/0x08, LDO
-         * 0x04 (subtype current class, N600=0x04 placeholder).
-         * Hardware effect nullified: writes stick, reads ack.
+         * LDO 0x40..0x4a (11).
+         *
+         * These are 510-generation regulators, not the older
+         * FTS_CTL/LDO subtypes first preset here: with SMPS
+         * subtype 0x08 SBL1's creator (0x14829114) passed its
+         * entry check (type 0x1c, subtype & 0xfc == 8) and
+         * allocated, then assert-looped at 0x148292bc on its
+         * second check (type 0x1c requires subtype >= 0x0a;
+         * type 0x03 requires subtype 0x0a).  Mainline
+         * qcom_spmi-regulator.c 510 subtypes: FTSMPS_510
+         * type 0x1c/subtype 0x0b, HFSMPS_510 type
+         * 0x03/subtype 0x0a, LDO_510 type 0x04/subtypes
+         * 0x6a..0x7d (SBL1 LDO creator likewise asserts
+         * subtype < 0x30, new layout at >= 0x53).  PM8150 is
+         * 8x FTS510 + 2x HFS510 (S4/S5, rails 4/5) + 18x
+         * LDO510.  PM8150L HFS/FTS split and per-rail LDO
+         * current classes are unverified placeholders: all
+         * FTS510, LDO N600_510 (0x6b).  Hardware effect
+         * nullified: writes stick, reads ack.
          */
         {
             static const struct { unsigned slave, smps, ldo; } pm[2] = {
@@ -283,13 +298,18 @@ static void sm8250_pmic_init(void)
             for (i = 0; i < 2; i++) {
                 for (j = 0; j < pm[i].smps; j++) {
                     unsigned periph = 0x14 + j * 3;
-                    sm8250_pmic_regs[pm[i].slave][periph][0x04] = 0x1c;
-                    sm8250_pmic_regs[pm[i].slave][periph][0x05] = 0x08;
+                    /* PM8150 S4/S5 are HFS510, the rest FTS510. */
+                    bool hfs = pm[i].slave == 1 && (j == 3 || j == 4);
+
+                    sm8250_pmic_regs[pm[i].slave][periph][0x04] =
+                        hfs ? 0x03 : 0x1c;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x05] =
+                        hfs ? 0x0a : 0x0b;
                 }
                 for (j = 0; j < pm[i].ldo; j++) {
                     unsigned periph = 0x40 + j;
                     sm8250_pmic_regs[pm[i].slave][periph][0x04] = 0x04;
-                    sm8250_pmic_regs[pm[i].slave][periph][0x05] = 0x04;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x05] = 0x6b;
                 }
             }
         }
