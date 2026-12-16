@@ -16,6 +16,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/scsi/scsi.h"
 #include "scsi/constants.h"
+#include "qemu/thread.h"
 #include "qemu/timer.h"
 #include "system/memory.h"
 #include "block/ufs.h"
@@ -106,6 +107,14 @@ typedef struct UfsParams {
     uint32_t wb_max_size; /* WB Maximum allocation units */
     uint32_t wb_min_size; /* WB Minimum allocation units */
     bool pre_enabled; /* HCE/UCRDY already set (boot ROM left it on) */
+    /*
+     * Complete transfer-list requests before the doorbell write
+     * returns (see ufs_process_db()).  For boot firmware that polls
+     * IS.UTRCS against a host-wall-clock timer with a timeout far
+     * shorter than QEMU bottom-half/block scheduling latency under
+     * CPU throttling; off by default, normal async completion.
+     */
+    bool sync_completion;
 } UfsParams;
 
 /*
@@ -188,6 +197,7 @@ typedef struct UfsHc {
     Flags flags;
 
     qemu_irq irq;
+    QemuCond sync_cond; /* sync_completion waiters (vCPU threads) */
     QEMUBH *doorbell_bh;
     QEMUBH *complete_bh;
 
@@ -342,7 +352,9 @@ static inline bool is_wlun(uint8_t lun)
                        0x400),                                            \
     DEFINE_PROP_UINT32("wb-min-size", _state, hc.params.wb_min_size,      \
                        0x100),                                            \
-    DEFINE_PROP_BOOL("pre-enabled", _state, hc.params.pre_enabled, false),
+    DEFINE_PROP_BOOL("pre-enabled", _state, hc.params.pre_enabled, false), \
+    DEFINE_PROP_BOOL("sync-completion", _state,                           \
+                     hc.params.sync_completion, false),
 
 /*
  * Common realize/unrealize/class-init for the wrappers.  The wrapper

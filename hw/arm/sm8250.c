@@ -745,6 +745,13 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         if (s->secure) {
             /* PBL stub: boot ROM left UFS enabled (see ufs.c). */
             qdev_prop_set_bit(ufs, "pre-enabled", true);
+            /*
+             * Stock firmware polls IS.UTRCS against a host-time
+             * timer; complete requests before the doorbell write
+             * returns so host scheduling cannot time it out
+             * (see ufs_wait_sync_completion()).
+             */
+            qdev_prop_set_bit(ufs, "sync-completion", true);
         }
         sysbus_realize_and_unref(SYS_BUS_DEVICE(ufs), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(ufs), 0, SM8250_UFS_BASE);

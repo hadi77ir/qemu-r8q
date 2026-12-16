@@ -32,6 +32,7 @@
 #include "migration/vmstate.h"
 #include "qemu/bitops.h"
 #include "qemu/host-utils.h"
+#include "qemu/aio.h"
 #include "qemu/main-loop.h"
 #include "scsi/constants.h"
 #include "hw/core/irq.h"
@@ -55,6 +56,8 @@
 
 static void ufs_exec_req(UfsRequest *req);
 static void ufs_clear_req(UfsRequest *req);
+static void ufs_process_req(void *opaque);
+static void ufs_sendback_req(void *opaque);
 
 static inline uint64_t ufs_mcq_reg_addr(UfsHc *u, int qid)
 {
@@ -382,6 +385,62 @@ static void ufs_irq_check(UfsHc *u)
     }
 }
 
+static bool ufs_any_outstanding(UfsHc *u)
+{
+    int slot;
+
+    for (slot = 0; slot < u->params.nutrs; slot++) {
+        UfsRequestState state = u->req_list[slot].state;
+
+        if (state == UFS_REQUEST_READY || state == UFS_REQUEST_RUNNING ||
+            state == UFS_REQUEST_COMPLETE) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * sync-completion: the doorbell write does not return until every
+ * transfer-list request has been sent back (UTRLDBR cleared,
+ * UTRLCNR/IS.UTRCS set, response DMA visible).  Boot firmware
+ * (SBL1/ABL) polls IS.UTRCS against a timer that runs on host
+ * wall time; under CPU throttling the vCPU can be descheduled
+ * between two polls for longer than the firmware timeout while
+ * the doorbell/complete bottom halves and the block completion
+ * are still queued on the main loop, so an identical boot
+ * nondeterministically times out (boot_sdcc_coldplug.c:326,
+ * boot_elf_loader.c) even though the request completes moments
+ * later.  Completing before the write returns removes host
+ * scheduling from the guest-visible latency entirely; the guest
+ * already handles completion visible at its first IS poll.
+ *
+ * The vCPU thread cannot aio_poll() the main AioContext (it is
+ * not its home thread), so it sleeps on sync_cond with the BQL
+ * released, letting the main loop run the block completion and
+ * the sendback, which broadcasts sync_cond.  A doorbell written
+ * from the main thread itself (qtest) polls the context instead.
+ */
+static void ufs_wait_sync_completion(UfsHc *u)
+{
+    if (qemu_in_main_thread()) {
+        while (ufs_any_outstanding(u)) {
+            aio_poll(qemu_get_aio_context(), true);
+        }
+    } else {
+        while (ufs_any_outstanding(u)) {
+            qemu_cond_wait_bql(&u->sync_cond);
+        }
+    }
+}
+
+/*
+ * @val is the set of newly rung doorbell bits; the caller has
+ * already set them in UTRLDBR, so a synchronous sendback clearing
+ * a bit is not undone by the caller afterwards (that ordering bug
+ * left the bit stuck set and masked every later request on the
+ * slot when synchronous completion was first tried).
+ */
 static void ufs_process_db(UfsHc *u, uint32_t val)
 {
     DECLARE_BITMAP(doorbell, UFS_MAX_NUTRS);
@@ -389,7 +448,6 @@ static void ufs_process_db(UfsHc *u, uint32_t val)
     uint32_t nutrs = u->params.nutrs;
     UfsRequest *req;
 
-    val &= ~u->reg.utrldbr;
     if (!val) {
         return;
     }
@@ -399,14 +457,21 @@ static void ufs_process_db(UfsHc *u, uint32_t val)
 
     while (slot < nutrs) {
         req = &u->req_list[slot];
-        if (req->state == UFS_REQUEST_ERROR) {
-            trace_ufs_err_utrl_slot_error(req->slot);
-            return;
-        }
-
         if (req->state != UFS_REQUEST_IDLE) {
-            trace_ufs_err_utrl_slot_busy(req->slot);
-            return;
+            /*
+             * Guest rang a busy/errored slot: drop this bit
+             * instead of leaving it set in UTRLDBR (which would
+             * mask the slot forever) or abandoning the other
+             * slots rung in the same write.
+             */
+            if (req->state == UFS_REQUEST_ERROR) {
+                trace_ufs_err_utrl_slot_error(req->slot);
+            } else {
+                trace_ufs_err_utrl_slot_busy(req->slot);
+            }
+            u->reg.utrldbr &= ~(1u << slot);
+            slot = find_next_bit(doorbell, nutrs, slot + 1);
+            continue;
         }
 
         trace_ufs_process_db(slot);
@@ -414,7 +479,12 @@ static void ufs_process_db(UfsHc *u, uint32_t val)
         slot = find_next_bit(doorbell, nutrs, slot + 1);
     }
 
-    qemu_bh_schedule(u->doorbell_bh);
+    if (u->params.sync_completion) {
+        ufs_process_req(u);
+        ufs_wait_sync_completion(u);
+    } else {
+        qemu_bh_schedule(u->doorbell_bh);
+    }
 }
 
 /*
@@ -817,10 +887,13 @@ static void ufs_write_reg(UfsHc *u, hwaddr offset, uint32_t data, unsigned size)
     case A_UTRLBAU:
         u->reg.utrlbau = data;
         break;
-    case A_UTRLDBR:
-        ufs_process_db(u, data);
+    case A_UTRLDBR: {
+        uint32_t new_db = data & ~u->reg.utrldbr;
+
         u->reg.utrldbr |= data;
+        ufs_process_db(u, new_db);
         break;
+    }
     case A_UTRLRSR:
         u->reg.utrlrsr = data;
         break;
@@ -2156,6 +2229,8 @@ static void ufs_exec_req(UfsRequest *req)
     UfsReqResult req_result;
 
     if (ufs_dma_read_upiu(req)) {
+        /* Do not leave the slot RUNNING with no completion. */
+        ufs_complete_req(req, UFS_REQUEST_FAIL);
         return;
     }
 
@@ -2227,6 +2302,9 @@ void ufs_complete_req(UfsRequest *req, UfsReqResult req_result)
         trace_ufs_mcq_complete_req(req->sq->sqid);
         QTAILQ_INSERT_TAIL(&req->sq->cq->req_list, req, entry);
         qemu_bh_schedule(req->sq->cq->bh);
+    } else if (u->params.sync_completion) {
+        trace_ufs_complete_req(req->slot);
+        ufs_sendback_req(u);
     } else {
         trace_ufs_complete_req(req->slot);
         qemu_bh_schedule(u->complete_bh);
@@ -2266,16 +2344,21 @@ static void ufs_sendback_req(void *opaque)
         }
 
         /*
+         * Response/UTRD DMA above is visible before any of the
+         * completion bits; clear the doorbell and set the
+         * completion notification before IS.UTRCS so a guest
+         * polling IS never observes UTRCS with UTRLDBR still set
+         * or UTRLCNR still clear.
+         *
          * TODO: UTP Transfer Request Interrupt Aggregation Control is not yet
          * supported
          */
+        u->reg.utrldbr &= ~(1u << slot);
+        u->reg.utrlcnr |= (1u << slot);
         if (le32_to_cpu(req->utrd.header.dword_2) != UFS_OCS_SUCCESS ||
             le32_to_cpu(req->utrd.header.dword_0) & UFS_UTP_REQ_DESC_INT_CMD) {
             u->reg.is = FIELD_DP32(u->reg.is, IS, UTRCS, 1);
         }
-
-        u->reg.utrldbr &= ~(1 << slot);
-        u->reg.utrlcnr |= (1 << slot);
 
         trace_ufs_sendback_req(req->slot);
 
@@ -2284,6 +2367,9 @@ static void ufs_sendback_req(void *opaque)
     }
 
     ufs_irq_check(u);
+    if (u->params.sync_completion) {
+        qemu_cond_broadcast(&u->sync_cond);
+    }
 }
 
 static inline uint64_t ufs_wb_total_flush_bytes(UfsHc *u)
@@ -2596,6 +2682,7 @@ static void ufs_init_state(UfsHc *u)
         u->req_list[i].state = UFS_REQUEST_IDLE;
     }
 
+    qemu_cond_init(&u->sync_cond);
     u->doorbell_bh = qemu_bh_new_guarded(ufs_process_req, u,
                                          &u->dev->mem_reentrancy_guard);
     u->complete_bh = qemu_bh_new_guarded(ufs_sendback_req, u,

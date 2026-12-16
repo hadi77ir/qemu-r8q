@@ -211,14 +211,33 @@ Verified stage by stage:
    Research: Omamobile github.com/derekross/omamobile (MIT)
    + linux-omamobile (GPL-2.0, facts only, no code copy);
    mainline pm8150/pm8150b/pm8150l dtsi (BSD-3).
-5. **UFS race (known, unresolved)**: identical snapshot runs
-   nondeterministically fail earlier at
-   `boot_sdcc_coldplug.c` line 326/315 with 3 SMCs / 12 SCSI
-   commands (boot-LUN GPT reads only). Guest timer timeouts
-   race QEMU bottom-half/block completion under the
-   shared-CPU limit; synchronous doorbell/sendback was tried
-   and changed the failure (line 329, query errors), so it
-   was reverted. Rerun until SMC count > 3.
+5. **UFS race (fixed 2026-12-16)**: identical snapshot runs
+   nondeterministically failed earlier at
+   `boot_sdcc_coldplug.c:326` (12 SCSI / 2 query) or
+   `boot_elf_loader.c` (mid-load), ~5/14 reaching Auth
+   Metadata. Root cause: SBL1 polls IS.UTRCS against a
+   host-wall-clock timer; under the shared-CPU limit the vCPU
+   could be descheduled between polls past the firmware
+   timeout while doorbell/complete bottom halves and block
+   completion were still queued -- trace showed the sendback
+   landing after SBL1 had already errored. The earlier
+   synchronous attempt failed at line 329 because the
+   doorbell bit was set in UTRLDBR *after* processing, so a
+   synchronous sendback clearing it was undone and the slot
+   stayed masked. Fix: new `sync-completion` UFS property
+   (enabled by sm8250 in stock/secure mode only) completes
+   transfer-list requests before the doorbell write returns
+   (vCPU sleeps on a cond with BQL released while the main
+   loop runs block completion/sendback; main-thread callers
+   such as qtest poll the AioContext), plus doorbell-bit
+   ordering, sendback ordering (DMA, clear UTRLDBR, set
+   UTRLCNR, then IS.UTRCS), busy-slot bit drop, and DMA-read
+   failure completing instead of sticking RUNNING. Verified:
+   20/20 snapshot runs to Auth Metadata (83 SCSI / 16 query /
+   100 doorbells, every command complete before SBL1's first
+   IS poll), one 80 s run to the PM stage above, r8q qtest
+   8/8 including new `/r8q/sysbus-ufs-sync-completion`.
+   MCQ and task-management doorbells remain asynchronous.
 
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,

@@ -416,6 +416,8 @@ static void test_stubs(void)
 #define UTP_RSP_OFFSET 1024
 #define UTP_PRDT_OFFSET 2048
 
+static bool ufs_sync_completion;
+
 static uint32_t ufs_rreg(uint32_t offset)
 {
     return readl(UFS_BASE + offset);
@@ -458,6 +460,15 @@ static uint32_t ufs_send_utrd(uint64_t cmd_desc, uint32_t direction,
     memwrite(UFS_UTRL, &utrd, sizeof(utrd));
 
     ufs_wreg(A_UTRLDBR, 1); /* doorbell, slot 0 */
+    if (ufs_sync_completion) {
+        /*
+         * sync-completion: the request is sent back before the
+         * doorbell write returns, with no clock stepping: IS.UTRCS
+         * already set and UTRLDBR already clear at the first poll.
+         */
+        g_assert_true(ufs_rreg(A_IS) & FIELD_DP32(0, IS, UTRCS, 1));
+        g_assert_cmpuint(ufs_rreg(A_UTRLDBR), ==, 0);
+    }
     ufs_wait_is(FIELD_DP32(0, IS, UTRCS, 1));
     ufs_wreg(A_IS, FIELD_DP32(0, IS, UTRCS, 1));
 
@@ -523,7 +534,7 @@ static UtpUpiuRsp ufs_send_scsi(const uint8_t *cdb, uint32_t data_len,
     return rsp;
 }
 
-static void test_sysbus_ufs(void)
+static void do_test_sysbus_ufs(bool sync_completion)
 {
     g_autoptr(GError) err = NULL;
     g_autofree char *dir = g_dir_make_tmp("r8q-ufs-XXXXXX", &err);
@@ -548,9 +559,13 @@ static void test_sysbus_ufs(void)
     }
     close(fd);
 
+    ufs_sync_completion = sync_completion;
     args = g_strdup_printf(
+        "%s"
         "-drive file=%s,format=raw,if=none,id=ufsimg "
-        "-device ufs-lu,bus=ufs0,drive=ufsimg,lun=0", img);
+        "-device ufs-lu,bus=ufs0,drive=ufsimg,lun=0",
+        sync_completion ? "-global sysbus-ufs.sync-completion=on " : "",
+        img);
     r8q_start(args);
 
     /* Controller identity at the SM8250 address. */
@@ -659,6 +674,16 @@ static void test_sysbus_ufs(void)
     g_rmdir(dir);
 }
 
+static void test_sysbus_ufs(void)
+{
+    do_test_sysbus_ufs(false);
+}
+
+static void test_sysbus_ufs_sync_completion(void)
+{
+    do_test_sysbus_ufs(true);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -669,5 +694,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/camera-harness", test_camera_harness);
     qtest_add_func("/r8q/stubs", test_stubs);
     qtest_add_func("/r8q/sysbus-ufs", test_sysbus_ufs);
+    qtest_add_func("/r8q/sysbus-ufs-sync-completion",
+                   test_sysbus_ufs_sync_completion);
     return g_test_run();
 }
