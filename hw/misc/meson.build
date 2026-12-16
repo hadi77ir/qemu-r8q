@@ -1,3 +1,7 @@
+# r8q strict-validation core: unconditional (small, inert unless a
+# machine enables it) so any peripheral model and the monitor can
+# link against it without a Kconfig dependency.
+system_ss.add(files('r8q-strict.c'))
 system_ss.add(when: 'CONFIG_APPLESMC', if_true: files('applesmc.c'))
 system_ss.add(when: 'CONFIG_EDU', if_true: files('edu.c'))
 system_ss.add(when: 'CONFIG_FW_CFG_DMA', if_true: files('vmcoreinfo.c'))

@@ -21,6 +21,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/misc/r8q-strict.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "system/address-spaces.h"
@@ -55,6 +56,7 @@ struct R8qMachineState {
     bool guest_el2;
     bool stock_boot;
     uint64_t stock_entry;
+    uint64_t strict_poll_limit;
     struct arm_boot_info boot_info;
 };
 
@@ -76,6 +78,45 @@ static bool r8q_get_stock_boot(Object *obj, Error **errp)
 static void r8q_set_stock_boot(Object *obj, bool value, Error **errp)
 {
     R8Q_MACHINE(obj)->stock_boot = value;
+}
+
+/*
+ * Strict validation (contrib/r8q/STRICT-VALIDATION.md): default
+ * warn, which only observes and reports -- guest-visible
+ * behaviour is bit-identical, so stock boot passes by
+ * construction.  assert stops on S2+ violations; off disables
+ * all checks.  Config lives in the r8q-strict core so peripheral
+ * models and the monitor share it.
+ */
+static char *r8q_get_strict_validation(Object *obj, Error **errp)
+{
+    return g_strdup(r8q_strict_mode_name(r8q_strict_mode()));
+}
+
+static void r8q_set_strict_validation(Object *obj, const char *value,
+                                      Error **errp)
+{
+    R8qStrictMode mode;
+
+    if (r8q_strict_parse_mode(value, &mode, errp)) {
+        r8q_strict_set_mode(mode);
+    }
+}
+
+static char *r8q_get_strict_inject(Object *obj, Error **errp)
+{
+    return r8q_strict_inject_spec();
+}
+
+static void r8q_set_strict_inject(Object *obj, const char *value,
+                                  Error **errp)
+{
+    r8q_strict_set_inject(value, errp);
+}
+
+static char *r8q_get_strict_summary(Object *obj, Error **errp)
+{
+    return r8q_strict_summary();
 }
 
 
@@ -688,6 +729,7 @@ static void r8q_init(MachineState *machine)
                     "(4x cortex-a55 + 4x cortex-a77/cortex-a76)");
     }
 
+    r8q_strict_set_poll_limit(s->strict_poll_limit);
     object_initialize_child(OBJECT(machine), "soc", &s->soc, TYPE_SM8250);
     object_property_set_bool(OBJECT(&s->soc), "guest-el2", s->guest_el2,
                              &error_fatal);
@@ -759,12 +801,41 @@ static void r8q_machine_class_init(ObjectClass *oc, const void *data)
         "Run the full stock boot chain: -kernel is stock xbl.elf, "
         "entered at Secure EL3 (PBL stub); TZ/HYP/ABL/kernel then "
         "run from the emulated UFS LUNs (default: off)");
+    object_class_property_add_str(oc, "strict-validation",
+                                  r8q_get_strict_validation,
+                                  r8q_set_strict_validation);
+    object_class_property_set_description(oc, "strict-validation",
+        "Peripheral strict validation: off|warn|assert (default: "
+        "warn; warn only logs guest contract violations with the "
+        "guest PC and never changes guest-visible behaviour, "
+        "assert stops on S2+ violations; see "
+        "contrib/r8q/STRICT-VALIDATION.md)");
+    object_class_property_add_str(oc, "strict-validation-inject",
+                                  r8q_get_strict_inject,
+                                  r8q_set_strict_inject);
+    object_class_property_set_description(oc,
+        "strict-validation-inject",
+        "Error injection: <peripheral>:<point>[:<count>] "
+        "(count 0 = unlimited; default: none; e.g. ufs:is-error:1)");
+    object_class_property_add_str(oc, "strict-validation-summary",
+                                  r8q_get_strict_summary, NULL);
+    object_class_property_set_description(oc,
+        "strict-validation-summary",
+        "Read-only strict-validation counters and last violation "
+        "(also HMP 'info r8q-strict')");
 }
 
 static void r8q_machine_instance_init(Object *obj)
 {
     R8qMachineState *s = R8Q_MACHINE(obj);
 
+    object_property_add_uint64_ptr(obj, "strict-validation-poll-limit",
+                                   &s->strict_poll_limit,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj,
+        "strict-validation-poll-limit",
+        "Poll-spin violation bound in consecutive status reads "
+        "(0 = per-register default, 5000000)");
     object_property_add_uint64_ptr(obj, "stock-entry", &s->stock_entry,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_set_description(obj, "stock-entry",

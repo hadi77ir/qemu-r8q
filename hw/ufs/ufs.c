@@ -54,6 +54,36 @@
 #define UFS_HID_DEFRAG_BATCH_DIV 10 /* ~10% of remaining per tick */
 #define UFS_HID_PROGRESS_COMPLETE 100
 
+/*
+ * Strict-validation ordering FSM (spec section 4.1): reset ->
+ * HCE enabled -> link up (DME_LINK_STARTUP) -> transfer list
+ * running.  Transitions are permissive where hardware is (HCE
+ * clear resets from anywhere, list stop returns to link-up);
+ * the S2 rules are doorbell/UIC before enable, checked against
+ * current state so the pre-enabled stock state is legal.
+ */
+enum {
+    UFS_STRICT_RESET = 0,
+    UFS_STRICT_ENABLED,
+    UFS_STRICT_LINK_UP,
+    UFS_STRICT_RUNNING,
+};
+static const char *const ufs_strict_state_names[] = {
+    "reset", "enabled", "link-up", "running",
+};
+static const uint64_t ufs_strict_allowed[] = {
+    [UFS_STRICT_RESET] = (1ULL << UFS_STRICT_ENABLED) |
+                         (1ULL << UFS_STRICT_LINK_UP),
+    [UFS_STRICT_ENABLED] = (1ULL << UFS_STRICT_RESET) |
+                           (1ULL << UFS_STRICT_LINK_UP) |
+                           (1ULL << UFS_STRICT_RUNNING),
+    [UFS_STRICT_LINK_UP] = (1ULL << UFS_STRICT_RESET) |
+                           (1ULL << UFS_STRICT_ENABLED) |
+                           (1ULL << UFS_STRICT_RUNNING),
+    [UFS_STRICT_RUNNING] = (1ULL << UFS_STRICT_RESET) |
+                           (1ULL << UFS_STRICT_LINK_UP),
+};
+
 static void ufs_exec_req(UfsRequest *req);
 static void ufs_clear_req(UfsRequest *req);
 static void ufs_process_req(void *opaque);
@@ -108,10 +138,20 @@ static MemTxResult ufs_addr_read(UfsHc *u, hwaddr addr, void *buf, int size)
     hwaddr hi = addr + size - 1;
 
     if (hi < addr) {
+        r8q_strict_check_dma(u->strict_origin_pc, "ufs",
+                             "dma-overflow", "DMA", 0, addr, size, 1,
+                             0, 0, R8Q_STRICT_S2,
+                             "descriptor DMA range wraps the "
+                             "address space; hw faults the transfer");
         return MEMTX_DECODE_ERROR;
     }
 
     if (!FIELD_EX32(u->reg.cap, CAP, 64AS) && (hi >> 32)) {
+        r8q_strict_check_dma(u->strict_origin_pc, "ufs",
+                             "dma-range", "DMA", 0, addr, size, 1,
+                             0, 1ULL << 32, R8Q_STRICT_S2,
+                             "CAP.64AS=0: DMA above 4 GiB is not "
+                             "decoded by the host controller");
         return MEMTX_DECODE_ERROR;
     }
 
@@ -124,10 +164,20 @@ static MemTxResult ufs_addr_write(UfsHc *u, hwaddr addr, const void *buf,
 {
     hwaddr hi = addr + size - 1;
     if (hi < addr) {
+        r8q_strict_check_dma(u->strict_origin_pc, "ufs",
+                             "dma-overflow", "DMA", 0, addr, size, 1,
+                             0, 0, R8Q_STRICT_S2,
+                             "descriptor DMA range wraps the "
+                             "address space; hw faults the transfer");
         return MEMTX_DECODE_ERROR;
     }
 
     if (!FIELD_EX32(u->reg.cap, CAP, 64AS) && (hi >> 32)) {
+        r8q_strict_check_dma(u->strict_origin_pc, "ufs",
+                             "dma-range", "DMA", 0, addr, size, 1,
+                             0, 1ULL << 32, R8Q_STRICT_S2,
+                             "CAP.64AS=0: DMA above 4 GiB is not "
+                             "decoded by the host controller");
         return MEMTX_DECODE_ERROR;
     }
 
@@ -452,6 +502,23 @@ static void ufs_process_db(UfsHc *u, uint32_t val)
         return;
     }
 
+    u->strict_origin_pc = r8q_strict_guest_pc();
+    if (!FIELD_EX32(u->reg.hce, HCE, HCE)) {
+        r8q_strict_fsm_expect(&u->strict_fsm,
+                              (1ULL << UFS_STRICT_ENABLED) |
+                              (1ULL << UFS_STRICT_LINK_UP) |
+                              (1ULL << UFS_STRICT_RUNNING),
+                              "doorbell-before-enable", "UTRLDBR",
+                              A_UTRLDBR, val);
+    }
+    if (nutrs < 32 && (val >> nutrs)) {
+        r8q_strict_check_reserved("ufs", "doorbell-slot-range",
+                                  "UTRLDBR", A_UTRLDBR, val,
+                                  (1u << nutrs) - 1,
+                                  "UTRLDBR bits beyond CAP.NUTRS "
+                                  "have no slot; hw ignores them");
+    }
+
     doorbell[0] = val;
     slot = find_first_bit(doorbell, nutrs);
 
@@ -469,6 +536,14 @@ static void ufs_process_db(UfsHc *u, uint32_t val)
             } else {
                 trace_ufs_err_utrl_slot_busy(req->slot);
             }
+            r8q_strict_violation_pc(u->strict_origin_pc,
+                                    R8Q_STRICT_KIND_ORDERING,
+                                    R8Q_STRICT_S2, "ufs",
+                                    "doorbell-busy-slot", "UTRLDBR",
+                                    A_UTRLDBR, 0, 1u << slot,
+                                    "slot already RUNNING: hw "
+                                    "ignores the second doorbell; "
+                                    "guest must wait for UTRCS/UTRLCNR");
             u->reg.utrldbr &= ~(1u << slot);
             slot = find_next_bit(doorbell, nutrs, slot + 1);
             continue;
@@ -522,8 +597,18 @@ static void ufs_process_uiccmd(UfsHc *u, uint32_t val)
      * Only the essential uic commands for running drivers on Linux and Windows
      * are implemented.
      */
+    if (!FIELD_EX32(u->reg.hce, HCE, HCE)) {
+        r8q_strict_fsm_expect(&u->strict_fsm,
+                              (1ULL << UFS_STRICT_ENABLED) |
+                              (1ULL << UFS_STRICT_LINK_UP) |
+                              (1ULL << UFS_STRICT_RUNNING),
+                              "uic-before-enable", "UICCMD",
+                              A_UICCMD, val);
+    }
     switch (val) {
     case UFS_UIC_CMD_DME_LINK_STARTUP:
+        r8q_strict_fsm_transition(&u->strict_fsm, UFS_STRICT_LINK_UP,
+                                  "UICCMD", A_UICCMD);
         u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, DP, 1);
         u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, UTRLRDY, 1);
         u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, UTMRLRDY, 1);
@@ -864,24 +949,58 @@ static void ufs_write_reg(UfsHc *u, hwaddr offset, uint32_t data, unsigned size)
 {
     switch (offset) {
     case A_IS:
+        /* W1C ack: ack-all is harmless, reserved bits are not. */
+        r8q_strict_check_irq_ack("ufs", "is-ack", "IS", offset, data,
+                                 u->reg.is, UFS_INTR_MASK, false,
+                                 "IS is write-1-to-clear over the "
+                                 "defined interrupt bits only");
         u->reg.is &= ~data;
         ufs_irq_check(u);
         break;
     case A_IE:
+        r8q_strict_check_reserved("ufs", "ie-reserved", "IE", offset,
+                                  data, UFS_INTR_MASK,
+                                  "IE enables only the defined IS "
+                                  "sources; reserved bits ignored by hw");
         u->reg.ie = data;
         ufs_irq_check(u);
         break;
     case A_HCE:
+        r8q_strict_check_reserved("ufs", "hce-reserved", "HCE",
+                                  offset, data, 0x3,
+                                  "HCE has HCE/CGE only; reserved "
+                                  "bits ignored by hw");
         if (!FIELD_EX32(u->reg.hce, HCE, HCE) && FIELD_EX32(data, HCE, HCE)) {
+            r8q_strict_fsm_transition(&u->strict_fsm,
+                                      UFS_STRICT_ENABLED,
+                                      "HCE", offset);
             u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, UCRDY, 1);
             u->reg.hce = FIELD_DP32(u->reg.hce, HCE, HCE, 1);
         } else if (FIELD_EX32(u->reg.hce, HCE, HCE) &&
                    !FIELD_EX32(data, HCE, HCE)) {
+            r8q_strict_fsm_transition(&u->strict_fsm,
+                                      UFS_STRICT_RESET, "HCE", offset);
             u->reg.hcs = 0;
             u->reg.hce = FIELD_DP32(u->reg.hce, HCE, HCE, 0);
         }
         break;
+    case A_CAP:
+    case A_MCQCAP:
+    case A_VER:
+    case A_HCPID:
+    case A_HCMID:
+    case A_HCS:
+    case A_CCAP:
+        r8q_strict_check_readonly("ufs", "ro-write", "CAP/VER/HCS",
+                                  offset, data,
+                                  "capability/ID/status registers "
+                                  "are read-only; hw ignores writes");
+        break;
     case A_UTRLBA:
+        r8q_strict_check_reserved("ufs", "utrlba-align", "UTRLBA",
+                                  offset, data, R_UTRLBA_UTRLBA_MASK,
+                                  "UTP transfer list base is 1 KiB "
+                                  "aligned; low bits are reserved");
         u->reg.utrlba = data & R_UTRLBA_UTRLBA_MASK;
         break;
     case A_UTRLBAU:
@@ -895,12 +1014,48 @@ static void ufs_write_reg(UfsHc *u, hwaddr offset, uint32_t data, unsigned size)
         break;
     }
     case A_UTRLRSR:
+        r8q_strict_check_reserved("ufs", "utrlrsr-reserved",
+                                  "UTRLRSR", offset, data, 0x1,
+                                  "UTRLRSR is run/stop bit0 only");
+        if ((data & 1) && !(u->reg.utrlrsr & 1)) {
+            uint64_t base = ((uint64_t)u->reg.utrlbau << 32) |
+                            u->reg.utrlba;
+
+            r8q_strict_check_dma(r8q_strict_guest_pc(), "ufs",
+                                 "utrl-dma", "UTRLBA", A_UTRLBA,
+                                 base,
+                                 (uint64_t)u->params.nutrs *
+                                     sizeof(UtpTransferReqDesc),
+                                 1024, 0, 0, R8Q_STRICT_S2,
+                                 "transfer list must be a non-null "
+                                 "1 KiB-aligned DMA descriptor array");
+            r8q_strict_fsm_transition(&u->strict_fsm,
+                                      UFS_STRICT_RUNNING,
+                                      "UTRLRSR", offset);
+        } else if (!(data & 1) && (u->reg.utrlrsr & 1) &&
+                   u->strict_fsm.state == UFS_STRICT_RUNNING) {
+            r8q_strict_fsm_transition(&u->strict_fsm,
+                                      UFS_STRICT_LINK_UP,
+                                      "UTRLRSR", offset);
+        }
         u->reg.utrlrsr = data;
         break;
     case A_UTRLCNR:
+        r8q_strict_check_irq_ack("ufs", "utrlcnr-ack", "UTRLCNR",
+                                 offset, data, u->reg.utrlcnr,
+                                 u->params.nutrs < 32 ?
+                                     ((1u << u->params.nutrs) - 1) :
+                                     0xffffffffu,
+                                 false,
+                                 "UTRLCNR clears completion bits "
+                                 "for CAP.NUTRS slots only");
         u->reg.utrlcnr &= ~data;
         break;
     case A_UTMRLBA:
+        r8q_strict_check_reserved("ufs", "utmrlba-align", "UTMRLBA",
+                                  offset, data, R_UTMRLBA_UTMRLBA_MASK,
+                                  "task-management list base is "
+                                  "1 KiB aligned; low bits reserved");
         u->reg.utmrlba = data & R_UTMRLBA_UTMRLBA_MASK;
         break;
     case A_UTMRLBAU:
@@ -919,9 +1074,16 @@ static void ufs_write_reg(UfsHc *u, hwaddr offset, uint32_t data, unsigned size)
         u->reg.ucmdarg3 = data;
         break;
     case A_CONFIG:
+        r8q_strict_check_reserved("ufs", "config-reserved", "CONFIG",
+                                  offset, data, 0x1,
+                                  "CONFIG.QT is the only defined bit");
         u->reg.config = data;
         break;
     case A_MCQCONFIG:
+        r8q_strict_check_reserved("ufs", "mcqconfig-reserved",
+                                  "MCQCONFIG", offset, data, 0xff00,
+                                  "MCQCONFIG.MAC (bits15:8) is the "
+                                  "only defined field");
         u->reg.mcqconfig = data;
         break;
     case A_UTRLCLR:
@@ -1088,10 +1250,27 @@ static uint64_t ufs_mmio_read(void *opaque, hwaddr addr, unsigned size)
         ptr = (uint32_t *)&u->mcq_op_reg;
     } else {
         trace_ufs_err_invalid_register_offset(addr);
+        r8q_strict_check_unknown("ufs", "unknown-offset", "MMIO",
+                                 addr, false, 0,
+                                 "offset outside the UFSHCI register "
+                                 "file (vendor/PHY tail reads as 0)");
         return 0;
     }
 
+    r8q_strict_check_access("ufs", "access-size", "MMIO", addr, size,
+                            1u << 4, 4, false,
+                            "UFSHCI registers are 4-byte aligned "
+                            "32-bit accesses only");
     value = ptr[offset >> 2];
+    if (addr == A_IS) {
+        if (r8q_strict_should_inject("ufs", "is-error")) {
+            value |= 1u << R_IS_UE_SHIFT;
+        }
+        r8q_strict_poll(&u->strict_poll_is, value, value != 0);
+    } else if (addr == A_HCS) {
+        r8q_strict_poll(&u->strict_poll_hcs, value,
+                        FIELD_EX32(value, HCS, UCRDY));
+    }
     trace_ufs_mmio_read(addr, value, size);
     return value;
 }
@@ -1102,6 +1281,10 @@ static void ufs_mmio_write(void *opaque, hwaddr addr, uint64_t data,
     UfsHc *u = (UfsHc *)opaque;
 
     trace_ufs_mmio_write(addr, data, size);
+    r8q_strict_check_access("ufs", "access-size", "MMIO", addr, size,
+                            1u << 4, 4, true,
+                            "UFSHCI registers are 4-byte aligned "
+                            "32-bit accesses only");
 
     if (addr + size <= sizeof(u->reg)) {
         ufs_write_reg(u, addr, data, size);
@@ -1111,6 +1294,10 @@ static void ufs_mmio_write(void *opaque, hwaddr addr, uint64_t data,
         ufs_write_mcq_op_reg(u, addr - ufs_mcq_op_reg_addr(u, 0), data, size);
     } else {
         trace_ufs_err_invalid_register_offset(addr);
+        r8q_strict_check_unknown("ufs", "unknown-offset", "MMIO",
+                                 addr, true, data,
+                                 "offset outside the UFSHCI register "
+                                 "file (vendor/PHY tail ignores writes)");
     }
 }
 
@@ -2792,6 +2979,27 @@ static void ufs_init_hc(UfsHc *u)
         u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, UTRLRDY, 1);
         u->reg.hcs = FIELD_DP32(u->reg.hcs, HCS, UTMRLRDY, 1);
     }
+
+    r8q_strict_fsm_init(&u->strict_fsm, "ufs", "hc",
+                        ufs_strict_state_names, ufs_strict_allowed,
+                        ARRAY_SIZE(ufs_strict_state_names),
+                        u->params.pre_enabled ? UFS_STRICT_LINK_UP
+                                              : UFS_STRICT_RESET,
+                        "UFSHCI: HCE/UCRDY, then DME_LINK_STARTUP, "
+                        "then UTRLRSR; doorbell before that is "
+                        "ignored by hw and the slot never completes");
+    u->strict_poll_is = (R8qStrictPoll) {
+        .peripheral = "ufs", .rule = "is-poll-spin", .reg = "IS",
+        .offset = A_IS,
+        .reference = "IS unchanged across poll bound: completion "
+                     "never arrived or IRQ ack was missed",
+    };
+    u->strict_poll_hcs = (R8qStrictPoll) {
+        .peripheral = "ufs", .rule = "hcs-poll-spin", .reg = "HCS",
+        .offset = A_HCS,
+        .reference = "HCS.UCRDY never set across poll bound: "
+                     "HCE was not enabled or link never came up",
+    };
 
     memset(&u->device_desc, 0, sizeof(DeviceDescriptor));
     u->device_desc.length = sizeof(DeviceDescriptor);

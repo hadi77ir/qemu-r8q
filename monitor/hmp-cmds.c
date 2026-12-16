@@ -31,6 +31,7 @@
 #include "qapi/qapi-commands-machine.h"
 #include "qapi/qapi-commands-misc.h"
 #include "block/block-hmp-cmds.h"
+#include "hw/misc/r8q-strict.h"
 #include "qobject/qdict.h"
 #include "qemu/cutils.h"
 #include "qemu/log.h"
@@ -125,6 +126,13 @@ void hmp_info_version(Monitor *mon, const QDict *qdict)
                    info->package);
 
     qapi_free_VersionInfo(info);
+}
+
+void hmp_info_r8q_strict(Monitor *mon, const QDict *qdict)
+{
+    g_autofree char *summary = r8q_strict_summary();
+
+    monitor_printf(mon, "%s", summary);
 }
 
 void hmp_quit(Monitor *mon, const QDict *qdict)

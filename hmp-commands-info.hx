@@ -25,6 +25,20 @@ SRST
 ERST
 
     {
+        .name       = "r8q-strict",
+        .args_type  = "",
+        .params     = "",
+        .help       = "show r8q strict-validation counters",
+        .cmd        = hmp_info_r8q_strict,
+    },
+
+SRST
+  ``info r8q-strict``
+    Show r8q strict-validation mode, violation counters by
+    severity/kind, and the last violation record.
+ERST
+
+    {
         .name       = "network",
         .args_type  = "",
         .params     = "",

@@ -373,3 +373,49 @@ unmodelled blocks beyond S0 aggregation, pushing anything.
   128 B-aligned UCD, PRDT DBC=bytes−1).
 - No Samsung/Qualcomm/Apple binaries or kernel source used;
   stock images remain outside the repo.
+
+## 10. Implementation status (2026-12-16, core framework)
+
+Implemented: §8 steps 2-3 and the conservative half of 4-5.
+
+- Core `include/hw/misc/r8q-strict.h` + `hw/misc/r8q-strict.c`
+  (unconditional `system_ss`, inert unless enabled): modes
+  off|warn|assert (default warn; assert aborts on S2+, S0/S1
+  log), severity/kind counters, dedup by (rule, reg, offset,
+  PC, expected, actual) with suppression count, exit summary,
+  HMP `info r8q-strict`, machine properties
+  `strict-validation`, `strict-validation-inject`,
+  `strict-validation-poll-limit`, `strict-validation-summary`
+  (QOM, qtest-readable). Violation record:
+  `strict[S<n>] <periph>.<rule> kind=… pc=… cpu=… reg=…
+  off=… expected=… actual=… hw="…"`. EL/security state is not
+  in the record yet (generic core, no target headers).
+- Helper API: reserved-bits, access width/alignment, RO write,
+  unknown offset, DMA alignment/range/overflow (origin-PC),
+  IRQ ack (reserved + optional strict-pending), ordering FSM
+  (transition + expect), poll-spin tracker (S0, once per
+  episode, default bound 5,000,000), error-injection config
+  `<peripheral>:<point>[:<count>]`.
+- UFS (`hw/ufs/ufs.c`, both transports): FSM
+  reset→enabled→link-up→running (pre-enabled starts link-up,
+  §6.4), doorbell/UIC-before-enable, busy-slot and
+  slot-range doorbell, IS/UTRLCNR ack, IE/HCE/UTRLBA/UTMRLBA/
+  UTRLRSR/CONFIG/MCQCONFIG reserved, CAP/VER/HCS-class RO,
+  list-base DMA on UTRLRSR enable, DMA overflow/64AS range
+  with doorbell origin PC, IS/HCS poll-spin, unknown tail
+  offset S0, injection `ufs:is-error` (IS.UE once per count).
+- SPMI/GCC ACK stubs (`r8q_strict_ack_access`, called from
+  `sm8250_ack_read/write` for gcc/spmi-arbiter/apid/ee only):
+  access size, GCC CBCR status-write (full-word only, §6.3),
+  SPMI command opcode legal under neither convention (§6.1),
+  arbiter PPID-map alignment; injection `gcc:pll-nolock`
+  clears PLL lock on the injected read. `spmi:status-error`
+  is consumed/logged with no guest-visible NAK yet (GAP S7:
+  status error bits unmodelled).
+- Not yet: descriptor-content rules (DD/CT/OCS/PRDT, §4.1),
+  SPMI channel ordering/PMIC RO, GCC CBCR state, RPMh, GENI,
+  TLMM, DWC3, harness rules, per-block mode overrides,
+  allowlist, assert subprocess qtest. Stock-boot baseline
+  re-run still required before any rule is assert-promoted
+  (§8); warn mode cannot change stock behaviour by
+  construction (observation only, injection excepted).

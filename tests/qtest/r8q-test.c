@@ -684,6 +684,120 @@ static void test_sysbus_ufs_sync_completion(void)
     do_test_sysbus_ufs(true);
 }
 
+/* ------------------------------------------------------------------ */
+/* Strict validation                                                   */
+/* ------------------------------------------------------------------ */
+
+static char *strict_qom_get_str(const char *property)
+{
+    QDict *resp = qtest_qmp(global_qtest,
+        "{ 'execute': 'qom-get', 'arguments': "
+        "{ 'path': '/machine', 'property': %s } }", property);
+    char *value;
+
+    g_assert(qdict_haskey(resp, "return"));
+    value = g_strdup(qdict_get_str(resp, "return"));
+    qobject_unref(resp);
+    return value;
+}
+
+static void test_strict_validation(void)
+{
+    g_autofree char *mode = NULL;
+    g_autofree char *summary = NULL;
+    QDict *resp;
+    int i;
+
+    /* Default warn; small poll bound so spin detection is testable. */
+    qtest_start("-machine r8q,strict-validation-poll-limit=8 "
+                "-m 512M -smp 2 -display none");
+    mode = strict_qom_get_str("strict-validation");
+    g_assert_cmpstr(mode, ==, "warn");
+
+    /* Poll-spin: IS stays 0 across the bound (S0, once). */
+    for (i = 0; i < 16; i++) {
+        g_assert_cmpuint(ufs_rreg(A_IS), ==, 0);
+    }
+    /* Reserved bits in IE, reserved IRQ ack, RO CAP write (S1). */
+    ufs_wreg(A_IE, 0xffffffff);
+    ufs_wreg(A_IS, 0x80000000);
+    ufs_wreg(A_CAP, 0xdeadbeef);
+    /* List enable with a null DMA base (S2 dma + ordering). */
+    ufs_wreg(A_UTRLRSR, 1);
+    ufs_wreg(A_UTRLRSR, 0);
+    /* Unaligned list base low bits (S1 reserved). */
+    ufs_wreg(A_UTRLBA, SCRATCH | 0x1);
+    ufs_wreg(A_UTRLBA, SCRATCH);
+    ufs_wreg(A_UTRLRSR, 1);
+    /* Doorbell before HCE enable (S2 ordering, warn continues). */
+    ufs_wreg(A_UTRLDBR, 1);
+    /* Unmodelled tail offset (S0 unknown). */
+    ufs_wreg(0x2ffc, 1);
+
+    summary = strict_qom_get_str("strict-validation-summary");
+    g_assert_true(strstr(summary, "mode=warn"));
+    g_assert_true(strstr(summary, "kind poll=1"));
+    g_assert_true(strstr(summary, "kind irq-ack=1"));
+    g_assert_true(strstr(summary, "kind readonly=1"));
+    g_assert_true(strstr(summary, "kind dma=1"));
+    g_assert_true(strstr(summary, "kind unknown=1"));
+    g_assert_true(strstr(summary, "kind reserved="));
+    g_assert_true(strstr(summary, "kind ordering="));
+    g_assert_true(strstr(summary, "S2="));
+
+    /* Same summary through HMP. */
+    resp = qtest_qmp(global_qtest,
+        "{ 'execute': 'human-monitor-command', 'arguments': "
+        "{ 'command-line': 'info r8q-strict' } }");
+    g_assert_true(strstr(qdict_get_str(resp, "return"),
+                         "strict-validation: mode=warn"));
+    qobject_unref(resp);
+
+    qtest_end();
+}
+
+static void test_strict_validation_off_and_assert_s1(void)
+{
+    g_autofree char *summary = NULL;
+
+    /* Off: identical bad accesses record nothing. */
+    qtest_start("-machine r8q,strict-validation=off -m 512M "
+                "-smp 2 -display none");
+    ufs_wreg(A_IE, 0xffffffff);
+    ufs_wreg(A_CAP, 0xdeadbeef);
+    summary = strict_qom_get_str("strict-validation-summary");
+    g_assert_true(strstr(summary, "mode=off violations=0"));
+    qtest_end();
+    g_clear_pointer(&summary, g_free);
+
+    /*
+     * Assert stops only on S2+; an S1 reserved write logs and
+     * the machine keeps running.
+     */
+    qtest_start("-machine r8q,strict-validation=assert -m 512M "
+                "-smp 2 -display none");
+    ufs_wreg(A_IE, 0xffffffff);
+    summary = strict_qom_get_str("strict-validation-summary");
+    g_assert_true(strstr(summary, "mode=assert violations=1"));
+    g_assert_true(strstr(summary, "S1=1"));
+    qtest_end();
+}
+
+static void test_strict_validation_inject(void)
+{
+    g_autofree char *summary = NULL;
+
+    qtest_start("-machine r8q,strict-validation-inject=ufs:is-error:1 "
+                "-m 512M -smp 2 -display none");
+    /* Injected IS.UE exactly once. */
+    g_assert_true(ufs_rreg(A_IS) & (1u << 2));
+    g_assert_cmpuint(ufs_rreg(A_IS) & (1u << 2), ==, 0);
+    summary = strict_qom_get_str("strict-validation-summary");
+    g_assert_true(strstr(summary, "injected=1"));
+    qtest_end();
+}
+
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -696,5 +810,10 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/sysbus-ufs", test_sysbus_ufs);
     qtest_add_func("/r8q/sysbus-ufs-sync-completion",
                    test_sysbus_ufs_sync_completion);
+    qtest_add_func("/r8q/strict-validation", test_strict_validation);
+    qtest_add_func("/r8q/strict-validation-off-assert",
+                   test_strict_validation_off_and_assert_s1);
+    qtest_add_func("/r8q/strict-validation-inject",
+                   test_strict_validation_inject);
     return g_test_run();
 }

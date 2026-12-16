@@ -12,6 +12,7 @@
 #define HW_UFS_UFS_H
 
 #include "hw/core/irq.h"
+#include "hw/misc/r8q-strict.h"
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/scsi/scsi.h"
@@ -211,6 +212,17 @@ typedef struct UfsHc {
     uint8_t temperature;
 
     QEMUTimer idle_timer;
+
+    /*
+     * Strict validation (r8q-strict.h): ordering FSM, IS/HCS
+     * poll-spin trackers, and the doorbell origin PC stashed for
+     * async DMA violation records.  Observation only; never
+     * affects guest-visible state (except explicit injection).
+     */
+    R8qStrictFsm strict_fsm;
+    R8qStrictPoll strict_poll_is;
+    R8qStrictPoll strict_poll_hcs;
+    uint64_t strict_origin_pc;
 
     uint32_t hid_fragment_count; /* Remaining fragmented 4KB units */
     uint32_t hid_defrag_total; /* Requested units at defrag start */

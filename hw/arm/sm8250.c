@@ -21,6 +21,7 @@
 #include "hw/char/pl011.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/misc/r8q-strict.h"
 #include "hw/misc/unimp.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
@@ -128,6 +129,30 @@ struct Sm8250AckState {
     char *name;
 };
 
+/*
+ * Strict validation for the GCC/SPMI ACK stubs (spec sections
+ * 4.2/4.3): observation only in warn mode; the one guest-visible
+ * effect is explicit error injection (gcc:pll-nolock clears the
+ * PLL lock bit on the injected read).  Other ACK blocks are not
+ * checked yet.
+ */
+static const char *sm8250_ack_strict_kind(Sm8250AckState *s)
+{
+    if (s->is_gcc) {
+        return "gcc";
+    }
+    if (s->is_spmi_arbiter) {
+        return "spmi-arbiter";
+    }
+    if (s->is_spmi_apid) {
+        return "spmi-apid";
+    }
+    if (s->is_spmi_ee) {
+        return "spmi-ee";
+    }
+    return NULL;
+}
+
 static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 {
     Sm8250AckState *s = opaque;
@@ -207,6 +232,15 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         !strstr(s->name, "qce")) {
         qemu_log_mask(LOG_UNIMP, "%s: read  %#06" HWADDR_PRIx
                       " -> %#010x\n", s->name, offset, val);
+    }
+    {
+        const char *kind = sm8250_ack_strict_kind(s);
+
+        if (kind && r8q_strict_ack_access(s->name, kind, offset, size,
+                                          false, val) &&
+            s->is_gcc && offset == 0x89004) {
+            val &= ~0x80000000U; /* injected gcc:pll-nolock */
+        }
     }
     return val;
 }
@@ -332,7 +366,17 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                              unsigned size)
 {
     Sm8250AckState *s = opaque;
+    const char *strict_kind = sm8250_ack_strict_kind(s);
 
+    if (strict_kind) {
+        /*
+         * Validation only; spmi:status-error injection is
+         * consumed/logged here but has no guest-visible NAK yet
+         * (status error bits are not modelled -- spec GAP S7).
+         */
+        r8q_strict_ack_access(s->name, strict_kind, offset, size,
+                              true, val);
+    }
     if (!strstr(s->name, "spmi") && !strstr(s->name, "mmio-ack")) {
         qemu_log_mask(LOG_UNIMP, "%s: write %#06" HWADDR_PRIx
                       " <- %#010" PRIx64 "\n", s->name, offset, val);

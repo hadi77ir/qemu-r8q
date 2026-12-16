@@ -65,6 +65,19 @@ the ABL -> kernel handover directly:
    ``arm,psci-1.0`` / ``method = "smc"`` DT description.
  * ``-machine r8q,guest-el2=on`` exposes EL2 and boots at
    EL2 instead (KVM / EDK2-at-EL2 experiments).
+ * Strict validation (``contrib/r8q/STRICT-VALIDATION.md``):
+   ``-machine r8q,strict-validation=off|warn|assert`` (default
+   ``warn``: peripheral contract violations are logged with the
+   guest PC and counted, guest-visible behaviour is unchanged,
+   so stock boot is unaffected; ``assert`` stops on S2+
+   violations).  Counters are readable via HMP
+   ``info r8q-strict`` or the ``strict-validation-summary`` QOM
+   property; ``strict-validation-inject=<peripheral>:<point>
+   [:<count>]`` arms error injection (e.g. ``ufs:is-error:1``,
+   ``gcc:pll-nolock:1``) and
+   ``strict-validation-poll-limit=<n>`` bounds poll-spin
+   detection.  Wired today: UFS host controller, SPMI
+   arbiter/APID/EE and GCC ACK stubs.
 
 Where the chain stops today: no PBL/XBL/TZ/HYP binaries run,
 there is no AVB/vbmeta verification, no fastboot gadget, no
