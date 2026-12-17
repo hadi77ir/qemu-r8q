@@ -697,6 +697,30 @@ static void r8q_pbl_load(MachineState *machine)
             physical_memory_write(0x14611000ULL + 0xa3 * 8,
                                   &l2_entry, sizeof(l2_entry));
         }
+        /*
+         * Likewise pre-split the next 2 MiB block
+         * (0x14800000, SBL1 SRAM): after Pimem init XBL_SEC
+         * clears 0x14800000/0x7000 (memset at 0x146a106c)
+         * before protecting it, but its table refinement
+         * replaced the identity L2 block with a table
+         * mapping only the subregions it knows, leaving
+         * 0x14800000 unmapped and faulting EL3 into its
+         * fatal handler (PC 0x1469c780).  PBL presumably
+         * leaves this block page-mapped like the first.
+         */
+        {
+            uint64_t l3[512];
+            uint64_t l2_entry = 0x14623000ULL | 0x3ULL;
+            int k;
+
+            for (k = 0; k < 512; k++) {
+                l3[k] = (0x14800000ULL + ((uint64_t)k << 12)) |
+                        0x75bULL;
+            }
+            physical_memory_write(0x14623000ULL, l3, sizeof(l3));
+            physical_memory_write(0x14611000ULL + 0xa4 * 8,
+                                  &l2_entry, sizeof(l2_entry));
+        }
     }
     qemu_register_reset(r8q_pbl_reset, s);
     info_report("r8q PBL stub: XBL segments %#" PRIx64 "..%#" PRIx64
