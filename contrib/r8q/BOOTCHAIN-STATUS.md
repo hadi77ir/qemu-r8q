@@ -257,6 +257,38 @@ Verified stage by stage:
    8/8 including new `/r8q/sysbus-ufs-sync-completion`.
    MCQ and task-management doorbells remain asynchronous.
 
+6. **PM post-init/DVDD/CHG resolved (2026-12-17)**:
+   error 22000006 decomposed by RSP return-site tracing:
+   regulator max-voltage presets (SMPS 2040 mV at
+   +0x39/+0x68, LDO 3600 mV at +0x39), GPIO/SDAM/type-0x06
+   identity presets (scan identity requires reg5 != reg6;
+   type-0x06 slots subtype 2, not 0x0d..0x0f), PON status
+   0x88c bits 0x30 / 0x8da bit 4 (0x88c writes ignored),
+   type-0x09 DVDD device (slave2 0x1a, prop148), type-0x0d
+   fuel-gauge (slave2 0x42, prop126, Vbatt raw 0x8000 =
+   4000 mV at slave2 0x41 a0/a1+a6/a7), type-0x02 charger
+   (slave2 0x10, prop113), LED/PWM type-0x13/0x19 on
+   PMIC index2 (slave5 0xb0/0xd0, props 109/110).  Devcfg
+   count stub now answers props 102/104/107/109/110/113/
+   126/148/152 (plain counts, installed on first SPMI
+   read, HYJ1 exact-word gated) and stubs the three ADC
+   voltage reads (DAL ADC attach selects the PM855 BSP
+   under default CDT and fails; outputs unused by the
+   DVDD/CHG callers).  GENI UART TX FIFO at
+   0x00a90000+0x700 captured line-buffered to stderr.
+   Verified stock run (strict warn, S0=0 S1=2 S2=0 S3=0,
+   the 2 known GCC CBCR readonly): `Driver Init # SPMI
+   Transn: 466`, DVDD reset, `Vbatt: 4000; Ibatt: 125`,
+   `CHG Init # SPMI Transn: 50`, `pmic XBL init`, then
+   hang in CPR rail-table init: assert loop
+   0x1485c5a0 (entry 0x1485c510, caller 0x1485beec)
+   because the CX rail table lookup (0x1485cff8) finds
+   no entry matching the version/fuse globals at
+   0x148bcfd0.  DDR/TZ/HYP/ABL/kernel/Android not yet
+   reached; CPR table/version nullification is next,
+   then DDR per NEXT-SURFACES.md.  qtest 18/18
+   (new /r8q/pmic-presets).
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.
