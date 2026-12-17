@@ -48,8 +48,8 @@ static const struct {
     { 0x0f000000, 0x1000000, "sm8250-tlmm" },
     { 0x0c300000, 0x1000, "sm8250-aop-qmp-mailbox" },
     { 0x0b220000, 0x30000, "sm8250-pdc" },
-    { 0x09200000, 0x1d0000, "sm8250-llcc" },
-    { 0x09600000, 0x50000, "sm8250-llcc-broadcast" },
+    /* LLCC 0x09200000 is an ACK model below. */
+    /* LLCC broadcast 0x09600000 is an ACK model below. */
     { 0x0ad00000, 0x10000, "sm8250-camcc" },
     { 0x0abf0000, 0x10000, "sm8250-videocc" },
     { 0x09980000, 0x10000, "sm8250-npucc" },
@@ -170,6 +170,18 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = 1; /* data ready */
     } else if (s->is_gcc && offset == 0x89004) {
         val = (s->regs[offset / 4] | s->ones | 0x80000000U);
+    } else if (!strcmp(s->name, "sm8250-cfg-0908") && offset == 0x90) {
+        /*
+         * DDRSS timer count at 0x09080090 SBL1 DDR delay loops
+         * poll; same host-time 19.2 MHz/4 scale as APSS timer.
+         */
+        static int64_t ddr_timer_epoch_ns;
+        int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_HOST);
+
+        if (!ddr_timer_epoch_ns) {
+            ddr_timer_epoch_ns = now_ns;
+        }
+        val = (uint32_t)((now_ns - ddr_timer_epoch_ns) / 208);
     } else if (s->is_timer && offset == 0x1000) {
         /*
          * APSS timer count SBL1 delay loops poll at 0x17c21000;
@@ -206,8 +218,45 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * version field wildcard 5) find no table and
          * assert-loop in pmic XBL init.  Report SM8250 v2.0;
          * CPR voltage effects are nullified in the PMIC regfile.
+         * High halfword is the chip ID SBL1's DDR stage uses
+         * to name its config blob
+         * "/%04X_%04X_%01X_dcb.bin" (reg>>16, reg&0xff00,
+         * LP type): xbl_config carries 6008_0200_1_dcb.bin,
+         * so report 0x60080200, not just the version.
          */
-        val = (s->regs ? s->regs[offset / 4] : 0) | 0x200U;
+        val = (s->regs ? s->regs[offset / 4] : 0) | 0x60080200U;
+    } else if (!strcmp(s->name, "sm8250-llcc") &&
+               (offset & 0xffff) == 0x802c) {
+        /* LLCC instance status: low 5 bits read complete. */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 0x1fU;
+    } else if (!strcmp(s->name, "sm8250-llcc") &&
+               (offset & 0xffff) == 0x8070) {
+        /*
+         * LLCC instance state: 2 after SBL1 issues command
+         * 0x1d at +0x8020, 0 otherwise (both polled).
+         */
+        val = (s->regs && s->regs[offset / 4] == 0x1dU) ? 2U : 0;
+    } else if (!strcmp(s->name, "sm8250-llcc-broadcast") &&
+               (offset & 0x3ffff) == 0x39fbc) {
+        /* DDR PHY status bit18 SBL1 polls set. */
+        val = (s->regs ? s->regs[offset / 4] : 0) | (1U << 18);
+    } else if (!strcmp(s->name, "sm8250-llcc-broadcast") &&
+               (offset & 0x3ffff) == 0x38d50) {
+        /* DDR PHY status bit0 SBL1 polls set. */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 1U;
+    } else if (!strcmp(s->name, "sm8250-ddrss") && offset == 0x10004) {
+        /* DSF shared-struct magic SBL1 checks at 0x09060004. */
+        val = 0x009c080eU;
+    } else if (!strcmp(s->name, "sm8250-ddrss") && offset == 0x8) {
+        /* DDRSS status bit0 SBL1 polls at 0x09050008. */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 1U;
+    } else if (!strcmp(s->name, "sm8250-ddrss") && offset == 0x6c) {
+        /*
+         * DDRSS mailbox response at 0x0905006c echoes the
+         * command written to +0x68 with bits masked and 0xf0
+         * set; SBL1 polls for exactly that value.
+         */
+        val = ((s->regs ? s->regs[0x68 / 4] : 0) & 0xf8ff0000U) | 0xf0U;
     } else if (s->is_prng && offset == 0x140) {
         val = 1u << 25; /* SBL1 polls ready, bit26 = error */
     } else if (s->smmu_idr && offset == 0x9044) {
@@ -723,6 +772,11 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         qemu_log_mask(LOG_UNIMP, "%s: write %#06" HWADDR_PRIx
                       " <- %#010" PRIx64 "\n", s->name, offset, val);
     }
+    if (size == 4 && !strcmp(s->name, "sm8250-llcc") &&
+        (offset & 0xffff) == 0x8020 && s->regs) {
+        /* Command determines the +0x8070 state readback. */
+        s->regs[(offset + 0x50) / 4] = val;
+    }
     if (size == 4 && s->is_spmi_arbiter && offset >= 0x900 &&
         offset < 0x900 + 512 * 4 && (offset & 3) == 0) {
         sm8250_spmi_map[(offset - 0x900) / 4] = val;
@@ -1224,11 +1278,48 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      */
     sm8250_ack_create(0x09080000, 0x10000, "sm8250-cfg-0908", 0, false);
     /*
+     * DDRSS/DSF window: control at 0x09050000, DSF shared
+     * struct at 0x09060000.  QEMU RAM is already trained DDR,
+     * so training polls/mailbox complete immediately (see
+     * ack_read specials); struct writes stick in the regfile.
+     */
+    sm8250_ack_create(0x09050000, 0x20000, "sm8250-ddrss", 0, false);
+    /*
      * LLCC/system-cache status windows SBL1 polls bit7 at
      * 0xff1044 and 0x88e7044 during clock/cache init.
      */
     sm8250_ack_create(0x00ff0000, 0x10000, "sm8250-llcc0",
                       0x80U, false);
+    /*
+     * LLCC broadcast window: DDR init writes trigger bit0 at
+     * 0x09670020 + n*0x1000 and polls it clear; self-clearing
+     * trigger, rest of the window is a register file.
+     */
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x200000);
+        qdev_prop_set_bit(dev, "self-clear-bit0", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-llcc-broadcast", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x09600000);
+    }
+    /*
+     * LLCC instances proper: DDR init writes a command at
+     * instance+0x5800, trigger bit0 at +0x5804 (observed
+     * instance 0x093f0000) and polls it clear.
+     */
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x200000);
+        qdev_prop_set_bit(dev, "self-clear-bit0", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-llcc", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x09200000);
+    }
     /* 0x88e7044 is inside the 0x88de000 SMMU ACK window. */
     /*
      * 0x3c00000 window: SBL1 polls bit31 at base and bit0 at

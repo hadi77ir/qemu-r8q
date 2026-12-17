@@ -927,8 +927,11 @@ static void test_pmic_presets(void)
     g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x1010);
     spmi_map(0, 0xb0); /* PM8150 SDAM */
     g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x012e);
-    /* TCSR HW version: SM8250 v2.0 for CPR rail-table lookup. */
-    g_assert_cmphex(readl(0x01fc8000), ==, 0x200);
+    /*
+     * TCSR HW version + chip ID: SM8250 v2.0 for CPR
+     * rail-table lookup, chip ID 0x6008 for DDR DCB naming.
+     */
+    g_assert_cmphex(readl(0x01fc8000), ==, 0x60080200);
 
     qtest_end();
 }
