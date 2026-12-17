@@ -857,6 +857,26 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                     ((((*freq >> 8) & 0xff) + 1) << 8);
         }
     }
+    if (size == 4 && !strcmp(s->name, "sm8250-pimem") &&
+        offset == 0x78 && (val & 2) && s->regs) {
+        /*
+         * Pimem init command completion: XBL_SEC (SMC from
+         * SBL1 "Pimem init cmd, entry", handler 0x146a0b1c)
+         * programs 0x50 PRNG bytes into the key registers at
+         * +0x04/+0x14/+0x1000c, sets ctrl +0x78 bit0, polls
+         * status +0x98 bit0 clear (busy), then sets ctrl
+         * bit1 and polls status bit0 set (done) at
+         * 0x146a0d18.  The catch-all regfile never set it, so
+         * boot hung there with PRNG reads last.  There is no
+         * persistent-memory encryption engine to run in
+         * QEMU (RAM is plain), so complete the command
+         * synchronously: status bit0 reads set after the
+         * bit1 command write, clear before it, and the
+         * error field (+0x98 & 0x1fff, checked on entry)
+         * stays clear apart from the done bit.
+         */
+        s->regs[0x98 / 4] |= 1U;
+    }
     if (size == 4 && !strcmp(s->name, "sm8250-llcc") &&
         (offset & 0xffff) == 0x8020 && s->regs) {
         /* Command determines the +0x8070 state readback. */
@@ -1418,6 +1438,15 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      */
     sm8250_ack_create(0x00a90000, 0x10000, "sm8250-qce",
                       0x003f0000U, false);
+    /*
+     * Pimem block at 0x00610000: XBL_SEC Pimem init programs
+     * key registers (+0x04/+0x14, second bank +0x1000c),
+     * ctrl +0x78, status +0x98 (see ack_write completion).
+     * Promoted out of the catch-all; ones=0 because status
+     * bit0 must read clear (busy) before the command.
+     */
+    sm8250_ack_create(0x00610000, 0x20000, "sm8250-pimem",
+                      0, false);
     /*
      * SPMI arbiter/APID/EE: XBL_SEC SMC handler programs APID
      * ownership for all PIDs, then issues an EE command at

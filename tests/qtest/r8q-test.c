@@ -973,6 +973,26 @@ static void test_ddr_pll_cal(void)
     qtest_end();
 }
 
+static void test_pimem_cmd(void)
+{
+    /*
+     * Pimem init command ACK at 0x00610000: status +0x98
+     * bit0 reads clear before the command (XBL_SEC polls it
+     * clear as busy), and set after ctrl +0x78 bit1 is
+     * written (polled set as done at 0x146a0d18).  Key
+     * register writes stick in the regfile.
+     */
+    r8q_start(NULL);
+    g_assert_cmphex(readl(0x00610098) & 1, ==, 0);
+    writel(0x00610004, 0xdeadbeef);
+    g_assert_cmphex(readl(0x00610004), ==, 0xdeadbeef);
+    writel(0x00610078, 1); /* ctrl bit0: no completion yet */
+    g_assert_cmphex(readl(0x00610098) & 1, ==, 0);
+    writel(0x00610078, 3); /* ctrl bit1: command completes */
+    g_assert_cmphex(readl(0x00610098) & 1, ==, 1);
+    qtest_end();
+}
+
 static void test_strict_gcc_uart_tlmm_conformance(void)
 {
     uint32_t fr;
@@ -1523,6 +1543,7 @@ int main(int argc, char **argv)
                    test_strict_spmi_conformance);
     qtest_add_func("/r8q/pmic-presets", test_pmic_presets);
     qtest_add_func("/r8q/ddr-pll-cal", test_ddr_pll_cal);
+    qtest_add_func("/r8q/pimem-cmd", test_pimem_cmd);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",
