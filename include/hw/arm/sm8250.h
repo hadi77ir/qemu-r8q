@@ -84,6 +84,16 @@ enum {
 #define SM8250_SRAM_SIZE        0x00300000ULL
 #define SM8250_TZ_RAM_BASE      0x1c000000ULL
 #define SM8250_TZ_RAM_SIZE      0x00800000ULL
+/*
+ * SBL1 heap window: SBL1's secure-region table (registered in
+ * sbl1_xblconfig_init) lists {0x0b000000, 0x10000} alongside
+ * the SRAM heap and a DRAM carveout, and its allocator hands
+ * out DCB buffers there (observed 0x0b006c80).  It must be
+ * plain RAM: modelling it as ACK MMIO corrupts byte reads of
+ * the buffer XBL_SEC hashes for DALCFG segment verification.
+ */
+#define SM8250_SBL1_HEAP_BASE   0x0b000000ULL
+#define SM8250_SBL1_HEAP_SIZE   0x00010000ULL
 
 struct Sm8250State {
     SysBusDevice parent_obj;
@@ -117,6 +127,7 @@ struct Sm8250State {
     bool secure;
     MemoryRegion sram;    /* IMEM/OCMEM window holding XBL/TZ */
     MemoryRegion tz_ram;  /* TZ secure-memory window */
+    MemoryRegion sbl1_heap; /* SBL1 heap window at 0x0b000000 */
 };
 
 #endif /* HW_ARM_SM8250_H */

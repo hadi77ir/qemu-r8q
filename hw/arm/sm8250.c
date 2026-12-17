@@ -253,6 +253,15 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
             val &= ~0x80000000U; /* injected gcc:pll-nolock */
         }
     }
+    /*
+     * Sub-word reads return the addressed byte lane, matching
+     * the lane-merge on the write side; returning the whole
+     * word corrupts byte-wise readers of buffer-like windows
+     * (observed: XBL_SEC hashing a DALCFG buffer).
+     */
+    if (size < 4) {
+        val = (val >> ((offset & 3) * 8)) & ((1u << (size * 8)) - 1);
+    }
     return val;
 }
 
@@ -1161,6 +1170,12 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                            SM8250_TZ_RAM_SIZE, &error_fatal);
     memory_region_add_subregion(get_system_memory(), SM8250_TZ_RAM_BASE,
                                 &s->tz_ram);
+    /* SBL1 heap window (DCB buffers); see sm8250.h. */
+    memory_region_init_ram(&s->sbl1_heap, OBJECT(dev),
+                           "sm8250-sbl1-heap",
+                           SM8250_SBL1_HEAP_SIZE, &error_fatal);
+    memory_region_add_subregion(get_system_memory(),
+                                SM8250_SBL1_HEAP_BASE, &s->sbl1_heap);
 
 
     /*
