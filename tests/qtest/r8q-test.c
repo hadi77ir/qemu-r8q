@@ -936,6 +936,43 @@ static void test_pmic_presets(void)
     qtest_end();
 }
 
+static void test_ddr_pll_cal(void)
+{
+    /*
+     * DDR PHY PLL-cal ACK: instance 0x09680000 (channel 0,
+     * stride 0x80000), three PLLs at +0x38d00+{0x10,0x30,0x50}
+     * done bit0, results at +8 from each poll reading a
+     * mid-range cal code SBL1's abort check accepts.
+     */
+    static const uint32_t poll[3] = { 0x38d10, 0x38d30, 0x38d50 };
+    int ch, i;
+
+    r8q_start(NULL);
+    for (ch = 0; ch < 2; ch++) {
+        uint32_t inst = 0x09680000 + ch * 0x40000;
+
+        for (i = 0; i < 3; i++) {
+            g_assert_cmphex(readl(inst + poll[i]) & 1, ==, 1);
+            g_assert_cmphex(readl(inst + poll[i] + 8) & 0x3ff,
+                            ==, 0x110);
+        }
+    }
+    /*
+     * DDRSS mailbox freq switch: DSF shared-struct byte
+     * changes once per switch triple, even to the same
+     * frequency index.
+     */
+    writel(0x09050068, 0x09010002);
+    writel(0x09050068, 0x09090002);
+    writel(0x09050068, 0x09110002);
+    g_assert_cmphex(qtest_readb(global_qtest, 0x09060f3d), ==, 1);
+    writel(0x09050068, 0x09010002);
+    g_assert_cmphex(qtest_readb(global_qtest, 0x09060f3d), ==, 2);
+    /* DCC-monitor status low 16 bits read all set. */
+    g_assert_cmphex(readl(0x0927641c) & 0xffff, ==, 0xffff);
+    qtest_end();
+}
+
 static void test_strict_gcc_uart_tlmm_conformance(void)
 {
     uint32_t fr;
@@ -1485,6 +1522,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/strict-spmi-conformance",
                    test_strict_spmi_conformance);
     qtest_add_func("/r8q/pmic-presets", test_pmic_presets);
+    qtest_add_func("/r8q/ddr-pll-cal", test_ddr_pll_cal);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",

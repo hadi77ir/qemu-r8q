@@ -230,6 +230,14 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         /* LLCC instance status: low 5 bits read complete. */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x1fU;
     } else if (!strcmp(s->name, "sm8250-llcc") &&
+               (offset & 0xffff) == 0x641c) {
+        /*
+         * DDR DCC-monitor status at instance+0x641c: SBL1
+         * aborts unless the low 16 bits all read set
+         * (observed 0x099641c in DRAM DCC step).
+         */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 0xffffU;
+    } else if (!strcmp(s->name, "sm8250-llcc") &&
                (offset & 0xffff) == 0x8070) {
         /*
          * LLCC instance state: 2 after SBL1 issues command
@@ -241,9 +249,30 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         /* DDR PHY status bit18 SBL1 polls set. */
         val = (s->regs ? s->regs[offset / 4] : 0) | (1U << 18);
     } else if (!strcmp(s->name, "sm8250-llcc-broadcast") &&
-               (offset & 0x3ffff) == 0x38d50) {
-        /* DDR PHY status bit0 SBL1 polls set. */
+               ((offset & 0x3ffff) == 0x38d10 ||
+                (offset & 0x3ffff) == 0x38d30 ||
+                (offset & 0x3ffff) == 0x38d50)) {
+        /*
+         * DDR PHY PLL-cal done bit0 SBL1 polls set: three
+         * PLLs at instance+0x38d00+{0x10,0x30,0x50}, instance
+         * stride 0x80000/channel masked out by 0x3ffff.
+         */
         val = (s->regs ? s->regs[offset / 4] : 0) | 1U;
+    } else if (!strcmp(s->name, "sm8250-llcc-broadcast") &&
+               ((offset & 0x3ffff) == 0x38d18 ||
+                (offset & 0x3ffff) == 0x38d38 ||
+                (offset & 0x3ffff) == 0x38d58)) {
+        /*
+         * DDR PHY PLL-cal result at instance+0x38d58 (and
+         * +0x38d38/+0x38d18 for the other PLLs): SBL1 masks
+         * &0x3ff, splits two 5-bit cal fields, and logs a
+         * TRN_ISSUE (codes 0x28..0x2d) when the high field
+         * (or the whole value when <=0x1f) reaches 12.
+         * QEMU RAM needs no PLL, so report a cal code under
+         * that limit (high field 8, low field 16); training
+         * effects nullified.
+         */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 0x110U;
     } else if (!strcmp(s->name, "sm8250-ddrss") && offset == 0x10004) {
         /* DSF shared-struct magic SBL1 checks at 0x09060004. */
         val = 0x009c080eU;
@@ -713,6 +742,38 @@ static void sm8250_devcfg_counts_install(void)
                             "skipped\n", icb_orig);
                 }
             }
+            /*
+             * DDR training nullification (labelled):
+             * DSF training init at 0x1483bab0 (callback
+             * table +0xb28) sweeps PHY delay/pattern
+             * registers (PLL Pre-Cal and DCC Monitor
+             * groups pass with the ACK surfaces below;
+             * RCW pattern detection is the next abort).
+             * QEMU RAM needs no training and there is no
+             * DRAM PHY to measure, so stub the training
+             * init to return; SBL1 wrapper still runs
+             * its clock switches and end-of-training
+             * logging, and SMEM/IMEM population after
+             * training stays SBL1's.  HYJ1 exact
+             * first-word match required.
+             */
+            {
+                uint32_t ddr_orig = 0, ddr_ret = 0xd65f03c0;
+
+                physical_memory_read(0x1483bab0ULL, &ddr_orig,
+                                     sizeof(ddr_orig));
+                if (ddr_orig == 0xd10383ffU) {
+                    physical_memory_write(0x1483bab0ULL,
+                                          &ddr_ret,
+                                          sizeof(ddr_ret));
+                    fprintf(stderr, "spmi: DDR training "
+                            "nullification installed\n");
+                } else {
+                    fprintf(stderr, "spmi: DDR training "
+                            "orig=%#010x, nullification "
+                            "skipped\n", ddr_orig);
+                }
+            }
             fprintf(stderr, "spmi: devcfg PMIC count "
                     "nullification installed "
                     "(prop 102/104/107/109/110/113/126/148/152)\n");
@@ -771,6 +832,30 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                !strstr(s->name, "mmio-ack")) {
         qemu_log_mask(LOG_UNIMP, "%s: write %#06" HWADDR_PRIx
                       " <- %#010" PRIx64 "\n", s->name, offset, val);
+    }
+    if (size == 4 && !strcmp(s->name, "sm8250-ddrss") &&
+        offset == 0x68 && s->regs) {
+        /*
+         * DDRSS mailbox command at 0x09050068: low byte is
+         * the target DDR frequency index (observed 2..13,
+         * three encodings 0x0901/0x0909/0x0911 in the high
+         * halfword, one triple per switch).  SBL1 training
+         * aborts (DDR_ABORT, ddr_external_api.c:427) when
+         * the DSF shared-struct byte at 0x09060f3d is
+         * unchanged after a switch request -- including
+         * repeat switches to the same index on later
+         * channels, so on hardware that byte cannot be a
+         * plain current-index copy; it changes per switch
+         * (response counter/toggle, exact encoding
+         * unverified).  Model that side effect: increment
+         * it once per switch triple.
+         */
+        if ((val >> 16) == 0x0901) {
+            uint32_t *freq = &s->regs[0x10f3c / 4];
+
+            *freq = (*freq & ~0xff00U) |
+                    ((((*freq >> 8) & 0xff) + 1) << 8);
+        }
     }
     if (size == 4 && !strcmp(s->name, "sm8250-llcc") &&
         (offset & 0xffff) == 0x8020 && s->regs) {
