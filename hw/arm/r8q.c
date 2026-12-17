@@ -653,29 +653,58 @@ static void r8q_pbl_load(MachineState *machine)
     }
     /*
      * PBL leaves EL3 MMU on with identity tables in SRAM
-     * (TTBR0_EL3=0x14610000, TCR T0SZ=28/4K granule): L1
-     * 1 GiB blocks, device below DRAM, normal WB above.
-     * XBL_SEC then refines its own regions into this table.
+     * (TTBR0_EL3=0x14610000, TCR T0SZ=28/4K granule): L2
+     * tables for the low 2 GiB (device MMIO/SRAM, refined by
+     * XBL_SEC), 1 GiB block descriptors above (DRAM, normal
+     * WB).  The shape matters: XBL_SEC's Pimem handler
+     * relocates the root into TZ RAM (0x146a10a8), copying
+     * L2 tables to root+0x1000.. and L3 tables to a fixed
+     * root+0x3000, which assumes exactly two L2 tables.
+     * With L2 tables for DRAM too, the L3 copies overwrote
+     * the 2-4 GiB L2 tables, L1[2]/L1[3] aliased the SRAM
+     * L3 tables, and the APDP segment read at 0x1469ccdc
+     * data-aborted (FAR 0x80633e04, translation fault L3).
      * Without this, EL3 runs with MMU off = device memory
      * everywhere and its unaligned SMC-vector store faults.
      */
     {
+        /*
+         * Stage-1 descriptor low bits, against the MAIR_EL3
+         * programmed in r8q_pbl_reset (index 1 = Device-nGnRE,
+         * index 6 = Normal WB): type (bits 1:0, table/page =
+         * 0b11, block = 0b01), AttrIndx (bits 4:2), NS (bit 5,
+         * set on the Normal mappings as PBL leaves them), AP
+         * (bits 7:6 = 0b01, EL3 read/write), SH (bits 9:8 =
+         * 0b11, inner shareable, Normal only), AF (bit 10).
+         * A block descriptor with type 0b11 is a table
+         * descriptor: the CPU would walk the mapped base as a
+         * table and fault, so block and page forms differ in
+         * bit 1 and must not be conflated.
+         */
+        enum {
+            PTE_TABLE = 0x3,
+            PTE_BLOCK_DEVICE = 0x445,
+            PTE_BLOCK_NORMAL = 0x759,
+            PTE_PAGE_NORMAL = 0x75b,
+        };
         uint64_t table[512] = { 0 };
         int i, j;
 
-        for (i = 0; i < 16; i++) {
+        for (i = 0; i < 2; i++) {
             uint64_t l2[512];
 
-            table[i] = (0x14611000ULL + i * 0x1000) | 0x3ULL;
+            table[i] = (0x14611000ULL + i * 0x1000) | PTE_TABLE;
             for (j = 0; j < 512; j++) {
                 uint64_t base = ((uint64_t)i << 30) +
                                 ((uint64_t)j << 21);
 
-                l2[j] = base | (base < 0x80000000ULL ? 0x445ULL
-                                                     : 0x759ULL);
+                l2[j] = base | PTE_BLOCK_DEVICE;
             }
             physical_memory_write(0x14611000ULL + i * 0x1000, l2,
                                   sizeof(l2));
+        }
+        for (i = 2; i < 16; i++) {
+            table[i] = ((uint64_t)i << 30) | PTE_BLOCK_NORMAL;
         }
         physical_memory_write(0x14610000ULL, table, sizeof(table));
         /*
@@ -685,11 +714,12 @@ static void r8q_pbl_load(MachineState *machine)
          */
         {
             uint64_t l3[512];
-            uint64_t l2_entry = 0x14622000ULL | 0x3ULL;
+            uint64_t l2_entry = 0x14622000ULL | PTE_TABLE;
             int j;
 
             for (j = 0; j < 512; j++) {
-                l3[j] = 0x14600000ULL + ((uint64_t)j << 12) | 0x75bULL;
+                l3[j] = 0x14600000ULL + ((uint64_t)j << 12) |
+                        PTE_PAGE_NORMAL;
             }
             physical_memory_write(0x14622000ULL, l3, sizeof(l3));
             /* L2[0] is at 0x14611000, entry for 0x14600000 is
@@ -710,12 +740,12 @@ static void r8q_pbl_load(MachineState *machine)
          */
         {
             uint64_t l3[512];
-            uint64_t l2_entry = 0x14623000ULL | 0x3ULL;
+            uint64_t l2_entry = 0x14623000ULL | PTE_TABLE;
             int k;
 
             for (k = 0; k < 512; k++) {
                 l3[k] = (0x14800000ULL + ((uint64_t)k << 12)) |
-                        0x75bULL;
+                        PTE_PAGE_NORMAL;
             }
             physical_memory_write(0x14623000ULL, l3, sizeof(l3));
             physical_memory_write(0x14611000ULL + 0xa4 * 8,
