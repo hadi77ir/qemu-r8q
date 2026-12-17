@@ -391,6 +391,42 @@ Verified stage by stage:
    cookie verification, then TZ load.  qtest 19/19
    (new /r8q/ddr-pll-cal).
 
+10. **Pimem resolved, APDP load stop (2026-12-17)**:
+   stage-9 loop identified by monitor PC sample (6x,
+   identical): XBL_SEC EL3 handler 0x146a0b1c polling
+   status bit0 at 0x00610098 (PC 0x146a0d18) after
+   programming 0x50 PRNG bytes into key registers
+   (+0x04/+0x14/+0x1000c) and setting ctrl 0x00610078
+   bit1; the block was in the catch-all regfile so done
+   never read set.  Promoted to named ACK
+   `sm8250-pimem` (0x00610000/0x20000, ones=0: status
+   bit0 clear before the command for the busy poll,
+   set synchronously on the bit1 command write; no
+   persistent-memory encryption engine in QEMU, RAM is
+   plain).  Next stop was an EL3 fault into the fatal
+   handler (PC 0x1469c780, `b .` after watchdog write
+   0x0c264000): XBL_SEC clears 0x14800000/0x7000
+   (memset 0x146a106c) before protecting it, but its
+   table refinement had replaced the PBL stub identity
+   L2 block with a table mapping only known
+   subregions.  PBL stub now pre-splits that 2 MiB
+   SBL1 SRAM block into an identity L3 table like the
+   first SRAM block.  Verified stock run (strict warn,
+   2 known GCC CBCR readonly): `Pimem init cmd, exit`,
+   `sbl1_post_ddr_init`, `AdcReadPmicHardwareID Attach
+   fail:-1`, `READ ADC_HW_REV value:255`,
+   `sbl1_hw_init_secondary`, `APDP Image Load, Start`,
+   then new exact stop: XBL_SEC fatal error 0x37 from
+   0x1469b4ac (PC 0x1469c780), whose xPU/map call
+   0x146a3ca4 fails for range 0x80633000-0x80636000
+   (APDP segment, caller 0x146a1ff8 in image-load
+   segment walk 0x146a1e8c).  Next: why 0x146a3ca4
+   rejects that range (SMMU/xPU table state from the
+   PBL stub pool vs DRAM identity block), then
+   remaining image loads, SMEM 402/603 + IMEM cookie
+   verification, then TZ load.  qtest 20/20 (new
+   /r8q/pimem-cmd).
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.
