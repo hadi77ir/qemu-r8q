@@ -197,6 +197,17 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = s->ones |
               ((uint32_t)((now_ns - timer_epoch_ns) / 208) &
                0x3fffffffU);
+    } else if (!strcmp(s->name, "sm8250-tcsr") && offset == 0x8000) {
+        /*
+         * TCSR HW-version register SBL1 chipinfo init reads at
+         * 0x01fc8000: chip version = ((reg >> 8) & 0xff) << 16 |
+         * (reg & 0xff).  Reading 0 made CPR rail-table lookup
+         * (entries keyed 0x10000..0x100ff / 0x20000..0x200ff,
+         * version field wildcard 5) find no table and
+         * assert-loop in pmic XBL init.  Report SM8250 v2.0;
+         * CPR voltage effects are nullified in the PMIC regfile.
+         */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 0x200U;
     } else if (s->is_prng && offset == 0x140) {
         val = 1u << 25; /* SBL1 polls ready, bit26 = error */
     } else if (s->smmu_idr && offset == 0x9044) {
