@@ -308,6 +308,45 @@ Verified stage by stage:
    DDR init nullification is next per NEXT-SURFACES.md §2;
    TZ/HYP/ABL/kernel/Android not yet reached.  qtest 18/18.
 
+8. **DDR stage reached, training abort (2026-12-17)**:
+   Error 16000002 was not training data: `sbl1_hw_init`
+   applies `/dev/icbcfg/boot`, whose attach matches devcfg
+   `icbcfg_info` against chipinfo (id 0/UNKNOWN, default
+   CDT platform 8), finds no entry and returns 2.  ICB
+   votes are already nullified, so attach is stubbed
+   (HYJ1-gated) to succeed with a zeroed entry.  Then:
+   PM8150 GPIO1 LP5 strap preset (status 0x81, mode 0x00),
+   TCSR 0x01fc8000 now 0x60080200 so the DALCFG DCB name
+   resolves to `6008_0200_1_dcb.bin`.  DALCFG get-data
+   then failed secure-copy validation with 13: not a
+   load-bias/region problem (segment bases are file
+   offsets by design and containment passes) but SHA-384
+   mismatch -- the DCB destination buffer sits in the
+   SBL1 heap window 0x0b000000/0x10000, which fell into
+   catch-all ACK MMIO whose sub-word reads returned the
+   whole word, corrupting XBL_SEC's byte-wise hashing.
+   Fixed with a real RAM window there plus byte-lane
+   sub-word ACK reads; PBL crypto scatter length is also
+   u32 (XBL_SEC wrappers store it 32-bit).  DDRSS/DSF
+   (0x09050000), LLCC instances/broadcast
+   (0x09200000/0x09600000, self-clearing triggers,
+   observed status/command readbacks) and the DDRSS
+   timer at 0x09080090 are ACK models; QEMU RAM is
+   already trained DDR.  Verified stock run (strict
+   warn, 2 known GCC CBCR readonly): `sbl1_ddr_set_params`,
+   `Populated CS Mask: 0x3`, eCDT MRR reads,
+   `DDR: Training is required` (flash checksum 0),
+   `Start of DDR Training Init`, PLL Pre-Cal at seven
+   frequencies, then exact stop `DDR_ABORT:
+   REASON=UNCATEGORIZED,...,VALUE=0`,
+   `Error code 93 at ddr_external_api.c Line 427`,
+   `boot_error_handler : DDR Training Failed`
+   (call stack 0x1483006c / 0x1484cfa8).  Next: the
+   PLL-cal result readback (instance+0x38d58, currently
+   0) and the abort-flag setter in the training step at
+   0x14843bd4, or a labelled training nullification
+   preserving SMEM/IMEM side effects.  qtest 18/18.
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.
