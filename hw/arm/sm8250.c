@@ -339,15 +339,126 @@ static void sm8250_pmic_init(void)
                         hfs ? 0x03 : 0x1c;
                     sm8250_pmic_regs[pm[i].slave][periph][0x05] =
                         hfs ? 0x0a : 0x0b;
+                    /*
+                     * Max-voltage register SBL1's SMPS creator
+                     * reads (2 bytes LE, mV) at +0x39 (FTS510)
+                     * or +0x68 (HFS510): entry max = value*1000
+                     * uV, voltage-set above it returns 2 (half
+                     * of PM post-init error 6: LDO9 3.3 V and
+                     * SMPS4 2.04 V both exceeded the unwritten
+                     * 0x0101 mV).  HFS/FTS510 max is 2.04 V
+                     * (mainline qcom-rpmh-regulator ranges).
+                     */
+                    sm8250_pmic_regs[pm[i].slave][periph][0x39] = 0xf8;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x3a] = 0x07;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x68] = 0xf8;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x69] = 0x07;
                 }
                 for (j = 0; j < pm[i].ldo; j++) {
                     unsigned periph = 0x40 + j;
                     sm8250_pmic_regs[pm[i].slave][periph][0x04] = 0x04;
                     sm8250_pmic_regs[pm[i].slave][periph][0x05] = 0x6b;
+                    /* LDO creator max-voltage read at +0x39. */
+                    sm8250_pmic_regs[pm[i].slave][periph][0x39] = 0x10;
+                    sm8250_pmic_regs[pm[i].slave][periph][0x3a] = 0x0e;
                 }
             }
         }
-        sm8250_pmic_regs[0][8][0x8c] = 0x10;
+        /*
+         * PM8150 GPIO (mainline pm8150.dtsi gpio@c000, 10
+         * GPIOs, type 0x10; subtype GPIO_LV 0x10) and SDAM
+         * (type 0x2e, base 0xb000 in SBL1's table) on slave
+         * 0.  Without identity presets the scan identity
+         * check (reg5 != reg6) fails, creators never run,
+         * and PM post-init GPIO/SDAM ops return 4 (other
+         * half of error 6).  Counts via devcfg stub props
+         * 107/152 below.  Writes stick, reads ack.
+         */
+        for (slave = 0; slave < 10; slave++) {
+            sm8250_pmic_regs[0][0xc0 + slave][0x04] = 0x10;
+            sm8250_pmic_regs[0][0xc0 + slave][0x05] = 0x10;
+        }
+        for (slave = 0; slave < 8; slave++) {
+            sm8250_pmic_regs[0][0xb0 + slave][0x04] = 0x2e;
+            sm8250_pmic_regs[0][0xb0 + slave][0x05] = 0x01;
+            /* Identity check requires reg5 != reg6. */
+            sm8250_pmic_regs[0][0xb0 + slave][0x06] = 0x00;
+            /*
+             * SDAM size register creator reads at +0x40:
+             * entry capacity = value << 5 bytes; post-init
+             * reads offset 0x7f, so value must be >= 4.
+             */
+            sm8250_pmic_regs[0][0xb0 + slave][0x40] = 0x04;
+        }
+        /*
+         * Type-0x06 misc peripherals 0x50.. (SBL1 table
+         * base 0x5000 stride 0x100, 14 slots): first slot
+         * subtype 1 creates the device, later slots are
+         * recorded unless subtype is 0x0d..0x0f (creator
+         * returns early) or 0/1 (op returns 0x20/4).
+         * on platform ID 8 ops slot index 4 (periph
+         * 0x54); without presets it returns 4.
+         */
+        for (slave = 0; slave < 14; slave++) {
+            sm8250_pmic_regs[0][0x50 + slave][0x04] = 0x06;
+            sm8250_pmic_regs[0][0x50 + slave][0x05] =
+                slave == 0 ? 0x01 : 0x02;
+            /* Identity check requires reg5 != reg6. */
+            sm8250_pmic_regs[0][0x50 + slave][0x06] = 0x00;
+        }
+        /*
+         * Type-0x09 subtype-7 peripheral at 0x1a00
+         * (SBL1 table base, prop148 count 1, PMIC index1/slave2): DVDD-reset
+         * config writes through its device; without the
+         * preset pm_driver_init returns 4 at line 589.
+         */
+        sm8250_pmic_regs[2][0x1a][0x04] = 0x09;
+        sm8250_pmic_regs[2][0x1a][0x05] = 0x07;
+        sm8250_pmic_regs[2][0x1a][0x06] = 0x00;
+        /*
+         * Type-0x0d peripheral at 0x4200 on slave2
+         * (prop126 count 1, PMIC index1): DVDD-reset
+         * voltage-window write through its device.
+         */
+        sm8250_pmic_regs[2][0x42][0x04] = 0x0d;
+        sm8250_pmic_regs[2][0x42][0x05] = 0x02;
+        sm8250_pmic_regs[2][0x42][0x06] = 0x00;
+        /* Vbatt raw 0x8000 (~4000 mV scaled, threshold 3300), fuel-gauge
+         * peripheral 0x41 regs a0/a1 and a6/a7. */
+        sm8250_pmic_regs[2][0x41][0xa0] = 0x00;
+        sm8250_pmic_regs[2][0x41][0xa1] = 0x80;
+        sm8250_pmic_regs[2][0x41][0xa6] = 0x00;
+        sm8250_pmic_regs[2][0x41][0xa7] = 0x80;
+        /*
+         * Type-0x02 charger peripheral at 0x1000 on
+         * slave2 (prop113 count 1, PMIC index1):
+         * CHG/DVDD ops through its device return 4
+         * without it.
+         */
+        sm8250_pmic_regs[2][0x10][0x04] = 0x02;
+        sm8250_pmic_regs[2][0x10][0x05] = 0x01;
+        sm8250_pmic_regs[2][0x10][0x06] = 0x00;
+        /*
+         * LED/PWM devices on PMIC index2: type-0x13
+         * subtype-0x11 at 0xb000 slave5 (prop109) and
+         * type-0x19 at 0xd000 slave5 (prop110); SBL
+         * charging LED config returns 4 without them.
+         */
+        sm8250_pmic_regs[5][0xb0][0x04] = 0x13;
+        sm8250_pmic_regs[5][0xb0][0x05] = 0x11;
+        sm8250_pmic_regs[5][0xb0][0x06] = 0x00;
+        sm8250_pmic_regs[5][0xd0][0x04] = 0x19;
+        sm8250_pmic_regs[5][0xd0][0x05] = 0x02;
+        sm8250_pmic_regs[5][0xd0][0x06] = 0x00;
+        /*
+         * PON status pair SBL1 checks before PM driver init
+         * (0x88c bits 0x30, 0x8da bit 4); without it driver
+         * init returns 4.  0x88c writes are ignored in the
+         * SPMI write path: device init writes 0x20 there,
+         * then driver init still expects 0x10 (status bit
+         * hardware clears/does not latch).
+         */
+        sm8250_pmic_regs[0][8][0x8c] = 0x30;
         sm8250_pmic_regs[0][8][0xda] = 0x04;
         sm8250_pmic_init_done = true;
     }
@@ -360,6 +471,128 @@ static uint8_t *sm8250_pmic_reg(unsigned ch, unsigned addr)
     sm8250_pmic_init();
     return &sm8250_pmic_regs[(map >> 16) & 0xf][(map >> 8) & 0xff]
                             [addr & 0xff];
+}
+
+static void sm8250_devcfg_counts_install(void)
+{
+    /*
+     * Nullified devcfg counts (Augustus: nullify
+     * no-effect parts in QEMU), installed on first SPMI read (SBL1 PM probe):
+     * after XBL_SEC segment auth (patching earlier
+     * breaks boot_elf_loader auth), before PM_SET_VAL
+     * SDAM ops set the lazy-init flag with count 0.  Under default CDT
+     * (subtype 0, QFPROM unfused) devcfg fetch returns
+     * 0 for SMPS count (prop 102) / LDO count (104),
+     * creator assert-loops, DDR never reached.  Counts
+     * are hardware facts (scan bitmap + mainline
+     * inventory): PM8150 index0 10/18, PM8150L index2
+     * 8/11.  Stub answers only 102/104/107/109/110/113/126/148/152, else original
+     * prologue + fallthrough.  HYJ1 build, exact
+     * first-word match required.
+     */
+    static bool counts_installed;
+    if (!counts_installed) {
+        /*
+         * Stub (assembled, plain counts): prop102
+         * SMPS 10/0/8, prop104 LDO 18/0/11, prop107
+         * GPIO 10, prop148 type9 1, prop152 SDAM 8
+         * (107/148/152 index0
+         * only); else original prologue +
+         * fallthrough.  Count << 5 (earlier stub)
+         * made OCP loops iterate 64 entries and
+         * SDAM lazy-init scan 96 bases.
+         */
+        static const uint32_t stub[] = {
+            0x7101981f, 0x54000260, 0x7101a01f, 0x540002c0,
+            0x7101ac1f, 0x54000320, 0x7101b41f, 0x54000340,
+            0x7101b81f, 0x54000360, 0x7101c41f, 0x54000380,
+            0x7101f81f, 0x540003a0, 0x7102501f, 0x540003c0,
+            0x7102601f, 0x540003e0, 0xa9be4ff4, 0x17feceb3,
+            0x7100003f, 0x54000480, 0x7100083f, 0x54000400,
+            0x1400001b, 0x7100003f, 0x54000460, 0x7100083f,
+            0x540003e0, 0x14000016, 0x7100003f, 0x54000340,
+            0x14000013, 0x7100083f, 0x540002a0, 0x14000010,
+            0x7100083f, 0x54000240, 0x1400000d, 0x7100043f,
+            0x540001a0, 0x1400000a, 0x7100043f, 0x54000140,
+            0x14000007, 0x7100043f, 0x540000e0, 0x14000004,
+            0x7100003f, 0x540000c0, 0x14000001, 0x52800000,
+            0xd65f03c0, 0x52800020, 0xd65f03c0, 0x52800100,
+            0xd65f03c0, 0x52800140, 0xd65f03c0, 0x52800160,
+            0xd65f03c0, 0x52800240, 0xd65f03c0,
+        };
+        uint32_t orig = 0, branch = 0x1401313b;
+        counts_installed = true;
+        physical_memory_read(0x1482a314ULL, &orig,
+                             sizeof(orig));
+        if (orig == 0xa9be4ff4U) {
+            physical_memory_write(0x14876800ULL, stub,
+                                  sizeof(stub));
+            physical_memory_write(0x1482a314ULL, &branch,
+                                  sizeof(branch));
+            /*
+             * ADC voltage-read nullification: DAL ADC
+             * attach selects the PM855 BSP config under
+             * default CDT and fails (error 0x40 in
+             * pm_driver_init DVDD reset, its only caller).
+             * Stub the read to return 0; outputs unused.
+             */
+            {
+                static const uint32_t adc_stub[] = {
+                    0x52800000, 0xd65f03c0,
+                };
+                uint32_t adc_orig = 0, adc_branch = 0x14015dcb;
+
+                physical_memory_read(0x1481f1d4ULL, &adc_orig,
+                                     sizeof(adc_orig));
+                if (adc_orig == 0xd10183ffU) {
+                    static const uint32_t adc2_stub[] = {
+                        0xb9000020, 0x52800000, 0xd65f03c0,
+                    };
+                    uint32_t adc2_orig = 0;
+                    uint32_t adc2_branch = 0x14015df0;
+
+                    physical_memory_read(0x1481f150ULL,
+                                         &adc2_orig,
+                                         sizeof(adc2_orig));
+                    if (adc2_orig == 0xd100c3ffU) {
+                        uint32_t adc3_orig = 0;
+                        uint32_t adc3_branch = 0x14015d82;
+
+                        physical_memory_read(0x1481f318ULL,
+                                             &adc3_orig,
+                                             sizeof(adc3_orig));
+                        if (adc3_orig == 0xd10143ffU) {
+                            physical_memory_write(0x14876920ULL,
+                                                  adc2_stub,
+                                                  sizeof(adc2_stub));
+                            physical_memory_write(0x1481f318ULL,
+                                                  &adc3_branch,
+                                                  sizeof(adc3_branch));
+                        }
+                        physical_memory_write(0x14876910ULL,
+                                              adc2_stub,
+                                              sizeof(adc2_stub));
+                        physical_memory_write(0x1481f150ULL,
+                                              &adc2_branch,
+                                              sizeof(adc2_branch));
+                    }
+                    physical_memory_write(0x14876900ULL,
+                                          adc_stub,
+                                          sizeof(adc_stub));
+                    physical_memory_write(0x1481f1d4ULL,
+                                          &adc_branch,
+                                          sizeof(adc_branch));
+                }
+            }
+            fprintf(stderr, "spmi: devcfg PMIC count "
+                    "nullification installed "
+                    "(prop 102/104/107/109/110/113/126/148/152)\n");
+        } else {
+            fprintf(stderr, "spmi: devcfg fetch "
+                    "orig=%#010x, nullification "
+                    "skipped\n", orig);
+        }
+    }
 }
 
 static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
@@ -377,7 +610,36 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         r8q_strict_ack_access(s->name, strict_kind, offset, size,
                               true, val);
     }
-    if (!strstr(s->name, "spmi") && !strstr(s->name, "mmio-ack")) {
+    if (offset == 0x700 && !strcmp(s->name, "sm8250-qce")) {
+        /*
+         * qup_uart@0xa90000 GENI TX FIFO: SBL1 writes 4 ASCII
+         * bytes LE per write.  Capture to stderr line-buffered
+         * instead of forcing "-d unimp" decoding (which logs
+         * every FIFO write and throttles stock boot); the rest
+         * of the window stays an ACK register file (FIFO-space
+         * read at +0xe24, ones mask).  No RX/IRQ model yet.
+         */
+        static char line[512];
+        static unsigned len;
+        unsigned i;
+
+        for (i = 0; i < size && i < 4; i++) {
+            char c = (val >> (8 * i)) & 0xff;
+
+            if (!c) {
+                continue;
+            }
+            if (len < sizeof(line) - 1) {
+                line[len++] = c;
+            }
+            if (c == '\n' || len == sizeof(line) - 1) {
+                line[len] = '\0';
+                fputs(line, stderr);
+                len = 0;
+            }
+        }
+    } else if (!strstr(s->name, "spmi") &&
+               !strstr(s->name, "mmio-ack")) {
         qemu_log_mask(LOG_UNIMP, "%s: write %#06" HWADDR_PRIx
                       " <- %#010" PRIx64 "\n", s->name, offset, val);
     }
@@ -391,6 +653,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         unsigned addr = (val >> 4) & 0xff;
         unsigned len = (val & 0xf) + 1;
         uint32_t data = 0;
+        sm8250_devcfg_counts_install();
         unsigned i;
 
         if (addr == 0x4c && len == 4 &&
@@ -416,56 +679,15 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                         s->size / 4) {
             s->regs[(offset + 0x18 + (len > 4 ? 4 : 0)) / 4] = data;
         }
+        qemu_log_mask(LOG_UNIMP,
+                      "spmi-rd slave=%u periph=%02x addr=%02x len=%u\n",
+                      (sm8250_spmi_map[ch] >> 16) & 0xf,
+                      (sm8250_spmi_map[ch] >> 8) & 0xff, addr, len);
         if (addr == 0 && len == 7) {
-            /*
-             * Nullified devcfg counts (Augustus: nullify
-             * no-effect parts in QEMU), installed on first PM
-             * scan read: after XBL_SEC segment auth (patching
-             * earlier breaks boot_elf_loader auth), before the
-             * first regulator creator call.  Under default CDT
-             * (subtype 0, QFPROM unfused) devcfg fetch returns
-             * 0 for SMPS count (prop 102) / LDO count (104),
-             * creator assert-loops, DDR never reached.  Counts
-             * are hardware facts (scan bitmap + mainline
-             * inventory): PM8150 index0 10/18, PM8150L index2
-             * 8/11.  Stub answers only 102/104, else original
-             * prologue + fallthrough.  HYJ1 build, exact
-             * first-word match required.
-             */
-            static bool counts_installed;
-            if (!counts_installed) {
-                static const uint32_t stub[] = {
-                    0x7101981f, 0x540000a0, 0x7101a01f, 0x540001a0,
-                    0xa9be4ff4, 0x17fecec1,
-                    0x7100003f, 0x540000a0, 0x7100083f, 0x540000a0,
-                    0x52800000, 0xd65f03c0, 0x52800140, 0xd65f03c0,
-                    0x52800100, 0xd65f03c0,
-                    0x7100003f, 0x540000a0, 0x7100083f, 0x540000a0,
-                    0x52800000, 0xd65f03c0, 0x52800240, 0xd65f03c0,
-                    0x52800160, 0xd65f03c0,
-                };
-                uint32_t orig = 0, branch = 0x1401313b;
-                counts_installed = true;
-                physical_memory_read(0x1482a314ULL, &orig,
-                                     sizeof(orig));
-                if (orig == 0xa9be4ff4U) {
-                    physical_memory_write(0x14876800ULL, stub,
-                                          sizeof(stub));
-                    physical_memory_write(0x1482a314ULL, &branch,
-                                          sizeof(branch));
-                    qemu_log_mask(LOG_UNIMP,
-                        "spmi: devcfg PMIC count nullification "
-                        "installed (prop 102/104)\n");
-                } else {
-                    qemu_log_mask(LOG_UNIMP,
-                        "spmi: devcfg fetch orig=%#010x, "
-                        "nullification skipped\n", orig);
-                }
-            }
             /* SBL1 PM peripheral scan read (devcfg prop131 bitmap). */
             uint32_t map = sm8250_spmi_map[ch];
             uint8_t *r = sm8250_pmic_reg(ch, 0);
-            qemu_log_mask(LOG_UNIMP,
+            fprintf(stderr,
                 "spmi-scan ch=%u slave=%u periph=%02x "
                 "b0=%02x b1=%02x type=%02x subtype=%02x\n",
                 ch, (map >> 16) & 0xf, (map >> 8) & 0xff,
@@ -500,9 +722,18 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                         s->sparse,
                         GUINT_TO_POINTER((guint)((offset + 0x14) / 4))));
             }
+            if (((sm8250_spmi_map[ch] >> 16) & 0xf) == 0 &&
+                ((sm8250_spmi_map[ch] >> 8) & 0xff) == 0x08 &&
+                addr + i == 0x8c) {
+                continue; /* PON status, see preset above */
+            }
             *sm8250_pmic_reg(ch, addr + i) =
                 (data >> (8 * (i & 3))) & 0xff;
         }
+        qemu_log_mask(LOG_UNIMP,
+                      "spmi-wr slave=%u periph=%02x addr=%02x len=%u\n",
+                      (sm8250_spmi_map[ch] >> 16) & 0xf,
+                      (sm8250_spmi_map[ch] >> 8) & 0xff, addr, len);
     }
     if (s->regs && offset / 4 < s->size / 4) {
         if (size == 8) {

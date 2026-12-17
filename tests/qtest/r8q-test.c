@@ -904,6 +904,33 @@ static void test_strict_spmi_conformance(void)
     qtest_end();
 }
 
+/*
+ * PMIC identity/max-voltage presets SBL1's PM scan and
+ * post-init depend on (error 22000006): 510 SMPS/LDO type +
+ * subtype and max-voltage mV at +0x39, PM8150 GPIO type
+ * 0x10 at 0xc0.., SDAM type 0x2e at 0xb0...
+ */
+static void test_pmic_presets(void)
+{
+    r8q_start(NULL);
+
+    spmi_map(1, 0x14); /* PM8150 SMPS1 FTS510 */
+    g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x0b1c);
+    g_assert_cmphex(spmi_read(0x39, 2) & 0xffff, ==, 2040);
+    spmi_map(1, 0x1d); /* PM8150 SMPS4 HFS510 */
+    g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x0a03);
+    g_assert_cmphex(spmi_read(0x68, 2) & 0xffff, ==, 2040);
+    spmi_map(5, 0x49); /* PM8150L LDO10 */
+    g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x6b04);
+    g_assert_cmphex(spmi_read(0x39, 2) & 0xffff, ==, 3600);
+    spmi_map(0, 0xc2); /* PM8150 GPIO3 */
+    g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x1010);
+    spmi_map(0, 0xb0); /* PM8150 SDAM */
+    g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x012e);
+
+    qtest_end();
+}
+
 static void test_strict_gcc_uart_tlmm_conformance(void)
 {
     uint32_t fr;
@@ -1452,6 +1479,7 @@ int main(int argc, char **argv)
                    test_strict_stock_good_zero_violations);
     qtest_add_func("/r8q/strict-spmi-conformance",
                    test_strict_spmi_conformance);
+    qtest_add_func("/r8q/pmic-presets", test_pmic_presets);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",
