@@ -427,6 +427,47 @@ Verified stage by stage:
    verification, then TZ load.  qtest 20/20 (new
    /r8q/pimem-cmd).
 
+11. **Past APDP xPU/segment read, elf-loader stop
+    (2026-12-17)**: stage-10 fatal 0x37 was two stacked
+    causes, neither the page-table pool (counts/pointers
+    were live, XBL_SEC reinitializes the pool in TZ RAM).
+    (a) APDP segment 0x80633000-0x80636000 is xPU id 46
+    at 0x0922e000, which had no SMMU ACK window (inside
+    the LLCC window; ID registers read zero) and no
+    enabled group in the group-enable bitmap at +0x900
+    (XBL_SEC 0x146a75fc copies it, 0x146a3ca4 iterates
+    set bits for a group matching the range; PBL
+    configures groups on hardware and leaves XBL_SEC in
+    already-configured mode, global 0x146ac118 = 2).
+    With a zero bitmap no group matches and the wrapper
+    0x1469b4ac fatals 0x37.  QEMU now ACKs 0x0922e000
+    and reads group 0 enabled on SMMU/xPU windows
+    (exact PBL group assignment unverified; no xPU
+    enforcement).  (b) With that fixed, the segment read
+    at 0x1469ccdc data-aborted (FAR 0x80633e04,
+    translation fault L3): XBL_SEC's Pimem handler
+    relocates the EL3 root into TZ RAM (0x146a10a8),
+    copying L2 tables to root+0x1000.. and L3 tables to
+    a fixed root+0x3000, assuming exactly two L2
+    tables; the PBL stub gave every 1 GiB slice an L2
+    table, so the L3 copies overwrote the 2-4 GiB L2
+    tables and L1[2]/L1[3] aliased the SRAM L3 tables,
+    leaving DRAM unmapped in EL3.  Stub tables now
+    match the assumed shape: L2 tables for the low
+    2 GiB, 1 GiB block descriptors above.  Verified
+    stock run (strict warn, 2 known GCC CBCR readonly):
+    `APDP Image Load, Start`, `Auth Metadata`,
+    `Segments hash check`, `Mem dump cmd, entry/exit`,
+    then new exact stop `Error code 37000102 at
+    boot_elf_loader.c Line 955` (call stack 0x148374fc /
+    0x14836644 / 0x148368c8 / 0x1481584c, error-handler
+    PC 0x14832d2c, no EL3 fault).  Next: what the
+    elf-loader rejects after the mem-dump command
+    (segment/hash state vs the next image), then
+    remaining image loads, SMEM 402/603 + IMEM cookie
+    verification, then TZ load.  qtest 21/21 (new
+    /r8q/xpu-group-bitmap).
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.
