@@ -303,6 +303,25 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         };
 
         val = idr[(offset - 0x3ec) / 4];
+    } else if (s->smmu_idr && offset >= 0x900 && offset < 0x928) {
+        /*
+         * xPU group-enable bitmap at base+0x900 (10 words max,
+         * XBL_SEC 0x146a75fc copies it, 0x146a3ca4 iterates the
+         * set bits looking for a group matching a load range).
+         * PBL configures/enables the groups on hardware and
+         * leaves XBL_SEC in already-configured mode (global
+         * 0x146ac118 = 2, fabricated by the PBL stub), so the
+         * bitmap must read enabled here: with zeros no group
+         * matches and the APDP DRAM segment load
+         * (0x80633000-0x80636000, xPU id 46) dies in XBL_SEC
+         * fatal 0x37.  Only group 0 reads enabled (the exact
+         * PBL group assignment is unverified; one enabled
+         * group is enough for the range match, whose
+         * programming call is a no-op in already-configured
+         * mode).  No xPU enforcement in QEMU; writes cannot
+         * clear the bit.
+         */
+        val = offset == 0x900 ? 1U : 0;
     } else if (s->is_spmi_ee && (offset & 0x7f) >= 0x18 &&
                (offset & 0x7f) < 0x20 && s->regs) {
         /* SPMI read data must be exact, not ORed with status ones. */
@@ -1551,6 +1570,9 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
             0x01520000, 0x01524000, 0x0c290000, 0x004fe000,
             0x002f0000, 0x001f8000, 0x001f0000,
             0x15000000, 0x01dc0000,
+            /* DRAM xPU id 46 (APDP/MSADP segment loads); inside
+             * the LLCC window, created after it so it wins. */
+            0x0922e000,
         };
         int j;
 

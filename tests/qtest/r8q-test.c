@@ -993,6 +993,24 @@ static void test_pimem_cmd(void)
     qtest_end();
 }
 
+static void test_xpu_group_bitmap(void)
+{
+    /*
+     * DRAM xPU (id 46) at 0x0922e000: ID registers at
+     * +0x3ec.. and the group-enable bitmap at +0x900 must
+     * read PBL-configured, or XBL_SEC's range-to-group match
+     * (0x146a3ca4) finds no enabled group for the APDP DRAM
+     * segment and fatals with 0x37.
+     */
+    r8q_start(NULL);
+    g_assert_cmphex(readl(0x0922e3f8) & 3, ==, 2); /* version 2 */
+    g_assert_cmphex(readl(0x0922e900), ==, 1);
+    g_assert_cmphex(readl(0x0922e904), ==, 0);
+    writel(0x0922e900, 0); /* cannot clear PBL-enabled groups */
+    g_assert_cmphex(readl(0x0922e900), ==, 1);
+    qtest_end();
+}
+
 static void test_strict_gcc_uart_tlmm_conformance(void)
 {
     uint32_t fr;
@@ -1544,6 +1562,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/pmic-presets", test_pmic_presets);
     qtest_add_func("/r8q/ddr-pll-cal", test_ddr_pll_cal);
     qtest_add_func("/r8q/pimem-cmd", test_pimem_cmd);
+    qtest_add_func("/r8q/xpu-group-bitmap", test_xpu_group_bitmap);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",
