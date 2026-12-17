@@ -347,6 +347,50 @@ Verified stage by stage:
    0x14843bd4, or a labelled training nullification
    preserving SMEM/IMEM side effects.  qtest 18/18.
 
+9. **Past DDR training init (2026-12-17)**: abort
+   diagnosis (local disassembly only): 0x14843bd4 is a
+   training-issue logger, not the abort setter; the
+   stage-8 abort is in training step 0x1484ce10, which
+   requests a frequency switch and aborts via the
+   generic DDR_ABORT callback when the DSF
+   shared-struct byte at 0x09060f3d is unchanged after
+   the switch -- including repeat switches to the same
+   index on later channels, so that byte changes per
+   switch on hardware (response counter/toggle, exact
+   encoding unverified).  ACK surfaces added: DDR PHY
+   PLL-cal poll/result registers (instance
+   0x09680000+channel*0x40000, +0x38d10/30/50 poll
+   bit0, +0x38d18/38/58 result 0x110), DDRSS mailbox
+   switch side effect on that DSF byte (increment once
+   per 0x0901/0x0909/0x0911 command triple), DCC-monitor
+   status instance+0x641c low16 all set.  With those,
+   PLL Pre-Cal (7 freqs), DCC Monitor (4), DCC Monitor2
+   and DCC Monitor3 (4) complete; next abort is
+   `DDR_ABORT: REASON=RCW_TRAINING_FAIL,CHANNEL=15,
+   CHIPSELECT=3` (call stack 0x1483006c / 0x1484bc48),
+   RCW pattern detection over PHY data bits at
+   instance+0x38314/+0x38714.  QEMU RAM needs no
+   training and there is no DRAM PHY to measure, so DSF
+   training init (0x1483bab0, callback table +0xb28) is
+   now a labelled, HYJ1-gated nullification (return);
+   the SBL1 wrapper still runs its clock switches and
+   end-of-training logging.  Verified stock run
+   (strict warn, 2 known GCC CBCR readonly):
+   `Start of DDR Training Init`, `Frequency = 0 MHz`,
+   `End of DDR Training Init`, `do_ddr_training, Delta`,
+   `sbl1_save_ddr_training_data`, `sbl1_do_ddr_training`,
+   `sbl1_hand_control_to_devprog_ddr`,
+   `Failed to open partition 344525392`,
+   `quest_check_ddr_scan_user`, `boot_ddi_entry`,
+   `Pimem init cmd, entry`, then a busy loop with no
+   further UART/MMIO progress (PRNG reads last; likely
+   persistent-memory scrub/init over a mis-sized region
+   or a poll on a non-logging surface).  Next: identify
+   the Pimem loop (monitor PC sample / disassembly of
+   the Pimem init command), then SMEM 402/603 + IMEM
+   cookie verification, then TZ load.  qtest 19/19
+   (new /r8q/ddr-pll-cal).
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.
