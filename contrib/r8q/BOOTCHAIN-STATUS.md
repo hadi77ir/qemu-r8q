@@ -288,6 +288,25 @@ Verified stage by stage:
    reached; CPR table/version nullification is next,
    then DDR per NEXT-SURFACES.md.  qtest 18/18
    (new /r8q/pmic-presets).
+7. **CPR resolved (2026-12-17)**: lookup 0x1485cff8 matches
+   rail entries {version, lo, hi} against globals
+   0x148bcfd0+4 (0, wildcarded by entry version 5) and +0xc
+   (chip version, was 0; entries 0x10000..0x100ff /
+   0x20000..0x200ff for all 7 rails).  +0xc comes from the
+   DAL chipinfo getter; chipinfo init derives it from TCSR
+   HW-version register 0x01fc8000 as
+   `((reg>>8)&0xff)<<16 | (reg&0xff)`, which read 0.
+   QEMU now presets that register to 0x200 (SM8250 v2.0,
+   CPR version global verified 0x20000 at the stop;
+   voltage effects remain nullified in the PMIC regfile).
+   Verified stock run: `pmic XBL init`,
+   `vsense_railway_cpr init`, `sbl1_hw_pre_ddr_init`,
+   `sbl1_load_ddr_training_data`, then new exact stop
+   `Error code 16000002 at sbl1_hw.c Line 731`,
+   `sbl_error_handler FAIL: DDR not initialized`
+   (error-handler PC 0x14832d2c).  DDR training-data /
+   DDR init nullification is next per NEXT-SURFACES.md §2;
+   TZ/HYP/ABL/kernel/Android not yet reached.  qtest 18/18.
 
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
