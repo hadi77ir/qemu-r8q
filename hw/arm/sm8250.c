@@ -389,6 +389,16 @@ static void sm8250_pmic_init(void)
             sm8250_pmic_regs[0][0xc0 + slave][0x04] = 0x10;
             sm8250_pmic_regs[0][0xc0 + slave][0x05] = 0x10;
         }
+        /*
+         * DDR type strap: sbl1_ddr_set_params reads PM8150
+         * GPIO1 (slave0 periph 0xc1) status +0x08 and mode
+         * +0x40 to detect LP5 vs LP4 ("Can't detect if LP5
+         * or LP4" assert at 0x1482f12c): status bit7 must
+         * read set, mode bit0 clear, status bit0 = LP5.
+         * r8q is an LP5 build/device, so report 0x81/0x00.
+         */
+        sm8250_pmic_regs[0][0xc1][0x08] = 0x81;
+        sm8250_pmic_regs[0][0xc1][0x40] = 0x00;
         for (slave = 0; slave < 8; slave++) {
             sm8250_pmic_regs[0][0xb0 + slave][0x04] = 0x2e;
             sm8250_pmic_regs[0][0xb0 + slave][0x05] = 0x01;
@@ -595,6 +605,56 @@ static void sm8250_devcfg_counts_install(void)
                                           sizeof(adc_branch));
                 }
             }
+            /*
+             * ICB config nullification: sbl1_hw_init's DDR
+             * stage applies "/dev/icbcfg/boot" (0x148617a0);
+             * its attach (0x1486072c) fetches devcfg
+             * "icbcfg_info" and matches an entry against
+             * chipinfo (id fields 0, name UNKNOWN under
+             * QFPROM-zero + default CDT platform 8), finds
+             * none, returns 2 -> error 16000002 sbl1_hw.c:731
+             * "DDR not initialized" before DDR training
+             * proper.  ICB entries are interconnect
+             * bandwidth/clock votes, already nullified in
+             * QEMU (GCC/RPMh ACK, RAM is trained DDR), so
+             * stub attach to succeed with a zeroed entry:
+             * the apply walkers (0x148617d8 tables at
+             * entry+0x30/+0x38, vote count entry+0x1c) all
+             * no-op on NULL/0.  Proper CDT/chip identity
+             * would select the real entry; that remains
+             * open.  HYJ1 exact first-word match required.
+             */
+            {
+                static const uint32_t icb_stub[] = {
+                    0x90000008, /* adrp x8, 0x14876000 */
+                    0x91260108, /* add x8, x8, #0x980 */
+                    0xf9000028, /* str x8, [x1] */
+                    0x52800020, /* mov w0, #1 */
+                    0xd65f03c0, /* ret */
+                };
+                static const uint32_t icb_entry[32] = { 0 };
+                uint32_t icb_orig = 0, icb_branch = 0x14005885;
+
+                physical_memory_read(0x1486072cULL, &icb_orig,
+                                     sizeof(icb_orig));
+                if (icb_orig == 0xd10143ffU) {
+                    physical_memory_write(0x14876940ULL,
+                                          icb_stub,
+                                          sizeof(icb_stub));
+                    physical_memory_write(0x14876980ULL,
+                                          icb_entry,
+                                          sizeof(icb_entry));
+                    physical_memory_write(0x1486072cULL,
+                                          &icb_branch,
+                                          sizeof(icb_branch));
+                    fprintf(stderr, "spmi: icbcfg attach "
+                            "nullification installed\n");
+                } else {
+                    fprintf(stderr, "spmi: icbcfg attach "
+                            "orig=%#010x, nullification "
+                            "skipped\n", icb_orig);
+                }
+            }
             fprintf(stderr, "spmi: devcfg PMIC count "
                     "nullification installed "
                     "(prop 102/104/107/109/110/113/126/148/152)\n");
@@ -737,6 +797,11 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 ((sm8250_spmi_map[ch] >> 8) & 0xff) == 0x08 &&
                 addr + i == 0x8c) {
                 continue; /* PON status, see preset above */
+            }
+            if (((sm8250_spmi_map[ch] >> 16) & 0xf) == 0 &&
+                ((sm8250_spmi_map[ch] >> 8) & 0xff) == 0xc1 &&
+                (addr + i == 0x08 || addr + i == 0x40)) {
+                continue; /* GPIO1 LP5 strap, see preset above */
             }
             *sm8250_pmic_reg(ch, addr + i) =
                 (data >> (8 * (i & 3))) & 0xff;
