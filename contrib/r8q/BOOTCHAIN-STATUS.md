@@ -736,3 +736,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     relocated delta 0x73a580000 (link 0x1c060da4 ->
     runtime 0x7565e0da4 b .).  ABL (EDK2 FV, OdinApp/
     LinuxLoader PE apps) never executes yet.
+
+21. **TZ icbcfg passes, TZ init advances (2026-12-18)**:
+    named `sm8250-llcc-icbcfg` block at the four devcfg
+    copies 0x09248080+n*0x80000.  Register layout decoded
+    from TZ populate 0x1c0b95d0 / consistency 0x1c0b9300 /
+    validate 0x1c0b94c4 (no ACK mask guessed): header
+    bits 4..9 per-region enable, 6 entries of 16 B
+    {base_lo, base_hi[3:0], end_lo, end_hi[3:0]}, 36-bit.
+    DSF interleave programming is nullified with training,
+    so the block reports the identity map QEMU DRAM
+    implements: six enabled 2 GiB regions from 0, covering
+    DRAM 0x80000000..0x280000000, strictly increasing
+    non-overlapping; guest writes stick and read back ORed
+    (parameters honoured, never skipped).  qtest
+    /r8q/llcc-icbcfg added, 23/23.  Verified stock run
+    (smp1, 8G, snapshot LUNs, strict warn S1=2 known GCC
+    CBCR): all images loaded, SBL1 End, TZ past icbcfg
+    (207 icbcfg reads logged), PC sampled at relocated
+    0x7565e3f90 = link 0x1c063f90 S-EL1h, polling bit31
+    of a RAM/global struct (no MMIO in log tail; APSS clk
+    writes last) -- next stop undiagnosed, likely a
+    secondary-CPU/secure-service handshake.  HYP/ABL/
+    kernel/Android not reached yet.

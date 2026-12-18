@@ -250,6 +250,38 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * so report 0x60080200, not just the version.
          */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x60080200U;
+    } else if (!strcmp(s->name, "sm8250-llcc-icbcfg")) {
+        /*
+         * LLCC icbcfg address-map block (TZ /dev/icbcfg/boot,
+         * devcfg icbcfg_info chip 0x5d: 6 regions, 4 copies at
+         * bank stride 0x80000, 36-bit addresses).  Layout from
+         * TZ populate 0x1c0b95d0 / consistency 0x1c0b9300:
+         * header bits 4..9 = per-region enable mask; entry i
+         * (16 B at +4) is {base_lo, base_hi[3:0], end_lo,
+         * end_hi[3:0]}.  On hardware DSF/DDR init programs the
+         * interleave regions; that training is nullified here,
+         * so report the identity map the emulated DRAM
+         * implements: six enabled 2 GiB regions from 0, which
+         * covers DRAM 0x80000000..0x280000000 (8 GiB SKU) with
+         * strictly increasing non-overlapping boundaries, as
+         * TZ validate 0x1c0b94c4 requires.  Writes stick in
+         * the regfile and read back ORed, so guest programming
+         * is honoured, never skipped.
+         */
+        uint32_t reg = s->regs ? s->regs[offset / 4] : 0;
+
+        if (offset == 0) {
+            val = reg | (0x3fU << 4);
+        } else if (offset >= 4 && offset < 4 + 6 * 16 &&
+                   (offset & 3) == 0) {
+            unsigned i = (offset - 4) / 16;
+            unsigned f = (offset - 4) % 16;
+            uint64_t addr = (uint64_t)(i + (f >= 8 ? 1 : 0)) << 31;
+
+            val = reg | (uint32_t)(addr >> ((f & 4) ? 32 : 0));
+        } else {
+            val = reg;
+        }
     } else if (!strcmp(s->name, "sm8250-llcc") &&
                (offset & 0xffff) == 0x802c) {
         /* LLCC instance status: low 5 bits read complete. */
@@ -1478,6 +1510,15 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 "sm8250-llcc", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x09200000);
+    }
+    /*
+     * LLCC icbcfg address-map copies TZ reads at
+     * 0x09248080 + n*0x80000 (devcfg icbcfg_info); created
+     * after the LLCC window so they win.  See ack_read.
+     */
+    for (i = 0; i < 4; i++) {
+        sm8250_ack_create(0x09248080 + i * 0x80000, 0x100,
+                          "sm8250-llcc-icbcfg", 0, false);
     }
     /* 0x88e7044 is inside the 0x88de000 SMMU ACK window. */
     /*

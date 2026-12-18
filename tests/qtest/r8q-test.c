@@ -1576,6 +1576,31 @@ static void test_strict_validation_inject(void)
     qtest_end();
 }
 
+/* LLCC icbcfg address-map copies TZ /dev/icbcfg/boot reads. */
+static void test_llcc_icbcfg(void)
+{
+    int copy, i;
+
+    r8q_start(NULL);
+    for (copy = 0; copy < 4; copy++) {
+        uint64_t base = 0x09248080ULL + copy * 0x80000;
+
+        /* Header: six regions enabled in bits 4..9. */
+        g_assert_cmphex(readl(base) & 0x3f0, ==, 0x3f0);
+        for (i = 0; i < 6; i++) {
+            uint64_t e = base + 4 + i * 16;
+            uint64_t lo = readl(e) |
+                          ((uint64_t)(readl(e + 4) & 0xf) << 32);
+            uint64_t hi = readl(e + 8) |
+                          ((uint64_t)(readl(e + 12) & 0xf) << 32);
+
+            g_assert_cmpuint(lo, ==, (uint64_t)i << 31);
+            g_assert_cmpuint(hi, ==, (uint64_t)(i + 1) << 31);
+        }
+    }
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1602,6 +1627,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/pimem-cmd", test_pimem_cmd);
     qtest_add_func("/r8q/xpu-group-bitmap", test_xpu_group_bitmap);
     qtest_add_func("/r8q/apcs-pll-lock", test_apcs_pll_lock);
+    qtest_add_func("/r8q/llcc-icbcfg", test_llcc_icbcfg);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",
