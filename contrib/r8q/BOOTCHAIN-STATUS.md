@@ -860,3 +860,46 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     lookup yields 0 (AOP devcfg segment registration/
     load), then TZ -> HYP/ABL/kernel.  HYP/ABL/kernel/
     Android not reached yet.
+
+25. **AOP DALCFG published, TZ past mx.lvl/RPMH/GPUCC/RSC
+    (2026-12-18)**: stage-24 mx.lvl=0 root cause was not
+    segment registration in SBL1: TZ DAL init 0x1c09d474
+    gets its config pointer from the AOP shared mailbox
+    word at 0x0c3f000c (provider 0x1c09d5b8), validates
+    blob[0]==1 / blob[4]==0x0c0330db, and lookup
+    0x1c09cf80 walks eight 16-byte header slots with
+    24-byte property entries.  The AOP firmware builds
+    that blob itself (aop.mbn DAL init 0x80819fec zeroes
+    a 0x2000 heap at AOP-view 0x80860000, registration
+    0x8081a06c -> 0x80819ee0 copies three property
+    tables from its DRAM segment: type3 count0x16
+    entries 0x808005e0 tail 0x808004a0+0x140, type3
+    count0x0a entries 0x80800808 tail 0x808007f0+0x14,
+    type5 count0x25 entries/tail 0x80800128+0x128).
+    With no AOP CPU emulated, named `sm8250-aop-shared`
+    mailbox now constructs the same blob from the
+    guest-loaded AOP tables (values verbatim, mx.lvl
+    entry validated, nothing published if absent) and
+    publishes it at 0x80960000: TZ identity-maps SMEM
+    0x80900000 but not the AOP carveout (0x80860000
+    data-aborted in DAL validation, gdb-verified).
+    TZ then programs RPMH rail commands from mx.lvl
+    (0x30010) and polls IRQ_STATUS: TCS CMD_ENABLE now
+    completes synchronously into IRQ_STATUS (gated on
+    CONTROL bit0; setup writes must not complete),
+    cleared by IRQ_CLEAR.  GPU clock init polls GPUCC
+    PLL lock bit31 at +0x100c (unbounded) / +0x106c
+    (10000-try): GPUCC promoted to ACK reporting
+    locked.  RSC trigger control/status pairs at
+    0x18294090/94 and 0x18290090/94 report the index
+    bit synchronously.  qtests /r8q/aop-dalcfg,
+    /r8q/gpucc-pll, rpmh completion/trigger; 30/30.
+    Verified stock run (smp1, 8G, snapshot LUNs):
+    DAL pointer read, PDC sequences, mx.lvl rail
+    command completes, GPUCC/RSC polls pass, TZ
+    advances into SMMU/xPU init (1327 smmu-ack
+    accesses) and dead-loops at link 0x1c0c2e7c after
+    the error log call at 0x1c0c2e78 (code 0x70007f):
+    either per-entry init 0x1c0c27cc or 0x1c0bc7e0
+    returns nonzero, undiagnosed.  HYP/ABL/kernel/
+    Android not reached yet.
