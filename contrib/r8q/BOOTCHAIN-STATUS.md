@@ -713,3 +713,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (TZ devcfg parsing vs our devcfg/QSEE-devcfg load,
     xPU/SMMU state, or missing TZ config image), then
     TZ -> HYP/ABL.  Kernel/Android not reached.
+
+20. **TZ icbcfg validate fails on LLCC reads
+    (2026-12-18)**: breakpoint-verified path: TZ init
+    0x1c05d4cc -> icbcfg boot init 0x1c060cfc (error
+    0x70005b) -> DAL open "/dev/icbcfg/boot"; devcfg
+    icbcfg_info lookup succeeds (entry 0/1, chip 0x5d,
+    version 0x20000, count 6, copies 4), consistency
+    check passes trivially, validate 0x1c0b94c4 fails:
+    region table 0x1c192c08 all zero, first
+    overlap/ordering check rejects.  Populate
+    0x1c0b95d0 builds the table from [[entry+0x28]] =
+    0x09248080 inside the LLCC window (copies at
+    0x092c8080/0x09348080/0x093c8080); our LLCC ACK
+    regfile returns 0 there.  Faithful fix needs real
+    LLCC icbcfg register contents/semantics at
+    0x09248080 (6x16 B entries, fields +4/+8/+0xc/+0x10,
+    high nibble of +8 = address bits 32-35, strictly
+    increasing non-overlapping regions) from SM8250
+    LLCC/ICB docs or stock kernel LLCC/ICC data --
+    guessing an ACK mask would be unfaithful.  TZ
+    relocated delta 0x73a580000 (link 0x1c060da4 ->
+    runtime 0x7565e0da4 b .).  ABL (EDK2 FV, OdinApp/
+    LinuxLoader PE apps) never executes yet.
