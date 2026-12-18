@@ -502,6 +502,51 @@ Verified stage by stage:
     remaining image loads (OEM_MISC/QTI_MISC/AOP/QSEE/
     TZ/HYP/ABL).  qtest 21/21.
 
+13. **Clock stop resolved, OEM_MISC load stop
+    (2026-12-18)**: stage-12 clock init is 0x1482e450
+    (APCS PLL at 0x0c2a1000, clock struct 0x14887e00):
+    it programs the PLL, sets enable bits 2/4, polls
+    lock bit31 for 600 iterations and returns 0 on
+    expiry.  The whole 0x0c2a0000 APCS clock window was
+    in the catch-all (reads stored, ones=0), so lock
+    never read set.  Promoted to named ACK
+    `sm8250-apcs-clk`: PLL lock bits 31/30 at
+    +0x0000/+0x1000 read set once enable bit2 is
+    written (clear before, so the PLL-programming path
+    0x1482c930, which skips programming when bit31
+    already reads set, still runs; the alternate enable
+    path polls bit30), branch CBCR bit31 (CLK_OFF,
+    polled clear at 0x1482d1e8) stays regfile-clear.
+    That alone moved the stop to an assert loop at
+    0x1482d1b0 (monitor PC sample, 6x identical):
+    branch enable -> RCG config 0x1482cf54 writes RCG
+    CMD update bit0 (e.g. 0x0c2a204c) and polls it
+    clear for 1000 iterations.  Bit0 now self-clears
+    in this window like the GCC window.  No real
+    PLL/RCG in QEMU; clock effects nullified, exact
+    PBL/APCS register semantics beyond these polls
+    unverified.  Verified stock run (strict warn,
+    S0=0 S1=2 S2=0 S3=0, the 2 known GCC CBCR
+    readonly): `APDP Image Loaded`, dload check,
+    `boot_smem_init`, `boot_ddr_share_data_to_aop`,
+    `boot_clock_init_rpm`, `boot_vsense_copy_to_smem`,
+    `boot_share_flash_data`,
+    `boot_populate_ram_partition_table`, `sbl1_tlmm_init`,
+    `boot_apt_test`, `OEM_MISC Image Load, Start`,
+    `Mem dump cmd, entry/exit`, then new exact stop
+    `Error code 1000034 at boot_elf_loader.c Line 1514`
+    (call stack 0x1483719c / 0x14836484 / 0x148368c8 /
+    0x1481584c, error-handler PC 0x14832d2c; the
+    segment/auth wrapper 0x148371e0 returns 0 for
+    OEM_MISC).  Next: why 0x148371e0 (0x1483510c check
+    or the image callback) rejects OEM_MISC, then
+    remaining image loads (QTI_MISC/AOP/QSEE/TZ/HYP/
+    ABL).  qtest 22/22 (new /r8q/apcs-pll-lock).
+    Note: host-shared-CPU runs now take ~4-5 min to
+    this stop; the forced-EDL check after APDP and
+    the SMEM/AOP-share sequence are slow, not hung --
+    sample PC via monitor before concluding a hang.
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.
