@@ -386,6 +386,18 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         /* AOP-ready magic TZ polls; see creation comment.
          * Guest descriptor writes take over once present. */
         val = (s->regs && s->regs[0]) ? s->regs[0] : 0xa0c00c1eU;
+    } else if (s->is_rpmh && (offset & 0xffff) == 0x4094) {
+        /*
+         * RSC trigger status at 0x18294094: TZ 0x1c0b7a1c
+         * writes control +0x90 = ((index >> 2) << 1) | 1
+         * then polls status +0x94 for bit index >> 2
+         * (observed index 8, control 5, bit2).  Completion
+         * is synchronous in QEMU, so report the requested
+         * bit set while control bit0 is set.
+         */
+        uint32_t ctrl = s->regs ? s->regs[(offset - 4) / 4] : 0;
+
+        val = (ctrl & 1U) ? 1U << ((ctrl >> 1) & 0x1fU) : 0;
     } else if (!strcmp(s->name, "sm8250-gpucc") &&
                (offset == 0x100c || offset == 0x106c)) {
         /*

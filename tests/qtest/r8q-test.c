@@ -1652,6 +1652,11 @@ static void test_rpmh_config(void)
     g_assert_cmphex(readl(base + 0xd04), ==, 0x4U);
     writel(base + 0xd08, 0x4U);
     g_assert_cmphex(readl(base + 0xd04), ==, 0);
+    /* RSC trigger status mirrors the control index bit. */
+    writel(base + 0x94090, 5U);
+    g_assert_cmphex(readl(base + 0x94094), ==, 0x4U);
+    writel(base + 0x94090, 0U);
+    g_assert_cmphex(readl(base + 0x94094), ==, 0);
     qtest_end();
 }
 
