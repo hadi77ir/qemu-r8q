@@ -903,3 +903,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     either per-entry init 0x1c0c27cc or 0x1c0bc7e0
     returns nonzero, undiagnosed.  HYP/ABL/kernel/
     Android not reached yet.
+
+26. **TZ SMMU IDR modelled, TZ past SMMU init
+    (2026-12-18)**: stage-25 error 0x70007f was phase 2,
+    not per-entry phase 1 (gdb-verified: all 10 enabled
+    phase-1 entries pass; second table 37 entries id 40,
+    entry 0 passes, entry 1 stream 1 fails in
+    0x1c1156d4 with error 5).  TZ SMMU bases (ctx table
+    0x1c15e008) were in the catch-all, so SMMUv2 IDR0 at
+    base+0x20 read 0: ctx+8 (stream mapping groups) and
+    ctx+0xd (bits 9..12, stream-ID size shift) were 0,
+    and the stream check rejected stream 1.  Modelled
+    the 14 TZ SMMU global windows (4 KiB, priority 1):
+    IDR0 = per-instance group count from TZ's ctx table
+    + 6-bit stream-ID size (streams to 48 configured
+    for id 40 at 0x1e30000), IDR1 group field 6,
+    IDR2/IDR7 zero, SMR/S2CR/CBA2R regfile, xPU
+    IDR/bitmap decode preserved at overlapping
+    0x1dc0000.  Exact silicon IDR values unverified; no
+    translation enforcement.  qtest /r8q/tz-smmu-idr,
+    31/31.  Verified stock run (smp1, 8G, snapshot
+    LUNs, strict warn S1=2 known GCC CBCR): TZ past
+    SMMU/xPU init (1310 tz-smmu accesses), new exact
+    stop error 0x70007e dead-loop link 0x1c0bbc18
+    (PC sampled 12x, S-EL1h): DALCFG property
+    registration 227/228 ("SPI XPU Sec"/"SPI XPU
+    NonSec", 0x1c0c68bc) returns nonzero.  HYP/ABL/
+    kernel/Android not reached yet.
