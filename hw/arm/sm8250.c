@@ -119,6 +119,9 @@ struct Sm8250AckState {
     uint32_t prng_state;
     bool is_prng;
     bool smmu_idr;
+    bool is_xpu;
+    uint32_t xpu_regions;
+    uint32_t xpu_type;
     bool tz_smmu;
     uint32_t numsmrg;
     bool is_timer;
@@ -597,6 +600,7 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x80U;
     } else if (s->smmu_idr && (offset & 0x1fff) >= 0x3ec &&
                (offset & 0x1fff) <= 0x3fc &&
+               !(s->is_xpu && offset >= 0x1000) &&
                !(s->regs && s->regs[offset / 4])) {
         /*
          * SMMU/xPU ID registers XBL_SEC parses at base+0x3ec..:
@@ -608,8 +612,17 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         };
 
         val = idr[((offset & 0x1fff) - 0x3ec) / 4];
+        if (s->is_xpu && (offset & 0x1fff) == 0x3f8 &&
+            s->xpu_regions) {
+            /* TZ ctx max-region = bits16.. + 1; TLMM xPUs
+             * program 206 regions, past the generic 64. */
+            val = ((s->xpu_regions - 1) << 16) |
+                  (s->xpu_type ? s->xpu_type : 2);
+        }
     } else if (s->smmu_idr && (offset & 0x1fff) >= 0x900 &&
-               (offset & 0x1fff) < 0x928) {
+               (offset & 0x1fff) < 0x928 &&
+               !(s->is_xpu && offset >= 0x1000) &&
+               !(s->regs && s->regs[offset / 4])) {
         /*
          * xPU group-enable bitmap at base+0x900 (10 words max,
          * XBL_SEC 0x146a75fc copies it, 0x146a3ca4 iterates the
@@ -633,7 +646,11 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * at +0x63ec/+0x6900; unmasked, IDR/bitmap read
          * zero and XBL_SEC died in fatal 0x37 in QSEE auth.
          * Shrinking the window instead breaks early polls
-         * above +0x2000 that rely on ACK ones.
+         * above +0x2000 that rely on ACK ones.  (TZ xPU
+         * bases 0x1000 apart, e.g. 0x1dc0000/0x1dc1000,
+         * get their own priority windows below; masking
+         * to 0x1000 would alias region regs at +0x1900
+         * onto this bitmap and break readback verify.)
          */
         val = (offset & 0x1fff) == 0x900 ? 1U : 0;
     } else if (s->is_spmi_ee && (offset & 0x7f) >= 0x18 &&
@@ -1440,6 +1457,10 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_UINT32("ones", Sm8250AckState, ones, 0),
     DEFINE_PROP_BOOL("prng", Sm8250AckState, is_prng, false),
     DEFINE_PROP_BOOL("smmu-idr", Sm8250AckState, smmu_idr, false),
+    DEFINE_PROP_BOOL("xpu", Sm8250AckState, is_xpu, false),
+    DEFINE_PROP_UINT32("xpu-regions", Sm8250AckState,
+                       xpu_regions, 0),
+    DEFINE_PROP_UINT32("xpu-type", Sm8250AckState, xpu_type, 0),
     DEFINE_PROP_BOOL("tz-smmu", Sm8250AckState, tz_smmu, false),
     DEFINE_PROP_UINT32("numsmrg", Sm8250AckState, numsmrg, 0),
     DEFINE_PROP_BOOL("timer", Sm8250AckState, is_timer, false),
@@ -1500,6 +1521,52 @@ static void sm8250_smmu_ack_create(hwaddr base, const char *name)
     object_property_set_str(OBJECT(dev), "ack-name", name, &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, base);
+}
+
+/*
+ * TZ xPU window: 0x3000 (IDR +0x3ec, bitmap +0x830/+0x900,
+ * region regs +0x1000) at priority 2 so it wins over the
+ * subsystem stub sharing the base (TLMM, MDSS, IPA, ...).
+ */
+static void sm8250_xpu_create(hwaddr base)
+{
+    DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+    /* TLMM xPUs program 206 regions at +0x1000+region*0x80. */
+    bool tlmm = base == 0x0f000000 || base == 0x0f400000 ||
+                base == 0x0f800000;
+
+    qdev_prop_set_uint32(dev, "size", tlmm ? 0x8000 : 0x3000);
+    qdev_prop_set_uint32(dev, "xpu-regions", tlmm ? 256 : 64);
+    {
+        /* Region-table entry size follows IDR type: type 2
+         * groups 32-byte entries, other types 16-byte.
+         * Determined per instance by simulating TZ grouping
+         * (0x1c0c4f38/0x1c0c50e0) over the dumped region
+         * tables: these six only group cleanly as 16-byte,
+         * the rest as 32-byte (16-byte grouping hits VMID
+         * masks TZ has not registered and panics in
+         * 0x1c0bc704).  Exact silicon types unverified. */
+        static const hwaddr type1[] = {
+            0x0f800000, 0x0ac65000, 0x00a00000, 0x0061a000,
+            0x002f0000, 0x001f00000,
+        };
+        int j;
+
+        qdev_prop_set_uint32(dev, "xpu-type", 2);
+        for (j = 0; j < ARRAY_SIZE(type1); j++) {
+            if (base == type1[j]) {
+                qdev_prop_set_uint32(dev, "xpu-type", 1);
+            }
+        }
+    }
+    qdev_prop_set_bit(dev, "smmu-idr", true);
+    qdev_prop_set_bit(dev, "xpu", true);
+    object_property_set_str(OBJECT(dev), "ack-name",
+                            g_strdup_printf("sm8250-xpu@0x%" HWADDR_PRIx,
+                                            base),
+                            &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 0, base, 2);
 }
 
 static const char *sm8250_cpu_type(int index)
@@ -1990,7 +2057,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      */
     {
         static const hwaddr smmu_bases[] = {
-            0x01dc1000, 0x0078e000, 0x088de000, 0x00614000,
+            0x01dc1000, 0x0078e000, 0x088de000, 0x00614000, 0x0061c000, 0x01522000,
             0x06086000, 0x0061c000, 0x01522000, 0x0962e000,
             0x090b2000, 0x003fe000, 0x00616000, 0x0eff0000,
             0x01520000, 0x01524000, 0x0c290000, 0x004fe000,
@@ -2004,6 +2071,40 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
 
         for (j = 0; j < ARRAY_SIZE(smmu_bases); j++) {
             sm8250_smmu_ack_create(smmu_bases[j], "sm8250-smmu-ack");
+        }
+    }
+
+    /*
+     * TZ xPU instances (fallback ctx table at TZ
+     * 0x1c1792e8, 53 entries id/base/name): TZ decodes
+     * type/max-region from IDR at base+0x3ec and programs
+     * regions at +0x830/+0x1000 with readback verify.
+     * Bases with no window read IDR zero, TZ caches a
+     * type-0/max-region-1 ctx, and region programming
+     * fails with error 5 (dead-loop 0x70007e, first at
+     * id 55 base 0x1db4000).  Exact silicon IDR values
+     * are unverified; no xPU enforcement in QEMU.
+     */
+    {
+        static const hwaddr xpu_bases[] = {
+            0x0004a000, 0x002f0000, 0x004fe000, 0x00614000, 0x0061c000, 0x01522000,
+            0x00616000, 0x0061a000, 0x0061c000, 0x0078e000,
+            0x00800000, 0x00900000, 0x00a00000, 0x01020000,
+            0x010bc000, 0x01520000, 0x01522000, 0x01524000,
+            0x01890000, 0x01d94000, 0x01db4000, 0x01dc1000,
+            0x01e00000, 0x01f00000, 0x01f80000, 0x02600000,
+            0x02bb4000, 0x02bb6000, 0x0327e000, 0x032be000,
+            0x03374000, 0x03520000, 0x03c20000, 0x06086000,
+            0x088de000, 0x090b0000, 0x090b2000, 0x090b4000,
+            0x0922e000, 0x092ae000, 0x0932e000, 0x093ae000,
+            0x0962e000, 0x0ac65000, 0x0aec8000, 0x0c290000,
+            0x0c430000, 0x0eff0000, 0x0f000000, 0x0f400000,
+            0x0f800000, 0x14402000, 0x14404000, 0x14406000,
+        };
+        int j;
+
+        for (j = 0; j < ARRAY_SIZE(xpu_bases); j++) {
+            sm8250_xpu_create(xpu_bases[j]);
         }
     }
 

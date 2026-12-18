@@ -930,3 +930,45 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     registration 227/228 ("SPI XPU Sec"/"SPI XPU
     NonSec", 0x1c0c68bc) returns nonzero.  HYP/ABL/
     kernel/Android not reached yet.
+
+27. **TZ xPU windows modelled, xPU init advances to
+    entry 21 (2026-12-18)**: stage-26's 0x70007e was
+    not SPI XPU registration (gdb-verified: registrar
+    0x1c064ba8 returns 0 for IDs 227/228, entries in
+    the interrupt table).  The failing call is xPU
+    region programming 0x1c0c5294 in the same init:
+    TZ decodes type/max-region from IDR at
+    base+0x3ec, and most of its 53 xPU bases (fallback
+    ctx table 0x1c1792e8) had no window, so IDR read
+    0, TZ cached type-0/max-region-1 ctxs, and region
+    programming failed error 5 (first id 1 at
+    0x1dc1000, reached through the overlapping
+    0x1dc0000 ACK window; then id 55 at 0x1db4000).
+    Modelled priority-2 xPU windows (0x3000, TLMM
+    trio 0x8000/256 regions) at all 52 distinct TZ
+    xPU bases: IDR/bitmap decode exact-offset only
+    (region regs at +0x1000 must not alias the
+    bitmap), bitmap readback suppressed once written,
+    bases sorted so a neighbour 0x2000 up wins at its
+    IDR.  IDR type per instance determined by
+    simulating TZ grouping (0x1c0c4f38 32-byte /
+    0x1c0c50e0 16-byte) over the dumped region
+    tables: type 1 only at 0xf800000, 0xac65000,
+    0xa00000, 0x61a000, 0x2f0000, 0x1f00000.
+    Exact silicon IDR values unverified; no xPU
+    enforcement.  qtest tz-smmu-idr extended, 31/31.
+    Verified stock runs (smp1, 8G, snapshot LUNs,
+    strict warn S1=2 known GCC CBCR): entries 0-20
+    pass, new exact stop still 0x70007e dead-loop
+    link 0x1c0bbc18 at entry 21 (id 58, 0x962e000):
+    group 4 (region 4, range 0xffffffff..) fails in
+    0x1c0c5908 because the "/ac/xpu"
+    disable_xpu_ac devcfg property lookup
+    (0x1c0bbb5c, property present in devcfg.mbn,
+    entry 11 hash 0x0f1076e4) returns nonzero, so
+    global 0x1c192edc stays 0 instead of 1/2 and the
+    full-range region is not skipped.  Next: why the
+    devcfg property parse (0x1c08d918) rejects
+    disable_xpu_ac (chip/subtype selection vs our
+    devcfg load/nullification), then remaining xPU
+    entries, TZ init, HYP/ABL/kernel/Android.

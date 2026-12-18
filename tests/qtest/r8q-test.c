@@ -1003,7 +1003,7 @@ static void test_xpu_group_bitmap(void)
      * segment and fatals with 0x37.
      */
     r8q_start(NULL);
-    g_assert_cmphex(readl(0x0922e3f8) & 3, ==, 2); /* version 2 */
+    g_assert_cmphex(readl(0x0922e3f8) & 3, ==, 2); /* xPU type 2 */
     g_assert_cmphex(readl(0x0922e900), ==, 1);
     g_assert_cmphex(readl(0x0922e904), ==, 0);
     writel(0x0922e900, 0); /* cannot clear PBL-enabled groups */
@@ -1047,6 +1047,19 @@ static void test_tz_smmu_idr(void)
     g_assert_cmphex(readl(0x01e30804), ==, 0x80000001);
     g_assert_cmphex(readl(0x01dc0020) & 0xff, ==, 17);
     g_assert_cmphex(readl(0x01dc0900), ==, 1);
+    /* TZ xPU id 1 at 0x1dc1000, reached through the
+     * overlapping 0x1dc0000 ACK window: IDR/bitmap decode
+     * must alias at the 0x1000 stride or TZ caches a
+     * type-0 ctx and region programming fails (0x70007e). */
+    g_assert_cmphex(readl(0x01dc13f8) & 3, ==, 2);
+    g_assert_cmphex(readl(0x01dc13ec) & 0xff, ==, 0x3f);
+    g_assert_cmphex(readl(0x01dc1900), ==, 1);
+    /* TZ xPU id 55 (0x1db4000, no other window) and id 15
+     * (0xf000000, TLMM stub sharing the base). */
+    g_assert_cmphex(readl(0x01db43f8) & 3, ==, 2);
+    g_assert_cmphex(readl(0x0f0003f8) & 3, ==, 2);
+    writel(0x01db4830, 0x12345678); /* region bitmap */
+    g_assert_cmphex(readl(0x01db4830), ==, 0x12345678);
     qtest_end();
 }
 
@@ -1115,8 +1128,10 @@ static void test_strict_gcc_uart_tlmm_conformance(void)
     /* GENI UART + TLMM are truthful stubs: writes do not stick. */
     writel(GENI_UART_BASE + 0x100, 0xdeadbeef);
     g_assert_cmpuint(readl(GENI_UART_BASE + 0x100), ==, 0);
-    writel(TLMM_BASE + 0x1000, 0xdeadbeef);
-    g_assert_cmpuint(readl(TLMM_BASE + 0x1000), ==, 0);
+    /* TLMM base+0x1000 is TZ xPU id 15 region regs, not
+     * TLMM: writes stick there (see tz-smmu-idr test). */
+    writel(TLMM_BASE + 0x100000, 0xdeadbeef);
+    g_assert_cmpuint(readl(TLMM_BASE + 0x100000), ==, 0);
     writel(TLMM_BASE + 0xff0000, 0xffffffffu); /* tail of window */
     g_assert_cmpuint(readl(TLMM_BASE + 0xff0000), ==, 0);
 
