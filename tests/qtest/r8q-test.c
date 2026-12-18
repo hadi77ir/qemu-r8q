@@ -1008,6 +1008,20 @@ static void test_xpu_group_bitmap(void)
     g_assert_cmphex(readl(0x0922e904), ==, 0);
     writel(0x0922e900, 0); /* cannot clear PBL-enabled groups */
     g_assert_cmphex(readl(0x0922e900), ==, 1);
+    /*
+     * Neighbouring xPU bases at 0x2000 stride (resource
+     * table 0x146aa530): QSEE id 0x27 at 0x61c000 sits
+     * inside the 64 KiB ACK window of id 0x2a at 0x616000,
+     * and id 0x23/0x39/0x22 at 0x1520000/0x1522000/
+     * 0x1524000 likewise overlap.  IDR/bitmap must decode
+     * per-stride or XBL_SEC fatals 0x37 in QSEE auth.
+     */
+    g_assert_cmphex(readl(0x006163f8) & 3, ==, 2);
+    g_assert_cmphex(readl(0x00616900), ==, 1);
+    g_assert_cmphex(readl(0x0061c3f8) & 3, ==, 2);
+    g_assert_cmphex(readl(0x0061c900), ==, 1);
+    g_assert_cmphex(readl(0x015223f8) & 3, ==, 2);
+    g_assert_cmphex(readl(0x01522900), ==, 1);
     qtest_end();
 }
 

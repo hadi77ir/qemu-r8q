@@ -316,7 +316,8 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
     } else if (s->smmu_idr && offset == 0x9044) {
         /* LLCC status bit7 SBL1 polls at 0x88e7044. */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x80U;
-    } else if (s->smmu_idr && offset >= 0x3ec && offset <= 0x3fc &&
+    } else if (s->smmu_idr && (offset & 0x1fff) >= 0x3ec &&
+               (offset & 0x1fff) <= 0x3fc &&
                !(s->regs && s->regs[offset / 4])) {
         /*
          * SMMU/xPU ID registers XBL_SEC parses at base+0x3ec..:
@@ -327,8 +328,9 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
             0x0000003f, 0x00000000, 0x003f003f, 0x003f0002, 0x00000000
         };
 
-        val = idr[(offset - 0x3ec) / 4];
-    } else if (s->smmu_idr && offset >= 0x900 && offset < 0x928) {
+        val = idr[((offset & 0x1fff) - 0x3ec) / 4];
+    } else if (s->smmu_idr && (offset & 0x1fff) >= 0x900 &&
+               (offset & 0x1fff) < 0x928) {
         /*
          * xPU group-enable bitmap at base+0x900 (10 words max,
          * XBL_SEC 0x146a75fc copies it, 0x146a3ca4 iterates the
@@ -344,9 +346,17 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * group is enough for the range match, whose
          * programming call is a no-op in already-configured
          * mode).  No xPU enforcement in QEMU; writes cannot
-         * clear the bit.
+         * clear the bit.  Offset is masked to the 0x2000
+         * stride between neighbouring xPU bases in the
+         * XBL_SEC resource table (0x146aa530): the 64 KiB
+         * ACK windows overlap, so e.g. QSEE id 0x27 at
+         * 0x61c000 is reached through the 0x616000 window
+         * at +0x63ec/+0x6900; unmasked, IDR/bitmap read
+         * zero and XBL_SEC died in fatal 0x37 in QSEE auth.
+         * Shrinking the window instead breaks early polls
+         * above +0x2000 that rely on ACK ones.
          */
-        val = offset == 0x900 ? 1U : 0;
+        val = (offset & 0x1fff) == 0x900 ? 1U : 0;
     } else if (s->is_spmi_ee && (offset & 0x7f) >= 0x18 &&
                (offset & 0x7f) < 0x20 && s->regs) {
         /* SPMI read data must be exact, not ORed with status ones. */

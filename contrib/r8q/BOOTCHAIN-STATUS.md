@@ -627,6 +627,31 @@ Verified stage by stage:
     partition/GUID error-halts in SBL1 rather than
     skipping, unexercised since QEMU GPT presents both.
 
+17. **QSEE/SEC/QHEE loaded, APPSBL post-callback abort
+    (2026-12-18)**: QSEE auth was not slow -- PC sample
+    showed XBL_SEC fatal loop 0x1469c780 (`b .`, error
+    0x37 from 0x1469b51c) after `QSEE Image Load, Start`
+    + `Auth Metadata`.  Root cause: overlapping 64 KiB
+    xPU ACK windows.  QSEE load ranges map to xPU ids
+    0x2a (base 0x616000) and 0x27 (base 0x61c000,
+    resource table 0x146aa530); the 0x61c000 block was
+    reached through the 0x616000 window at +0x63ec/
+    +0x6900, where IDR/group-bitmap decoded as zero, so
+    0x146a3ca4 found no enabled group.  IDR/bitmap now
+    decode with offset masked to the 0x2000 base stride
+    (shrinking the window breaks early ACK-ones polls
+    above +0x2000 -- verified by regression run).
+    Verified stock run (strict warn, S0=0 S1=2, 2 known
+    GCC CBCR readonly): `QSEE Image Loaded (3148213)`,
+    `SEC (7560)`, `CPUCPFW (0)`, `QHEE (508341)`,
+    `STI (0)`, then data abort FAR=0 ELR=0x14817d9c in
+    APPSBL (id 9) post-callback 0x14817cf8: protocol
+    chain [[arg]+0xc8]+8 is null, SBL1 error 4
+    boot_error_handler.c:877.  Next: what populates that
+    chain on hardware (TZ/QSEE start SMC side effects
+    are the prime suspect), then APPSBL/ABL.  qtest
+    22/22 (xpu-group-bitmap extended to neighbour bases).
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.
