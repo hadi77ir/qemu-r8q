@@ -386,9 +386,9 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         /* AOP-ready magic TZ polls; see creation comment.
          * Guest descriptor writes take over once present. */
         val = (s->regs && s->regs[0]) ? s->regs[0] : 0xa0c00c1eU;
-    } else if (s->is_rpmh && (offset & 0xffff) == 0x4094) {
+    } else if (s->is_rpmh && offset >= 0x80000 && (offset & 0xfff) == 0x94) {
         /*
-         * RSC trigger status at 0x18294094: TZ 0x1c0b7a1c
+         * RSC trigger status at 0x18294094/0x18290094: TZ 0x1c0b7a1c
          * writes control +0x90 = ((index >> 2) << 1) | 1
          * then polls status +0x94 for bit index >> 2
          * (observed index 8, control 5, bit2).  Completion
