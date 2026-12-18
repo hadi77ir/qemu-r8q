@@ -1011,6 +1011,30 @@ static void test_xpu_group_bitmap(void)
     qtest_end();
 }
 
+static void test_apcs_pll_lock(void)
+{
+    /*
+     * APCS PLLs at 0x0c2a0000/0x0c2a1000: lock bits 31/30
+     * read clear before enable (so SBL1 programs the PLL),
+     * set after enable bit2 (the polls at 0x1482e6d8 and
+     * 0x1482cf30), while branch CBCRs at +0x2000.. keep
+     * bit31 (CLK_OFF) clear after enable (0x1482d1e8).
+     */
+    r8q_start(NULL);
+    g_assert_cmphex(readl(0x0c2a1000) & 0xc0000000U, ==, 0);
+    writel(0x0c2a1000, 0x14); /* enable bits 2 and 4 */
+    g_assert_cmphex(readl(0x0c2a1000) & 0xc0000000U, ==,
+                    0xc0000000U);
+    g_assert_cmphex(readl(0x0c2a0000) & 0xc0000000U, ==, 0);
+    writel(0x0c2a0000, 4);
+    g_assert_cmphex(readl(0x0c2a0000) & 0xc0000000U, ==,
+                    0xc0000000U);
+    writel(0x0c2a204c, 1); /* RCG CMD update trigger */
+    g_assert_cmphex(readl(0x0c2a204c) & 1, ==, 0); /* self-clears */
+    g_assert_cmphex(readl(0x0c2a204c) & 0x80000000U, ==, 0);
+    qtest_end();
+}
+
 static void test_strict_gcc_uart_tlmm_conformance(void)
 {
     uint32_t fr;
@@ -1563,6 +1587,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/ddr-pll-cal", test_ddr_pll_cal);
     qtest_add_func("/r8q/pimem-cmd", test_pimem_cmd);
     qtest_add_func("/r8q/xpu-group-bitmap", test_xpu_group_bitmap);
+    qtest_add_func("/r8q/apcs-pll-lock", test_apcs_pll_lock);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",

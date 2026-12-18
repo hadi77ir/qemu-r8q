@@ -170,6 +170,31 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = 1; /* data ready */
     } else if (s->is_gcc && offset == 0x89004) {
         val = (s->regs[offset / 4] | s->ones | 0x80000000U);
+    } else if (!strcmp(s->name, "sm8250-apcs-clk") &&
+               (offset == 0 || offset == 0x1000)) {
+        /*
+         * APCS PLLs at 0x0c2a0000/0x0c2a1000 (clock structs
+         * at 0x14887da0/0x14887e00, HYJ1): SBL1 clock init
+         * (0x1482e450) programs the +0x1000 PLL, sets enable
+         * bits 2 and 4, then polls bit31 (lock) with a
+         * 600-iteration timeout and returns 0 on expiry,
+         * which boot_extern_clk_interface.c:311 turns into
+         * error 1000052 in the next image's pre-callbacks.
+         * The enable helper (0x1482ce18) likewise polls
+         * bit31, and its alternate path bit30, at the
+         * +0x0000 PLL after setting bit2.  Report both lock
+         * bits once bit2 is written; before that they read
+         * clear so the PLL-programming path (0x1482c930,
+         * which skips programming when bit31 already reads
+         * set) still runs.  Branch CBCRs at +0x2000.. keep
+         * plain regfile semantics: bit31 there is CLK_OFF
+         * and must read clear after enable (0x1482d1e8).
+         * No real PLL in QEMU; clock effects nullified.
+         */
+        val = s->regs[offset / 4];
+        if (val & 4U) {
+            val |= 0xc0000000U;
+        }
     } else if (!strcmp(s->name, "sm8250-cfg-0908") && offset == 0x90) {
         /*
          * DDRSS timer count at 0x09080090 SBL1 DDR delay loops
@@ -1543,6 +1568,27 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 "sm8250-qtimer", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0c220000);
+    }
+    /*
+     * APCS clock controller at 0x0c2a0000: PLLs at +0x0000/
+     * +0x1000 (lock bits gated on enable, see ack_read),
+     * RCGs/branch CBCRs at +0x2000.., misc at +0x3000.
+     * Was in the catch-all, so the PLL lock poll never
+     * completed.  Self-clearing bit0 like the GCC window:
+     * RCG CMD update bit0 (e.g. +0x204c, written by
+     * 0x1482cf54) is polled clear with a 1000-iteration
+     * timeout whose expiry assert-loops in the branch
+     * enable wrapper (0x1482d1b0).
+     */
+    {
+        DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(dev, "size", 0x10000);
+        qdev_prop_set_bit(dev, "self-clear-bit0", true);
+        object_property_set_str(OBJECT(dev), "ack-name",
+                                "sm8250-apcs-clk", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0c2a0000);
     }
     /*
      * RPMh RSC at 0x18200000 (TCS windows at +0x80000 etc.):
