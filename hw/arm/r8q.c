@@ -537,8 +537,24 @@ static void r8q_pbl_load(MachineState *machine)
      * PBL callback table (info+0xd0, copied by XBL_SEC to
      * 0x146abdb8): entries +0xf8/+0x100/+0x110 are called by
      * the SMC 0x82000119 handler and must return 0x02ecb770;
-     * +0x140/+0x150 (SMC 0x82000212 and friends) must return
-     * 0x2ec88ff0; +0x128 is checked against 0.  +0x148 is
+     * +0x120/+0x130/+0x140/+0x150 (SMC 0x82000210 auth-init,
+     * SMC 0x82000211 segment verify, SMC 0x82000212 and
+     * friends) must return 0x2ec88ff0.  +0x128 is the
+     * secboot metadata verify behind auth-init: returning
+     * the magic is not enough, XBL_SEC also reads the
+     * result word the real service writes at out+0x1f4 and
+     * the metadata bounds it fills in the auth struct
+     * (+0x110 base, +0x120 end, +0x128 extra, +0x150
+     * metadata source, and the 0x514d5349 tag at
+     * [auth+0xe0]+0x12 that sizes the metadata at 0xd0).
+     * A bare 0 return is neither success nor an error code
+     * to XBL_SEC: auth-init reports error code 0, SBL1
+     * proceeds, and SMC 0x82000211 then rejects the
+     * never-stored image id with 0x102; a bare magic return
+     * fails auth-init with 0x101 when the bounds are empty.
+     * Authentication is not modelled (see stage 2 in
+     * BOOTCHAIN-STATUS.md), so the stub reports a verified
+     * 0xd0-byte metadata block.  +0x148 is
      * called as (elf_class, phdr) by XBL_SEC's segment loops
      * and via SMC 0x82000213 by SBL1's segment-info query,
      * which reports the return as the segment "type" byte;
@@ -563,13 +579,31 @@ static void r8q_pbl_load(MachineState *machine)
             0x7100051fU, /* cmp w8, #1 ; PT_LOAD */
             0x1a9f17e0U, /* cset w0, eq */
             0xd65f03c0U, /* ret */
+            /* +0x128 metadata verify: (x0=auth, x1=out) */
+            0x5291fe08U, /* mov w8, #0x8ff0 */
+            0x72a5d908U, /* movk w8, #0x2ec8, lsl #16 */
+            0xb4000041U, /* cbz x1, 1f */
+            0xb901f428U, /* str w8, [x1, #0x1f4] */
+            0xb4000160U, /* cbz x0, 2f */
+            0xf900881fU, /* str xzr, [x0, #0x110] */
+            0xd2801a09U, /* mov x9, #0xd0 */
+            0xf9009009U, /* str x9, [x0, #0x120] */
+            0xb901281fU, /* str wzr, [x0, #0x128] */
+            0xf9407009U, /* ldr x9, [x0, #0xe0] */
+            0xf900a809U, /* str x9, [x0, #0x150] */
+            0xb4000089U, /* cbz x9, 2f */
+            0x528a692aU, /* mov w10, #0x5349 */
+            0x72aa29aaU, /* movk w10, #0x514d, lsl #16 */
+            0xb801212aU, /* stur w10, [x9, #0x12] */
+            0x2a0803e0U, /* 2: mov w0, w8 */
+            0xd65f03c0U, /* ret */
         };
         uint64_t stub_addr = 0x14660000ULL;
         uint64_t table = R8Q_PBL_SHARED_BASE + 0x5000;
         static const struct { int off; int stub; } entries[] = {
             { 0xf8, 0 }, { 0x100, 0 }, { 0x108, 0 }, { 0x110, 0 },
-            { 0x120, 3 }, { 0x140, 3 }, { 0x150, 3 },
-            { 0x128, 6 }, { 0x148, 8 },
+            { 0x120, 3 }, { 0x128, 12 }, { 0x130, 3 },
+            { 0x140, 3 }, { 0x150, 3 }, { 0x148, 8 },
         };
         int i;
 
