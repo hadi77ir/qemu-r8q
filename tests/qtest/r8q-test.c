@@ -1025,6 +1025,31 @@ static void test_xpu_group_bitmap(void)
     qtest_end();
 }
 
+static void test_tz_smmu_idr(void)
+{
+    /*
+     * TZ SMMU id 40 at 0x1e30000: IDR0 low byte is the
+     * stream mapping group count from TZ's ctx table and
+     * bits 9..12 the stream-ID size shift TZ 0x1c1156d4
+     * checks stream 1..48 against; reading 0 from the
+     * catch-all dead-looped TZ init (0x70007f).  IDR1
+     * bits 8..11 must be 5..7.  IDRs are read-only;
+     * SMR programming is regfile; the xPU bitmap decode
+     * survives at the overlapping 0x1dc0000 base.
+     */
+    r8q_start(NULL);
+    g_assert_cmphex(readl(0x01e30020) & 0xff, ==, 40);
+    g_assert_cmphex((readl(0x01e30020) >> 9) & 0xf, ==, 6);
+    g_assert_cmphex((readl(0x01e30024) >> 8) & 0xf, ==, 6);
+    writel(0x01e30020, 0);
+    g_assert_cmphex(readl(0x01e30020) & 0xff, ==, 40);
+    writel(0x01e30804, 0x80000001); /* SMR(1) */
+    g_assert_cmphex(readl(0x01e30804), ==, 0x80000001);
+    g_assert_cmphex(readl(0x01dc0020) & 0xff, ==, 17);
+    g_assert_cmphex(readl(0x01dc0900), ==, 1);
+    qtest_end();
+}
+
 static void test_apcs_pll_lock(void)
 {
     /*
@@ -1771,6 +1796,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/ddr-pll-cal", test_ddr_pll_cal);
     qtest_add_func("/r8q/pimem-cmd", test_pimem_cmd);
     qtest_add_func("/r8q/xpu-group-bitmap", test_xpu_group_bitmap);
+    qtest_add_func("/r8q/tz-smmu-idr", test_tz_smmu_idr);
     qtest_add_func("/r8q/apcs-pll-lock", test_apcs_pll_lock);
     qtest_add_func("/r8q/llcc-icbcfg", test_llcc_icbcfg);
     qtest_add_func("/r8q/sec-watchdog", test_sec_watchdog);

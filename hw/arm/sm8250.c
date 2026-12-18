@@ -119,6 +119,8 @@ struct Sm8250AckState {
     uint32_t prng_state;
     bool is_prng;
     bool smmu_idr;
+    bool tz_smmu;
+    uint32_t numsmrg;
     bool is_timer;
     bool self_clear_bit0;
     bool is_rpmh;
@@ -550,6 +552,46 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = ((s->regs ? s->regs[0x68 / 4] : 0) & 0xf8ff0000U) | 0xf0U;
     } else if (s->is_prng && offset == 0x140) {
         val = 1u << 25; /* SBL1 polls ready, bit26 = error */
+    } else if (s->tz_smmu && offset == 0x20) {
+        /*
+         * TZ SMMU (SMMUv2) IDR0 at base+0x20, read by TZ
+         * 0x1c1152c4 into ctx+8 (low byte, stream mapping
+         * groups) and ctx+0xd (bits 9..12, stream-ID size
+         * shift).  These bases were in the catch-all, so
+         * IDR0 read 0: phase-1 init passed (no stream check
+         * there), but phase-2 stream config 0x1c1156d4
+         * rejected stream 1 of id 40 (base 0x1e30000) with
+         * error 5, dead-looping TZ init at 0x1c0c2e7c
+         * (0x70007f).  Report the per-instance group count
+         * from TZ's own ctx table (0x1c15e008, +8 field)
+         * and a 6-bit stream-ID size (streams up to 48 are
+         * configured for id 40); exact silicon IDR values
+         * are unverified.  Read-only: writes do not stick.
+         * No translation enforcement in QEMU; SMR/S2CR/CBA2R
+         * programming at +0x800/+0xc00/+0xe00 is regfile.
+         */
+        val = s->numsmrg | (6U << 9);
+    } else if (s->tz_smmu && offset == 0x24) {
+        /* IDR1: TZ ctx+0xc = bits 8..11, must be 5..7 or
+         * init 0x1c1150d4 errors (6 = 2 groups at +0x80). */
+        val = 6U << 8;
+    } else if (s->tz_smmu && (offset == 0x28 || offset == 0x34)) {
+        /* IDR2/IDR7: TZ ctx+0xe/+0xa, no check observed. */
+        val = 0;
+    } else if (s->tz_smmu && offset >= 0x3ec && offset <= 0x3fc &&
+               !(s->regs && s->regs[offset / 4])) {
+        /* xPU ID decode, as in the smmu-ack windows: the
+         * 0x1dc0000 TZ SMMU base is also an XBL_SEC xPU
+         * base, and this window wins over that ACK. */
+        static const uint32_t idr[5] = {
+            0x0000003f, 0x00000000, 0x003f003f, 0x003f0002, 0x00000000
+        };
+
+        val = idr[(offset - 0x3ec) / 4];
+    } else if (s->tz_smmu && offset >= 0x900 && offset < 0x928) {
+        /* xPU group-enable bitmap, as in smmu-ack.  Aliases
+         * SMR(64..); TZ configures at most stream 48. */
+        val = offset == 0x900 ? 1U : 0;
     } else if (s->smmu_idr && offset == 0x9044) {
         /* LLCC status bit7 SBL1 polls at 0x88e7044. */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x80U;
@@ -1398,6 +1440,8 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_UINT32("ones", Sm8250AckState, ones, 0),
     DEFINE_PROP_BOOL("prng", Sm8250AckState, is_prng, false),
     DEFINE_PROP_BOOL("smmu-idr", Sm8250AckState, smmu_idr, false),
+    DEFINE_PROP_BOOL("tz-smmu", Sm8250AckState, tz_smmu, false),
+    DEFINE_PROP_UINT32("numsmrg", Sm8250AckState, numsmrg, 0),
     DEFINE_PROP_BOOL("timer", Sm8250AckState, is_timer, false),
     DEFINE_PROP_BOOL("self-clear-bit0", Sm8250AckState,
                      self_clear_bit0, false),
@@ -1960,6 +2004,41 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
 
         for (j = 0; j < ARRAY_SIZE(smmu_bases); j++) {
             sm8250_smmu_ack_create(smmu_bases[j], "sm8250-smmu-ack");
+        }
+    }
+
+    /*
+     * TZ SMMU instances (ctx table at TZ 0x1c15e008: base,
+     * stream mapping groups; the 0x17a00000 entry is the
+     * GIC, not an SMMU).  4 KiB global window only (SCR,
+     * IDR, SMR/S2CR/CBA2R); context banks above fall to
+     * the catch-all regfile.  Priority 1 so IDR0 wins
+     * over the overlapping xPU ACK at 0x1dc0000.
+     */
+    {
+        static const struct { hwaddr base; uint32_t numsmrg; }
+        tz_smmu[] = {
+            { 0x01dc0000, 17 }, { 0x009c6000, 48 },
+            { 0x00ac6000, 48 }, { 0x008c6000, 48 },
+            { 0x06088000, 2 }, { 0x06049000, 2 },
+            { 0x0b0c0000, 1 }, { 0x026c6000, 48 },
+            { 0x01e30000, 40 }, { 0x028c0000, 1 },
+            { 0x088dd000, 1 }, { 0x0327d000, 14 },
+            { 0x032bd000, 5 }, { 0x03372000, 4 },
+        };
+        int j;
+
+        for (j = 0; j < ARRAY_SIZE(tz_smmu); j++) {
+            DeviceState *smmu_dev = qdev_new(TYPE_SM8250_ACK);
+
+            qdev_prop_set_uint32(smmu_dev, "size", 0x1000);
+            qdev_prop_set_bit(smmu_dev, "tz-smmu", true);
+            qdev_prop_set_uint32(smmu_dev, "numsmrg", tz_smmu[j].numsmrg);
+            object_property_set_str(OBJECT(smmu_dev), "ack-name",
+                                    "sm8250-tz-smmu", &error_fatal);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(smmu_dev), &error_fatal);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(smmu_dev), 0,
+                                    tz_smmu[j].base, 1);
         }
     }
 
