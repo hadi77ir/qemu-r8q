@@ -53,7 +53,7 @@ static const struct {
     { 0x0ad00000, 0x10000, "sm8250-camcc" },
     { 0x0abf0000, 0x10000, "sm8250-videocc" },
     { 0x09980000, 0x10000, "sm8250-npucc" },
-    { 0x03d90000, 0x9000, "sm8250-gpucc" },
+    /* GPUCC 0x03d90000 is an ACK model below. */
     { 0x0af00000, 0x20000, "sm8250-dispcc" },
     /* Security / boot state */
     /* IMEM is inside the SRAM RAM window, see sm8250.h */
@@ -151,6 +151,100 @@ static const char *sm8250_ack_strict_kind(Sm8250AckState *s)
         return "spmi-ee";
     }
     return NULL;
+}
+
+
+/*
+ * AOP DALCFG blob construction (AOP CPU not emulated).
+ *
+ * TZ DAL init (0x1c09d474) gets its config pointer from the
+ * AOP shared mailbox word at 0x0c3f000c (provider
+ * 0x1c09d5b8) and validates blob[0] == 1,
+ * blob[4] == 0x0c0330db; lookup 0x1c09cf80 walks up to
+ * eight 16-byte header slots {+8 type, +0xa data offset,
+ * +0xc end offset, +0xe property count, +0x10 size} with
+ * 24-byte property entries at blob + 0xa6 + offset - 0x16.
+ * Reading the mailbox as zero made every property lookup
+ * fail, so "mx.lvl" (0x1c0ab598) read 0 and TZ err_fatal'd.
+ *
+ * On hardware the AOP firmware builds this blob itself:
+ * DAL init (aop.mbn 0x80819fec) zeroes a 0x2000 heap at
+ * AOP-view DRAM 0x80860000, writes version/magic, then
+ * registers
+ * three property tables (0x8081a06c -> 0x80819ee0) copied
+ * from its DRAM data segment.  The descriptors below are
+ * that registration, decoded from stock aop.mbn
+ * (AOP.HO.2.0-319108): {type, count, entries, tail, tail
+ * size}.  Property values are copied from the guest-loaded
+ * AOP tables in DRAM, never invented; if the expected
+ * "mx.lvl" entry is not where the stock layout puts it,
+ * no blob is published and the mailbox reads zero, as
+ * before.  Guest writes to the mailbox take over.
+ *
+ * The blob is published at 0x80960000, not the AOP-view
+ * heap address: TZ identity-maps SMEM (0x80900000) but
+ * not the AOP carveout (0x80860000 faults in DAL init
+ * validation, gdb-verified), so the pointer TZ can
+ * dereference is the SMEM alias of the heap.
+ */
+#define R8Q_AOP_DALCFG_BLOB 0x80960000U
+#define R8Q_AOP_DALCFG_MAGIC 0x0c0330dbU
+
+static bool r8q_aop_dalcfg_build(void)
+{
+    static const struct {
+        uint16_t type;
+        uint16_t count;
+        uint32_t entries;
+        uint32_t tail;
+        uint16_t tail_size;
+    } tables[] = {
+        { 3, 0x16, 0x808005e0U, 0x808004a0U, 0x140 },
+        { 3, 0x0a, 0x80800808U, 0x808007f0U, 0x014 },
+        { 5, 0x25, 0x80800128U, 0x80800128U, 0x128 },
+    };
+    uint8_t blob[0x2000];
+    uint8_t name[8];
+    uint32_t data = 0x90; /* (blob + 0x97) & ~7, per AOP init */
+    unsigned i;
+
+    /* "mx.lvl" is entry 2 of the first table in stock aop.mbn. */
+    if (address_space_read(&address_space_memory,
+                           tables[0].entries + 2 * 24,
+                           MEMTXATTRS_UNSPECIFIED, name, sizeof(name)) ||
+        memcmp(name, "mx.lvl\0\0", sizeof(name))) {
+        return false;
+    }
+    memset(blob, 0, sizeof(blob));
+    stl_le_p(blob, 1);
+    stl_le_p(blob + 4, R8Q_AOP_DALCFG_MAGIC);
+    for (i = 0; i < ARRAY_SIZE(tables); i++) {
+        uint32_t entries_size = tables[i].count * 24U;
+        uint32_t total = (entries_size | 7U) + tables[i].tail_size;
+
+        total &= ~7U;
+        if (data + total > sizeof(blob) ||
+            address_space_read(&address_space_memory,
+                               tables[i].entries,
+                               MEMTXATTRS_UNSPECIFIED,
+                               blob + data, entries_size) ||
+            address_space_read(&address_space_memory, tables[i].tail,
+                               MEMTXATTRS_UNSPECIFIED,
+                               blob + data + entries_size,
+                               tables[i].tail_size)) {
+            return false;
+        }
+        stw_le_p(blob + i * 16 + 8, tables[i].type);
+        stw_le_p(blob + i * 16 + 0xa, data - 0x90);
+        stw_le_p(blob + i * 16 + 0xc, data - 0x90 + entries_size);
+        stw_le_p(blob + i * 16 + 0xe, tables[i].count);
+        stw_le_p(blob + i * 16 + 0x10, 0x1000);
+        data += total;
+    }
+    return !address_space_write(&address_space_memory,
+                                R8Q_AOP_DALCFG_BLOB,
+                                MEMTXATTRS_UNSPECIFIED,
+                                blob, sizeof(blob));
 }
 
 static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
@@ -292,6 +386,23 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         /* AOP-ready magic TZ polls; see creation comment.
          * Guest descriptor writes take over once present. */
         val = (s->regs && s->regs[0]) ? s->regs[0] : 0xa0c00c1eU;
+    } else if (!strcmp(s->name, "sm8250-gpucc") &&
+               (offset == 0x100c || offset == 0x106c)) {
+        /*
+         * GPUCC PLL lock status TZ polls at +0x100c
+         * (0x1c0b5fc8, unbounded tbz bit31) and +0x106c
+         * (0x1c0b5e04, 10000-try timeout) during GPU
+         * clock init after RPMH rail setup.  No PLL in
+         * QEMU; report locked, guest writes honoured in
+         * the low bits.
+         */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 0x80000000U;
+    } else if (!strcmp(s->name, "sm8250-aop-shared") && offset == 0xc) {
+        /* AOP DALCFG pointer; see r8q_aop_dalcfg_build(). */
+        val = s->regs ? s->regs[offset / 4] : 0;
+        if (!val && r8q_aop_dalcfg_build()) {
+            val = R8Q_AOP_DALCFG_BLOB;
+        }
     } else if (!strcmp(s->name, "sm8250-sec-watchdog") && offset == 0) {
         val = 0; /* RST/pet: write-only */
     } else if (s->is_rpmh && (offset & 0xffff) == 0xc) {
@@ -1039,6 +1150,34 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         s->regs[offset / 4] = 0;
         return;
     }
+    if (size == 4 && s->is_rpmh && offset < 0x40000 && s->regs &&
+        (offset & 0xffff) >= 0xd00 &&
+        ((offset & 0xffff) - 0xd00) % 0x2a0 == 0x14 && val) {
+        /*
+         * TCS CMD_ENABLE at drv base + 0xd00 + tcs * 0x2a0
+         * + 0x14: TZ programs the rail commands (mx.lvl
+         * 0x30010 at cmd +0x34, address 0x10108 at +0x30),
+         * clears IRQ_STATUS via IRQ_CLEAR, sets CONTROL,
+         * then writes CMD_ENABLE and polls IRQ_STATUS
+         * bit tcs at +0xd04 (PC link 0x1c0a90d0).  QEMU
+         * TCS commands complete synchronously (rail
+         * effects nullified), so report completion in
+         * IRQ_STATUS immediately; IRQ_CLEAR above clears
+         * it, and the next CMD_ENABLE sets it again.
+         * Gated on CONTROL bit0: TZ also writes CMD_ENABLE
+         * during TCS setup before setting CONTROL, and
+         * those must not complete (IRQ_STATUS read back
+         * 0x3 with TCS1's setup write included, and the
+         * poll at 0x1c0a90d0 never accepted it).
+         */
+        unsigned tcs = ((offset & 0xffff) - 0xd00) / 0x2a0;
+
+        if (tcs < 4 &&
+            (s->regs[((offset & ~0xffffU) + 0xd00 +
+                       tcs * 0x2a0) / 4] & 1U)) {
+            s->regs[((offset & ~0xffffU) + 0xd04) / 4] |= 1U << tcs;
+        }
+    }
     if (size == 4 && !strcmp(s->name, "sm8250-pimem") &&
         offset == 0x78 && (val & 2) && s->regs) {
         /*
@@ -1633,6 +1772,17 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * for QMP messages.
      */
     sm8250_ack_create(0x0c300000, 0x10000, "sm8250-aop-qmp",
+                      0, false);
+    /*
+     * AOP shared mailbox at 0x0c3f0000: +0 is the QMP
+     * offset TZ adds to 0x0c300000, +0xc the DALCFG blob
+     * pointer TZ DAL init reads (see r8q_aop_dalcfg_build).
+     * Rest is a plain regfile.
+     */
+    sm8250_ack_create(0x0c3f0000, 0x1000, "sm8250-aop-shared",
+                      0, false);
+    /* GPUCC: TZ polls PLL lock at +0x100c/+0x106c; see ack_read. */
+    sm8250_ack_create(0x03d90000, 0x9000, "sm8250-gpucc",
                       0, false);
     /*
      * APSS PDC at 0x0b200000: TZ programs the apss LPM

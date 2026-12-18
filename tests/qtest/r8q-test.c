@@ -1642,6 +1642,16 @@ static void test_rpmh_config(void)
     writel(base + 0xd08, 0x5U);
     g_assert_cmphex(readl(base + 0xd04), ==, 0xaU);
     g_assert_cmphex(readl(base + 0xd08), ==, 0);
+    /* TCS CMD_ENABLE completes synchronously: IRQ_STATUS bit. */
+    writel(base + 0xd08, 0xfU);
+    g_assert_cmphex(readl(base + 0xd04), ==, 0);
+    writel(base + 0xd00 + 2 * 0x2a0 + 0x14, 0x01010000U);
+    g_assert_cmphex(readl(base + 0xd04), ==, 0);
+    writel(base + 0xd00 + 2 * 0x2a0, 1U);
+    writel(base + 0xd00 + 2 * 0x2a0 + 0x14, 0x01010000U);
+    g_assert_cmphex(readl(base + 0xd04), ==, 0x4U);
+    writel(base + 0xd08, 0x4U);
+    g_assert_cmphex(readl(base + 0xd04), ==, 0);
     qtest_end();
 }
 
@@ -1664,6 +1674,50 @@ static void test_aop_qmp(void)
     g_assert_cmphex(readl(0x0c300000ULL), ==, 0xa0c00c1eU);
     writel(0x0c300000ULL, 0x4d41494cU);
     g_assert_cmphex(readl(0x0c300000ULL), ==, 0x4d41494cU);
+    qtest_end();
+}
+
+static void test_aop_dalcfg(void)
+{
+    const uint64_t mailbox = 0x0c3f000cULL;
+    const uint64_t blob = 0x80960000ULL;
+    uint32_t i;
+
+    r8q_start(NULL);
+    /* No AOP tables in DRAM: nothing is published. */
+    g_assert_cmphex(readl(mailbox), ==, 0);
+    /*
+     * Seed the stock AOP property tables (aop.mbn DRAM
+     * segment): "mx.lvl" is entry 2 of the first table,
+     * with a sentinel value the blob must carry verbatim.
+     */
+    for (i = 0; i < 8; i += 4) {
+        writel(0x808005e0ULL + 2 * 24 + i,
+               i == 0 ? 0x6c2e786dU : 0x00006c76U);
+    }
+    writel(0x808005e0ULL + 2 * 24 + 8, 0x12345678U);
+    g_assert_cmphex(readl(mailbox), ==, blob);
+    g_assert_cmphex(readl(blob), ==, 1);
+    g_assert_cmphex(readl(blob + 4), ==, 0x0c0330dbU);
+    /* Slot 0: type 3, offset 0, count 0x16. */
+    g_assert_cmphex(readl(blob + 8) & 0xffffU, ==, 3);
+    g_assert_cmphex(readl(blob + 0xc) >> 16, ==, 0x16);
+    /* mx.lvl entry copied to blob + 0x90 + 2 * 24. */
+    g_assert_cmphex(readl(blob + 0x90 + 2 * 24), ==, 0x6c2e786dU);
+    g_assert_cmphex(readl(blob + 0x90 + 2 * 24 + 8), ==, 0x12345678U);
+    /* Guest mailbox writes take over. */
+    writel(mailbox, 0xdeadbeefU);
+    g_assert_cmphex(readl(mailbox), ==, 0xdeadbeefU);
+    qtest_end();
+}
+
+static void test_gpucc_pll(void)
+{
+    r8q_start(NULL);
+    g_assert_cmpuint(readl(0x03d9100cULL) >> 31, ==, 1);
+    g_assert_cmpuint(readl(0x03d9106cULL) >> 31, ==, 1);
+    writel(0x03d91508ULL, 0x10U);
+    g_assert_cmphex(readl(0x03d91508ULL), ==, 0x10U);
     qtest_end();
 }
 
@@ -1718,6 +1772,8 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/rpmh-config", test_rpmh_config);
     qtest_add_func("/r8q/apss-timer", test_apss_timer);
     qtest_add_func("/r8q/aop-qmp", test_aop_qmp);
+    qtest_add_func("/r8q/aop-dalcfg", test_aop_dalcfg);
+    qtest_add_func("/r8q/gpucc-pll", test_gpucc_pll);
     qtest_add_func("/r8q/apss-pdc", test_apss_pdc);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
