@@ -250,6 +250,22 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * so report 0x60080200, not just the version.
          */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x60080200U;
+    } else if (!strcmp(s->name, "sm8250-sec-watchdog") &&
+               (offset == 0xc || offset == 0x10)) {
+        /*
+         * Secure watchdog BARK_TIME/BITE_TIME at 0x0c230000
+         * (TZ dbg_cfg +0, programmer 0x1c063f0c): 20-bit tick
+         * value, TZ preserves bit31 across the write then polls
+         * it set -- hardware sets it when the value latches into
+         * the sleep-clock domain.  No such domain in QEMU, so
+         * report sync-complete immediately, like PLL lock.
+         * No expiry timer: host-time bite would fire during
+         * slow TCG boot; bark INTID 516 unmodelled for now.
+         */
+        val = ((s->regs ? s->regs[offset / 4] : 0) & 0xfffffU) |
+              0x80000000U;
+    } else if (!strcmp(s->name, "sm8250-sec-watchdog") && offset == 0) {
+        val = 0; /* RST/pet: write-only */
     } else if (!strcmp(s->name, "sm8250-llcc-icbcfg")) {
         /*
          * LLCC icbcfg address-map block (TZ /dev/icbcfg/boot,
@@ -1520,6 +1536,9 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         sm8250_ack_create(0x09248080 + i * 0x80000, 0x100,
                           "sm8250-llcc-icbcfg", 0, false);
     }
+    /* Secure watchdog TZ programs after icbcfg; see ack_read. */
+    sm8250_ack_create(0x0c230000, 0x1000, "sm8250-sec-watchdog",
+                      0, false);
     /* 0x88e7044 is inside the 0x88de000 SMMU ACK window. */
     /*
      * 0x3c00000 window: SBL1 polls bit31 at base and bit0 at

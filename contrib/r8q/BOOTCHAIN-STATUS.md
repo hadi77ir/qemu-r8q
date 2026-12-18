@@ -759,3 +759,22 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     writes last) -- next stop undiagnosed, likely a
     secondary-CPU/secure-service handshake.  HYP/ABL/
     kernel/Android not reached yet.
+
+22. **Secure watchdog modelled, TZ past wdog init
+    (2026-12-18)**: stage-21 poll was not a CPU/service
+    handshake: TZ dbg_cfg (devcfg) +0 = 0x0c230000 secure
+    WDT base, programmer 0x1c063f0c writes BARK_TIME
+    +0xc = 6000<<5 then polls bit31 (HW latch/sync-complete
+    into sleep-clock domain), same BITE_TIME +0x10 =
+    22000<<5, CTL +4 enable, RST +0 pet.  Base was in the
+    catch-all ACK (ones=0), so bit31 read back as written.
+    Named `sm8250-sec-watchdog` block: BARK/BITE store low
+    20 bits, read back |bit31 immediately (no sleep-clock
+    domain in QEMU, cf. PLL lock); RST write-only; no expiry
+    timer (host-time bite would fire under slow TCG; bark
+    INTID 516 unmodelled).  qtest /r8q/sec-watchdog, 24/24.
+    Verified stock run (smp1, 8G, snapshot LUNs, strict warn
+    S1=2 known GCC CBCR): wdog sequence completes exactly
+    as programmed, TZ advances to RPMH reads at +0xc, PC
+    sampled 0x74ec11200 (X01=0x1c1a5000) -- next stop
+    undiagnosed.  HYP/ABL/kernel/Android not reached yet.

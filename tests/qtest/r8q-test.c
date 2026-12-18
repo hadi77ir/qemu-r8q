@@ -1601,6 +1601,24 @@ static void test_llcc_icbcfg(void)
     qtest_end();
 }
 
+static void test_sec_watchdog(void)
+{
+    const uint64_t base = 0x0c230000ULL;
+
+    r8q_start(NULL);
+    /* TZ sequence: CTL disable, bark 6000<<5, poll bit31. */
+    writel(base + 4, readl(base + 4) & 0x80000006U);
+    writel(base + 0xc, 6000U << 5);
+    g_assert_cmphex(readl(base + 0xc), ==, 0x8002ee00U);
+    writel(base + 0x10, 22000U << 5);
+    g_assert_cmphex(readl(base + 0x10), ==, 0x800abe00U);
+    writel(base + 4, 0x80000001U);
+    g_assert_cmphex(readl(base + 4), ==, 0x80000001U);
+    writel(base, 1);
+    g_assert_cmphex(readl(base), ==, 0);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1628,6 +1646,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/xpu-group-bitmap", test_xpu_group_bitmap);
     qtest_add_func("/r8q/apcs-pll-lock", test_apcs_pll_lock);
     qtest_add_func("/r8q/llcc-icbcfg", test_llcc_icbcfg);
+    qtest_add_func("/r8q/sec-watchdog", test_sec_watchdog);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",
