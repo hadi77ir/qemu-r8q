@@ -642,13 +642,44 @@ static void r8q_pbl_load(MachineState *machine)
             0xd65f03c0U, /* ret */
             0x52802040U, /* fail: mov w0, #0x102 */
             0xd65f03c0U, /* ret */
+            /*
+             * +0x150 ELF class query: (x0=header, x1=out u32).
+             * XBL_SEC's auth-init (0x146a1e8c) stores the class
+             * at config+0 and selects ehdr size/phnum offset/
+             * phdr stride from it (class 1 = ELF32, else
+             * ELF64); a bare magic return left it 0, so the
+             * ELF32 AOP header was parsed as ELF64, phnum read
+             * at +0x38 was 0, and auth-init failed 0x101
+             * (Error 26000101, boot_config.c:248).  APDP passed
+             * only because ELF64 is the default.  Report the
+             * header's EI_CLASS, rejecting non-ELF headers and
+             * classes other than 1/2 like the +0x140 stub.
+             */
+            0xb4000200U, /* cbz x0, fail */
+            0xb40001e1U, /* cbz x1, fail */
+            0xb940000aU, /* ldr w10, [x0] */
+            0x5288afebU, /* mov w11, #0x457f */
+            0x72a8c98bU, /* movk w11, #0x464c, lsl #16 ; ELF magic */
+            0x6b0b015fU, /* cmp w10, w11 */
+            0x54000141U, /* b.ne fail */
+            0x3940100aU, /* ldrb w10, [x0, #4] ; EI_CLASS */
+            0x7100055fU, /* cmp w10, #1 */
+            0x54000060U, /* b.eq ok */
+            0x7100095fU, /* cmp w10, #2 */
+            0x540000a1U, /* b.ne fail */
+            0xb900002aU, /* ok: str w10, [x1] */
+            0x5291fe00U, /* mov w0, #0x8ff0 */
+            0x72a5d900U, /* movk w0, #0x2ec8, lsl #16 */
+            0xd65f03c0U, /* ret */
+            0x52802040U, /* fail: mov w0, #0x102 */
+            0xd65f03c0U, /* ret */
         };
         uint64_t stub_addr = 0x14660000ULL;
         uint64_t table = R8Q_PBL_SHARED_BASE + 0x5000;
         static const struct { int off; int stub; } entries[] = {
             { 0xf8, 0 }, { 0x100, 0 }, { 0x108, 0 }, { 0x110, 0 },
             { 0x120, 3 }, { 0x128, 12 }, { 0x130, 3 },
-            { 0x140, 42 }, { 0x150, 3 }, { 0x148, 8 },
+            { 0x140, 42 }, { 0x150, 53 }, { 0x148, 8 },
         };
         int i;
 

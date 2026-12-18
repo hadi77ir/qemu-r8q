@@ -574,6 +574,29 @@ Verified stage by stage:
     Dev Config/QSEE/SEC/CPUCPFW/QHEE/STI/APPSBL.
     qtest 22/22.
 
+15. **AOP + QSEE Dev Config loaded, QSEE auth slow
+    (2026-12-18)**: 26000101 was not config-table
+    population: image table is static in SBL1
+    (AOP entry 0x14886828, ranges 0x0b000000/0x0b0e0000/
+    0x80800000), xbl_config CFGL holds only PMIC/DCB
+    files, devcfg.mbn is the later QSEE Dev Config
+    image.  Root cause: PBL callback +0x150 is an ELF
+    class query (header, out u32); the bare-magic stub
+    left XBL_SEC config class 0, so ELF32 AOP was
+    parsed as ELF64, phnum at +0x38 read 0, auth-init
+    failed 0x101.  +0x150 now reports EI_CLASS (1/2,
+    else 0x102) like +0x140 checks magic.  Verified
+    stock run (strict warn, S0=0 S1=2, 2 known GCC
+    CBCR readonly): `AOP Image Loaded, Delta -
+    (196812 Bytes)`, `QSEE Dev Config Image Loaded,
+    Delta - (44604 Bytes)`, then `QSEE Image Load,
+    Start` + `Auth Metadata` with no Segments hash
+    check within the 560 s timeout -- slow or hung in
+    QSEE (tz.mbn, id 7) auth/segment verify; sample PC
+    via monitor before concluding.  Next: QSEE auth,
+    then SEC/CPUCPFW/QHEE/STI/APPSBL (TZ/HYP/ABL).
+    qtest 22/22.
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.
