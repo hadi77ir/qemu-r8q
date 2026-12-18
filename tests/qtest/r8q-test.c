@@ -1667,6 +1667,26 @@ static void test_aop_qmp(void)
     qtest_end();
 }
 
+static void test_apss_pdc(void)
+{
+    const uint64_t base = 0x0b200000ULL;
+    uint32_t cap;
+
+    r8q_start(NULL);
+    /* TZ allocator capacity field: (reg >> 14) & 0x3fc. */
+    cap = (readl(base + 0x1008) >> 14) & 0x3fcU;
+    g_assert_cmpuint(cap, >=, 102);
+    writel(base + 0x1008, 0xffffffffU);
+    g_assert_cmpuint((readl(base + 0x1008) >> 14) & 0x3fcU,
+                     ==, cap);
+    /* Sequence window and control regs are a regfile. */
+    writel(base + 0x200000, 0xdeadbeefU);
+    g_assert_cmphex(readl(base + 0x200000), ==, 0xdeadbeefU);
+    writel(base + 0x4500, 1U);
+    g_assert_cmphex(readl(base + 0x4500), ==, 1U);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1698,6 +1718,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/rpmh-config", test_rpmh_config);
     qtest_add_func("/r8q/apss-timer", test_apss_timer);
     qtest_add_func("/r8q/aop-qmp", test_aop_qmp);
+    qtest_add_func("/r8q/apss-pdc", test_apss_pdc);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",

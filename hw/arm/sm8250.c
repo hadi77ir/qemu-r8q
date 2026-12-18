@@ -46,7 +46,8 @@ static const struct {
 } sm8250_unimp[] = {
     /* Clocks / power / pin control */
     { 0x0f000000, 0x1000000, "sm8250-tlmm" },
-    { 0x0b220000, 0x30000, "sm8250-pdc" },
+    /* APSS PDC 0x0b200000 (incl. OS DRV 0x0b220000) is an
+     * ACK model below. */
     /* LLCC 0x09200000 is an ACK model below. */
     /* LLCC broadcast 0x09600000 is an ACK model below. */
     { 0x0ad00000, 0x10000, "sm8250-camcc" },
@@ -267,6 +268,26 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          */
         val = ((s->regs ? s->regs[offset / 4] : 0) & 0xfffffU) |
               0x80000000U;
+    } else if (!strcmp(s->name, "sm8250-apss-pdc") &&
+               offset == 0x1008) {
+        /*
+         * APSS PDC sequence-memory capacity at 0x0b201008:
+         * TZ LPM-sequence allocator 0x1c0a1e1c reads
+         * capacity = (reg >> 14) & 0x3fc and returns 0
+         * (caller 0x1c0a1c28 turns that into -4, init
+         * 0x1c0a1a04 dead-loops at 0x1c0a1a90) unless the
+         * four apss sequences (21+24+24+27 = 102 bytes,
+         * entry table at TZ 0x1c16edb0, bases
+         * 0x0b000000+0x200000 / 0x17800000+0xa00000 =
+         * PDC / RPMh RSC) fit.  The packed sequence bytes
+         * land at +0x200000; control regs at +0x4500..
+         * +0x5000 are plain regfile.  Report 256 bytes of
+         * sequence memory (hardware size unverified; the
+         * +0x1004 bits 12..15 resource count TZ loops
+         * over at 0x1c0a1dd4 likewise reads 0 for now).
+         * Read-only hardware config: writes do not stick.
+         */
+        val = 256U << 14;
     } else if (!strcmp(s->name, "sm8250-aop-qmp") && offset == 0) {
         /* AOP-ready magic TZ polls; see creation comment.
          * Guest descriptor writes take over once present. */
@@ -1612,6 +1633,15 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * for QMP messages.
      */
     sm8250_ack_create(0x0c300000, 0x10000, "sm8250-aop-qmp",
+                      0, false);
+    /*
+     * APSS PDC at 0x0b200000: TZ programs the apss LPM
+     * sequences here after RPMH init (allocator capacity
+     * at +0x1008, packed bytes at +0x200000; see
+     * ack_read).  Covers the OS DRV window at +0x20000
+     * (0x0b220000, Linux qcom-pdc) as plain regfile.
+     */
+    sm8250_ack_create(0x0b200000, 0x220000, "sm8250-apss-pdc",
                       0, false);
     /* 0x88e7044 is inside the 0x88de000 SMMU ACK window. */
     /*

@@ -829,3 +829,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     0x1c0a1a90 (PC 0x756621a90, X00=-4, S-EL1h, no
     MMIO tail) -- next stop, undiagnosed.  HYP/ABL/
     kernel/Android not reached yet.
+
+24. **APSS PDC sequence capacity, TZ past allocator
+    (2026-12-18)**: stage-23 allocator 0x1c0a1e1c is the
+    APSS PDC LPM-sequence allocator: entry table
+    0x1c16edb0, one "apss" entry, bases
+    0x0b000000+0x200000=0x0b200000 (PDC) and
+    0x17800000+0xa00000=0x18200000 (RPMh RSC), four
+    sequences 21+24+24+27=102 bytes packed at PDC
+    +0x200000, control +0x4500..+0x5000.  Capacity
+    (reg>>14)&0x3fc at +0x1008 read 0 in the catch-all,
+    allocator returned 0, caller made it -4, init
+    dead-looped 0x1c0a1a90.  Named `sm8250-apss-pdc`
+    block (0x0b200000, 0x220000, covering OS DRV
+    0x0b220000 as regfile; unimp PDC stub removed):
+    +0x1008 reports 256 bytes sequence memory
+    (hardware size unverified, read-only), rest plain
+    regfile so guest programming is honoured.
+    +0x1004 bits12..15 resource count (TZ 0x1c0a1dd4)
+    still reads 0, unverified.  qtest /r8q/apss-pdc,
+    28/28.  Verified stock run (smp1, 8G, snapshot
+    LUNs): sequences written, +0x4500 enable, TZ
+    advances to DAL property "mx.lvl" (0x1c0ab598 via
+    0x1c09d180) reading 0 -> err_fatal 0x34 at
+    0x1c0ab700; err_fatal DAIF unmask takes a pending
+    IRQ into the unmapped S-EL1 vector page
+    (0x74ec11280, prefetch abort ESR 0x86000005 loop).
+    mx.lvl is an AOP devcfg property (string in
+    aop.mbn, not devcfg.mbn); next: why the DAL config
+    lookup yields 0 (AOP devcfg segment registration/
+    load), then TZ -> HYP/ABL/kernel.  HYP/ABL/kernel/
+    Android not reached yet.
