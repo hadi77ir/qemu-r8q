@@ -597,6 +597,36 @@ Verified stage by stage:
     then SEC/CPUCPFW/QHEE/STI/APPSBL (TZ/HYP/ABL).
     qtest 22/22.
 
+16. **OEM/QTI skip audit (2026-12-18, Augustus: don't
+    skip if parameters are there)**: parameters/config
+    ARE present and honoured -- SBL1 entries OEM_MISC
+    0x14886718 (id 0x22) / QTI_MISC 0x148867a0 (id
+    0x23) are enabled, auth-on, GUID-addressed, with
+    whitelist load ranges (0x148fc000/0x3000,
+    0x8fff8000/0x3000) and pre-callbacks
+    0x14817730/0x14817790.  Skip is content-driven by
+    SBL1's own design, not config- or id-driven:
+    pre-callback reads 0x40 header bytes, SMC
+    0x82000212 ELF-header verify fails, loader clears
+    enable and logs Loaded 0 Bytes.  Stock content
+    verified: multiimgoem = multi_image.mbn 16896 B,
+    0x0-0x4000 all zero, only Samsung SignerVer02
+    trailer at 0x4000 (packaging metadata, never read
+    by SBL1); multiimgqti PIT entry has no file,
+    partition zero-filled.  No multi-image parameter
+    format/parser exists in SBL1/xbl_config (string
+    search), no exec/jump/post consumer -- a valid ELF
+    in either partition would be auth-init'd and
+    segment-loaded into its whitelist range by the
+    generic loader, in QEMU as on hardware: PBL stubs
+    +0x140/+0x128/+0x150 are content-conditional (ELF
+    magic/EI_CLASS), never id/name-conditional.
+    Caveats: stub accepts any ELF-magic buffer (real
+    secboot also rejects malformed/unauthenticated --
+    inverse error, auth unmodelled by design); absent
+    partition/GUID error-halts in SBL1 rather than
+    skipping, unexercised since QEMU GPT presents both.
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.

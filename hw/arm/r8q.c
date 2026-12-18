@@ -569,7 +569,20 @@ static void r8q_pbl_load(MachineState *machine)
      * and calls SMC 0x82000212, which reaches the PBL
      * ELF-header verify at +0x140 with the header pointer;
      * failure there makes the pre-callback disable the
-     * image.  Both stubs therefore check the ELF magic --
+     * image.  This skip is content-driven, never
+     * id/name-driven (Augustus: don't skip if their
+     * parameters are there): the OEM/QTI entries are
+     * enabled, auth-on, GUID-addressed with whitelist
+     * load ranges, and a valid ELF in either partition
+     * passes these stubs and is auth-init'd and
+     * segment-loaded by SBL1's generic loader.  Stock
+     * content carries no parameters to lose --
+     * multi_image.mbn is 0x4000 zero bytes plus a
+     * Samsung signer trailer SBL1 never reads, and
+     * multiimgqti has no PIT file (zero-filled); no
+     * multi-image format parser exists in SBL1.  See
+     * BOOTCHAIN-STATUS.md stage 16.  Both stubs
+     * therefore check the ELF magic --
      * +0x140 at its header argument, +0x128 at
      * [[auth+0x10]] -- and +0x128, on mismatch, clears the result
      * word at out+0x1f4 (a previous image may have left
