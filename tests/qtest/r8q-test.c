@@ -984,6 +984,15 @@ static void test_pimem_cmd(void)
      */
     r8q_start(NULL);
     g_assert_cmphex(readl(0x00610098) & 1, ==, 0);
+    /*
+     * Protected-range A end (+0x34) reads PBL-configured
+     * 0x82000000 (TZ maps 0x80e00000..0x82000000 from
+     * +0x28/+0x2c start and +0x30/+0x34 end); guest
+     * writes replace the preset.
+     */
+    g_assert_cmphex(readl(0x00610034), ==, 0x82000000);
+    writel(0x00610034, 0x81000000);
+    g_assert_cmphex(readl(0x00610034), ==, 0x81000000);
     writel(0x00610004, 0xdeadbeef);
     g_assert_cmphex(readl(0x00610004), ==, 0xdeadbeef);
     writel(0x00610078, 1); /* ctrl bit0: no completion yet */
@@ -1813,8 +1822,13 @@ static void test_aop_dalcfg(void)
 static void test_gpucc_pll(void)
 {
     r8q_start(NULL);
+    /* CBCR CLK_OFF (bit31) is the inverse of CLK_ENABLE. */
     g_assert_cmpuint(readl(0x03d9100cULL) >> 31, ==, 1);
     g_assert_cmpuint(readl(0x03d9106cULL) >> 31, ==, 1);
+    writel(0x03d9100cULL, 1U);
+    g_assert_cmphex(readl(0x03d9100cULL), ==, 1U);
+    writel(0x03d9100cULL, 0U);
+    g_assert_cmphex(readl(0x03d9100cULL), ==, 0x80000000U);
     writel(0x03d91508ULL, 0x10U);
     g_assert_cmphex(readl(0x03d91508ULL), ==, 0x10U);
     qtest_end();

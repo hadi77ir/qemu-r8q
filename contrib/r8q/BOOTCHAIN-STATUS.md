@@ -1072,3 +1072,45 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     HYP/ABL/kernel/Android not reached yet.  Next:
     diagnose pimem DALCFG property selection, then
     remaining TZ init toward HYP/ABL.
+
+31. **Pimem range end preset, GPUCC CBCR CLK_OFF,
+    TZ past pimem (2026-12-18)**: stage 30's stop was
+    not the DALCFG lookup/property get: "pimem" is
+    device 236 in TZ's internal DALCFG segment
+    (0x1c1226d0, chip 0x6008), id 1 is a type-0x12
+    struct {base 0x610000, IRQs 0xfb/0xfa} and both
+    succeed, as does IRQ registration.  The failing
+    call is the follow-up 0x1c062360, which identity-
+    maps two pimem ranges: A start +0x28/+0x2c, end
+    +0x30/+0x34, size (end + 1 - start) >> 10 KiB;
+    B start +0x38/+0x48, size +0x58 & 0x7f00000.
+    XBL_SEC pimem init (0x146a0b1c) programs A start
+    0x80e00000, B start 0x82000000, B size 0x400000,
+    but never A end (PBL-configured on hardware, PBL
+    stubbed here); TZ's region table carries A as
+    {0x80e00000, 0x1200000}, B as {0x82000000,
+    0x400000}.  Pimem +0x34 now presets to the
+    end-exclusive 0x82000000, guest writes replace
+    it.  TZ then dead-looped at 0x1c0b6350 polling
+    GPUCC +0x100c bit31 clear after setting bit0
+    (0x1c0b6310): that register is a branch CBCR
+    (bit0 CLK_ENABLE, bit31 CLK_OFF = inverse), not
+    a PLL lock bit; the constant bit31-set model
+    satisfied the earlier clear-bit0/poll-set sites
+    (0x1c0b5fc8, 0x1c0b5e04 at +0x106c) but never
+    this one.  Both CBCRs now report bit31 = !bit0,
+    other guest bits honoured.  qtest pimem-cmd and
+    gpucc-pll extended, 31/31.  Verified stock runs
+    (smp1, 8G, snapshot LUNs, strict warn, gdb
+    breakpoints): pimem init returns 0 (0x1c061940),
+    TZ init phase 0x1c05d618 completes (0x1c05d640),
+    new exact stop dead-loop link 0x1c0f7a44, error
+    0x600037: in 0x1c0d26e4 (called 0x1c05d700),
+    0x1c0f7970 -> 0x1c0f7780 returns 10, not in the
+    accepted mask 0x200801 (bits 0/11/17, value
+    <= 0x11), after a buffer check at 0x808ff000.
+    HYP/ABL/kernel/Android not reached yet.  Next:
+    diagnose 0x1c0f7780's return 10 (fuse/SMC read
+    0x7801d0 via 0x1c064918, or the 0x1fd33000 bit4
+    gate at 0x1c0d2750 that selects this path), then
+    remaining TZ init toward HYP/ABL.

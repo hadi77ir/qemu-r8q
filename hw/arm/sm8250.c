@@ -414,14 +414,22 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
     } else if (!strcmp(s->name, "sm8250-gpucc") &&
                (offset == 0x100c || offset == 0x106c)) {
         /*
-         * GPUCC PLL lock status TZ polls at +0x100c
-         * (0x1c0b5fc8, unbounded tbz bit31) and +0x106c
-         * (0x1c0b5e04, 10000-try timeout) during GPU
-         * clock init after RPMH rail setup.  No PLL in
-         * QEMU; report locked, guest writes honoured in
-         * the low bits.
+         * GPUCC branch CBCRs at +0x100c/+0x106c: bit0 is
+         * CLK_ENABLE, bit31 is CLK_OFF, i.e. bit31 reads
+         * as the inverse of bit0.  TZ GPU clock init
+         * clears bit0 at +0x100c and polls bit31 set
+         * (0x1c0b5fc8, unbounded tbz), and polls bit31
+         * set at +0x106c (0x1c0b5e04, 10000-try); later
+         * TZ init (0x1c0b6310, after pimem) sets bit0 at
+         * +0x100c and polls bit31 clear (0x1c0b6350,
+         * unbounded tbnz), which a constant bit31-set
+         * model never satisfies.  No clock tree in QEMU;
+         * the branch follows the enable bit
+         * synchronously, other guest bits honoured.
          */
-        val = (s->regs ? s->regs[offset / 4] : 0) | 0x80000000U;
+        val = s->regs ? s->regs[offset / 4] : 0;
+        val = (val & ~0x80000000U) |
+              ((val & 1U) ? 0 : 0x80000000U);
     } else if (!strcmp(s->name, "sm8250-aop-shared") && offset == 0xc) {
         /* AOP DALCFG pointer; see r8q_aop_dalcfg_build(). */
         val = s->regs ? s->regs[offset / 4] : 0;
@@ -1496,6 +1504,27 @@ static void sm8250_ack_realize(DeviceState *dev, Error **errp)
         s->sparse = g_hash_table_new(g_direct_hash, g_direct_equal);
     }
     s->prng_state = 0x9e3779b9;
+    if (s->regs && s->name && !strcmp(s->name, "sm8250-pimem")) {
+        /*
+         * Pimem protected-range end, PBL-configured on
+         * hardware (PBL is stubbed here): TZ pimem init
+         * (0x1c061894, DALCFG "pimem" struct {base
+         * 0x610000, IRQs 0xfb/0xfa}) maps two ranges
+         * identity in 0x1c062360 -- range A start from
+         * +0x28/+0x2c, end from +0x30/+0x34, size
+         * (end + 1 - start) >> 10 KiB; range B start
+         * +0x38/+0x48, size +0x58 & 0x7f00000.  XBL_SEC
+         * pimem init (0x146a0b1c) programs A start
+         * 0x80e00000, B start 0x82000000 and B size
+         * 0x400000, but never A end; TZ's own region
+         * table carries A as {0x80e00000, 0x1200000} and
+         * B as {0x82000000, 0x400000}, so A end-exclusive
+         * is 0x82000000.  Reading 0 made the map size
+         * wrap and TZ dead-looped with error 0x700225.
+         * Preset only; guest writes replace it.
+         */
+        s->regs[0x34 / 4] = 0x82000000U;
+    }
     memory_region_init_io(&s->iomem, OBJECT(dev), &sm8250_ack_ops, s,
                           s->name, s->size);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
@@ -1991,7 +2020,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      */
     sm8250_ack_create(0x0c3f0000, 0x1000, "sm8250-aop-shared",
                       0, false);
-    /* GPUCC: TZ polls PLL lock at +0x100c/+0x106c; see ack_read. */
+    /* GPUCC: TZ polls CBCR CLK_OFF at +0x100c/+0x106c; see ack_read. */
     sm8250_ack_create(0x03d90000, 0x9000, "sm8250-gpucc",
                       0, false);
     /*
