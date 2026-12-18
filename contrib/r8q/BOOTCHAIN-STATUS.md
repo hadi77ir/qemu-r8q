@@ -778,3 +778,54 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     as programmed, TZ advances to RPMH reads at +0xc, PC
     sampled 0x74ec11200 (X01=0x1c1a5000) -- next stop
     undiagnosed.  HYP/ABL/kernel/Android not reached yet.
+
+23. **RPMH config/TCS, APSS timer frame, AOP QMP magic;
+    TZ past RPMH init (2026-12-18)**: stage-22 PC
+    0x74ec11200 was not a poll: link 0x14691200 is the
+    TZ sync-exception EL1h vector entry (table link
+    0x14691000).  GDB breakpoint on err_fatal 0x1c0627b8
+    (return 0x1c0a9514, assert helper 0x1c0a94f8) gave
+    the chain TZ init 0x1c05d6a0 -> 0x1c05d55c ->
+    0x1c0a63a0 -> RPMH init 0x1c0a7500.  Root cause:
+    DRV_PRNT_CHLD_CONFIG at RPMH 0x18200000+0xc read 0
+    from the plain regfile, so TZ saw 0 TCS / NCPT 0 and
+    its first assert failed; err_fatal unmasked DAIF, an
+    IRQ was taken, instruction fetch faulted in the
+    vector page (ESR 0x86000005), loop at the sync entry.
+    Layout per mainline rpmh-rsc (DRV base +0xc, 6-bit
+    TCS count per drv at shift 6*drv, NCPT bits 31:27,
+    TCS stride 0x2a0) and TZ readers 0x1c0a861c/0x1c0a866c;
+    TZ static config (entry 0x1c16f830) configures
+    exactly 4 TCS x 16 commands for drv0 and asserts
+    hardware >= that, TCS >= 2, NCPT == 16.  Model:
+    config reads 0x80000004 at each DRV base (read-only;
+    other drv counts 0, unverified -- ABL/kernel use
+    must surface evidence, not a guess).  Then TCS
+    STATUS (+0xd18+tcs*0x2a0) bit0 idle (TZ 0x1c0a8b4c/
+    0x1c0a8c28 returns -9 if clear; QEMU TCS commands
+    complete synchronously, so always idle) and
+    IRQ_CLEAR +0xd08 write-1-to-clear into IRQ_STATUS
+    +0xd04, reads 0.  RPMH init then completes all
+    4 TCSes, but TZ hung in delay 0x1468379c polling
+    APSS timer count at 0x17c25000 (second frame;
+    constant 0xc0000000, delta stayed 0): timer model
+    extended from 0x17c21000 to +0x5000.  Next, TZ
+    polled AOP QMP message RAM 0x0c300000 +
+    [0x0c3f0000] low word for AOP-ready magic
+    0xa0c00c1e with udelay(1) (0x1c0a650c); SBL1 loads
+    aop.mbn but the AOP CPU is not emulated, so the
+    named `sm8250-aop-qmp` block reports the magic
+    until a guest descriptor write takes over (offset
+    register reads 0 as observed; hardware value
+    unverified).  qtests /r8q/rpmh-config,
+    /r8q/apss-timer, /r8q/aop-qmp, 27/27.  Verified
+    stock run (smp1, 8G, snapshot LUNs): RPMH config
+    reads at ~175 s host, TCS setup completes, AOP
+    magic read once, +4 read 0, TZ advances to a new
+    subsystem init: entries stride 0x58 (0x1c0a1a04 ->
+    0x1c0a1870 -> 0x1c0a1c28), bases 0x0b000000 /
+    0x17800000 (0x1c0a1f58), allocator 0x1c0a1e1c
+    returns 0, -4 propagates, hang loop link
+    0x1c0a1a90 (PC 0x756621a90, X00=-4, S-EL1h, no
+    MMIO tail) -- next stop, undiagnosed.  HYP/ABL/
+    kernel/Android not reached yet.

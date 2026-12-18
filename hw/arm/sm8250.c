@@ -46,7 +46,6 @@ static const struct {
 } sm8250_unimp[] = {
     /* Clocks / power / pin control */
     { 0x0f000000, 0x1000000, "sm8250-tlmm" },
-    { 0x0c300000, 0x1000, "sm8250-aop-qmp-mailbox" },
     { 0x0b220000, 0x30000, "sm8250-pdc" },
     /* LLCC 0x09200000 is an ACK model below. */
     /* LLCC broadcast 0x09600000 is an ACK model below. */
@@ -207,11 +206,15 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
             ddr_timer_epoch_ns = now_ns;
         }
         val = (uint32_t)((now_ns - ddr_timer_epoch_ns) / 208);
-    } else if (s->is_timer && offset == 0x1000) {
+    } else if (s->is_timer && (offset == 0x1000 || offset == 0x5000)) {
         /*
          * APSS timer count SBL1 delay loops poll at 0x17c21000;
          * advance fast so udelay() terminates, keep bit30/31 set
-         * for the clock-enable poll on the same register.
+         * for the clock-enable poll on the same register.  TZ
+         * delay 0x1468379c polls the same count at 0x17c25000
+         * (second timer frame) until the delta reaches its
+         * computed tick target; a constant there hung TZ init
+         * right after RPMH TCS setup.
          */
         /*
          * SBL1 get_timestamp() requires two consecutive reads to
@@ -264,8 +267,50 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          */
         val = ((s->regs ? s->regs[offset / 4] : 0) & 0xfffffU) |
               0x80000000U;
+    } else if (!strcmp(s->name, "sm8250-aop-qmp") && offset == 0) {
+        /* AOP-ready magic TZ polls; see creation comment.
+         * Guest descriptor writes take over once present. */
+        val = (s->regs && s->regs[0]) ? s->regs[0] : 0xa0c00c1eU;
     } else if (!strcmp(s->name, "sm8250-sec-watchdog") && offset == 0) {
         val = 0; /* RST/pet: write-only */
+    } else if (s->is_rpmh && (offset & 0xffff) == 0xc) {
+        /*
+         * RPMh RSC DRV_PRNT_CHLD_CONFIG at each DRV base
+         * (0x18200000 + drv * 0x10000) + 0xc: per-DRV TCS
+         * count in 6-bit fields at shift 6 * drv, commands
+         * per TCS (NCPT) in bits 31:27 (mainline
+         * rpmh-rsc.c).  TZ RPMH init (0x1c0a7500, config
+         * entry at 0x1c16f830: drv0 base 0x18200000)
+         * reads it twice (0x1c0a861c: & 0x3f = drv0 TCS
+         * count; 0x1c0a866c: >> 27 = NCPT) and asserts
+         * count >= 4, NCPT >= 16, matching the 4 TCS x 16
+         * commands its entry configures; reading 0 from
+         * the regfile assert-failed into err_fatal, whose
+         * DAIF unmask took an IRQ into an unmapped vector
+         * page (fetch-fault loop at 0x74ec11200).  Report
+         * exactly the slots TZ configures and QEMU's
+         * accept-and-complete TCS model implements; other
+         * DRV fields read 0 (unverified -- ABL/kernel drv2
+         * use will surface its count when reached).
+         * Read-only hardware config: writes do not stick.
+         */
+        val = (16U << 27) | 4U;
+    } else if (s->is_rpmh && offset < 0x40000 &&
+               (offset & 0xffff) >= 0xd18 &&
+               ((offset & 0xffff) - 0xd18) % 0x2a0 == 0 &&
+               ((offset & 0xffff) - 0xd18) / 0x2a0 < 4) {
+        /*
+         * TCS STATUS at drv base + 0xd00 (TCS block) +
+         * tcs * 0x2a0 + 0x18: zero while busy, bit0 set
+         * when idle (mainline rpmh-rsc.c RSC_DRV_STATUS;
+         * TZ 0x1c0a8b4c reads & 1, its caller 0x1c0a8c28
+         * returns -9 when clear and the init walk
+         * 0x1c0a7708 asserts success).  QEMU TCS commands
+         * complete synchronously (accept-and-complete), so
+         * every modelled TCS (drv0-3, 4 TCS each per the
+         * config register above) always reads idle.
+         */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 1U;
     } else if (!strcmp(s->name, "sm8250-llcc-icbcfg")) {
         /*
          * LLCC icbcfg address-map block (TZ /dev/icbcfg/boot,
@@ -418,7 +463,7 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
     } else {
         val = s->ones;
     }
-    if (!(s->is_timer && offset == 0x1000) &&
+    if (!(s->is_timer && (offset == 0x1000 || offset == 0x5000)) &&
         !strstr(s->name, "spmi") && !strstr(s->name, "mmio-ack") &&
         !strstr(s->name, "qce")) {
         qemu_log_mask(LOG_UNIMP, "%s: read  %#06" HWADDR_PRIx
@@ -958,6 +1003,20 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
             *freq = (*freq & ~0xff00U) |
                     ((((*freq >> 8) & 0xff) + 1) << 8);
         }
+    }
+    if (size == 4 && s->is_rpmh && offset < 0x40000 &&
+        (offset & 0xffff) == 0xd08 && s->regs) {
+        /*
+         * RSC IRQ_CLEAR at drv base + 0xd08 (TZ 0x1c0a90ec
+         * writes 1 << tcs): write-1-to-clear over
+         * IRQ_STATUS at +0xd04, itself write-only (reads
+         * back 0 via the regfile slot never being stored
+         * to by this path; generic store below would
+         * otherwise leave the clear mask readable).
+         */
+        s->regs[(offset - 4) / 4] &= ~(uint32_t)val;
+        s->regs[offset / 4] = 0;
+        return;
     }
     if (size == 4 && !strcmp(s->name, "sm8250-pimem") &&
         offset == 0x78 && (val & 2) && s->regs) {
@@ -1538,6 +1597,21 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     }
     /* Secure watchdog TZ programs after icbcfg; see ack_read. */
     sm8250_ack_create(0x0c230000, 0x1000, "sm8250-sec-watchdog",
+                      0, false);
+    /*
+     * AOP QMP message RAM at 0x0c300000: TZ RPMH init
+     * (0x1c0a63a0) finishes by polling the low word at
+     * 0x0c300000 + [0x0c3f0000] for the AOP-ready magic
+     * 0xa0c00c1e, with udelay(1) between reads.  SBL1
+     * loads aop.mbn but the AOP CPU is not emulated, so
+     * no firmware writes the magic; report it present
+     * (AOP already up, like the Pimem done bit).  The
+     * offset register reads 0 in the catch-all, as
+     * observed; whether it is 0 on hardware is
+     * unverified.  Rest of the RAM is a plain regfile
+     * for QMP messages.
+     */
+    sm8250_ack_create(0x0c300000, 0x10000, "sm8250-aop-qmp",
                       0, false);
     /* 0x88e7044 is inside the 0x88de000 SMMU ACK window. */
     /*

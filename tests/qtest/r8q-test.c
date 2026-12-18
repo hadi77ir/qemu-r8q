@@ -1619,6 +1619,54 @@ static void test_sec_watchdog(void)
     qtest_end();
 }
 
+static void test_rpmh_config(void)
+{
+    const uint64_t base = 0x18200000ULL;
+    uint32_t cfg;
+
+    r8q_start(NULL);
+    /* DRV_PRNT_CHLD_CONFIG: drv0 TCS count 4, NCPT 16. */
+    cfg = readl(base + 0xc);
+    g_assert_cmpuint(cfg & 0x3f, ==, 4);
+    g_assert_cmpuint(cfg >> 27, ==, 16);
+    /* Same register at the next DRV base; read-only. */
+    g_assert_cmphex(readl(base + 0x1000c), ==, cfg);
+    writel(base + 0xc, 0xffffffffU);
+    g_assert_cmphex(readl(base + 0xc), ==, cfg);
+    /* TCS STATUS idle bit0 for all 4 TCS; IRQ_CLEAR w1c. */
+    for (cfg = 0; cfg < 4; cfg++) {
+        g_assert_cmpuint(readl(base + 0xd18 + cfg * 0x2a0) & 1,
+                         ==, 1);
+    }
+    writel(base + 0xd04, 0xfU);
+    writel(base + 0xd08, 0x5U);
+    g_assert_cmphex(readl(base + 0xd04), ==, 0xaU);
+    g_assert_cmphex(readl(base + 0xd08), ==, 0);
+    qtest_end();
+}
+
+static void test_apss_timer(void)
+{
+    uint32_t a, b;
+
+    r8q_start(NULL);
+    /* TZ delay frame at 0x17c25000 counts like 0x17c21000. */
+    a = readl(0x17c25000ULL) & 0x3fffffffU;
+    g_usleep(2000);
+    b = readl(0x17c25000ULL) & 0x3fffffffU;
+    g_assert_cmpuint((b - a) & 0x3fffffffU, >, 0);
+    qtest_end();
+}
+
+static void test_aop_qmp(void)
+{
+    r8q_start(NULL);
+    g_assert_cmphex(readl(0x0c300000ULL), ==, 0xa0c00c1eU);
+    writel(0x0c300000ULL, 0x4d41494cU);
+    g_assert_cmphex(readl(0x0c300000ULL), ==, 0x4d41494cU);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1647,6 +1695,9 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/apcs-pll-lock", test_apcs_pll_lock);
     qtest_add_func("/r8q/llcc-icbcfg", test_llcc_icbcfg);
     qtest_add_func("/r8q/sec-watchdog", test_sec_watchdog);
+    qtest_add_func("/r8q/rpmh-config", test_rpmh_config);
+    qtest_add_func("/r8q/apss-timer", test_apss_timer);
+    qtest_add_func("/r8q/aop-qmp", test_aop_qmp);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",
