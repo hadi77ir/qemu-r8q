@@ -696,3 +696,20 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     ABL loop (relocation base from 0x9fa00000, EDK2
     debug/UART surface), then ABL UFS/GOP/AVB, kernel,
     Android.  qtest 22/22.
+
+19. **Correction: loop is TZ (S-EL1), ABL not reached
+    (2026-12-18)**: stage-18's "relocated ABL/EDK2"
+    reading is wrong -- PSTATE is S EL1h and the sampled
+    code byte-matches TZ, not abl.elf (gdb-stub
+    breakpoints, logs /tmp/r8q-bp{,2,3}-run.log).
+    TZ init reaches a region-table populate function
+    (entry 0x7566395d0, exit 0x7566397a8 in the TZ VA
+    layout) which returns with the region table almost
+    empty (one entry), then dead-loops at 0x7565e0da4
+    (X19=0x70005b, X20=0x74ec01000, X22=0x74ec12000).
+    Devcfg-area data TZ reads is present, so the empty
+    populate is a TZ-side config/validation rejection,
+    undiagnosed.  Next: why populate yields one region
+    (TZ devcfg parsing vs our devcfg/QSEE-devcfg load,
+    xPU/SMMU state, or missing TZ config image), then
+    TZ -> HYP/ABL.  Kernel/Android not reached.
