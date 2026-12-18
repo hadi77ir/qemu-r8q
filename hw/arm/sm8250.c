@@ -122,6 +122,7 @@ struct Sm8250AckState {
     bool is_xpu;
     uint32_t xpu_regions;
     uint32_t xpu_type;
+    uint32_t xpu_mode;
     bool tz_smmu;
     uint32_t numsmrg;
     bool is_timer;
@@ -618,6 +619,24 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
              * program 206 regions, past the generic 64. */
             val = ((s->xpu_regions - 1) << 16) |
                   (s->xpu_type ? s->xpu_type : 2);
+        }
+        if (s->is_xpu && (offset & 0x1fff) == 0x3f0 &&
+            s->xpu_mode) {
+            /*
+             * TZ ctx+0x26 low bits = IDR+0x3f0[1:0] (ctx
+             * decode 0x1c117e10).  Region programming
+             * 0x1c117540 rejects mode 2/3 entries (error 7)
+             * unless that field is at least mode-1, so an
+             * instance whose TZ region table contains a
+             * mode-3 entry (flags 0x21, e.g. id 58 group 4
+             * at 0x962e000, full-range 0xffffffff) must
+             * report at least 2 here; reading 0 dead-looped
+             * TZ xPU init at entry 21 (0x70007e).  The
+             * disable_xpu_ac devcfg property is 0 on stock
+             * and does not skip the entry.  Exact silicon
+             * value (2 vs 3) unverified.
+             */
+            val = s->xpu_mode;
         }
     } else if (s->smmu_idr && (offset & 0x1fff) >= 0x900 &&
                (offset & 0x1fff) < 0x928 &&
@@ -1461,6 +1480,7 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_UINT32("xpu-regions", Sm8250AckState,
                        xpu_regions, 0),
     DEFINE_PROP_UINT32("xpu-type", Sm8250AckState, xpu_type, 0),
+    DEFINE_PROP_UINT32("xpu-mode", Sm8250AckState, xpu_mode, 0),
     DEFINE_PROP_BOOL("tz-smmu", Sm8250AckState, tz_smmu, false),
     DEFINE_PROP_UINT32("numsmrg", Sm8250AckState, numsmrg, 0),
     DEFINE_PROP_BOOL("timer", Sm8250AckState, is_timer, false),
@@ -1531,12 +1551,38 @@ static void sm8250_smmu_ack_create(hwaddr base, const char *name)
 static void sm8250_xpu_create(hwaddr base)
 {
     DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
-    /* TLMM xPUs program 206 regions at +0x1000+region*0x80. */
-    bool tlmm = base == 0x0f000000 || base == 0x0f400000 ||
-                base == 0x0f800000;
+    /*
+     * TLMM xPUs program regions to index 205 and the
+     * 0x2f0000 xPU to index 199, at +0x1000+region*0x80:
+     * both need a 256 max-region IDR and a window covering
+     * the region regs, past the generic 64/0x3000.
+     */
+    bool many = base == 0x0f000000 || base == 0x0f400000 ||
+                base == 0x0f800000 || base == 0x002f0000;
 
-    qdev_prop_set_uint32(dev, "size", tlmm ? 0x8000 : 0x3000);
-    qdev_prop_set_uint32(dev, "xpu-regions", tlmm ? 256 : 64);
+    qdev_prop_set_uint32(dev, "size", many ? 0x8000 : 0x3000);
+    qdev_prop_set_uint32(dev, "xpu-regions", many ? 256 : 64);
+    {
+        /*
+         * Instances whose TZ region table contains a
+         * mode-3 entry (flags 0x21) need IDR+0x3f0[1:0]
+         * >= 2 or TZ region programming returns error 7
+         * (see ack_read): id 58 at 0x962e000 (entry 21
+         * group 4), id 34 at 0x1524000, id 18 at
+         * 0x2f0000.  Determined from the dumped tables;
+         * exact silicon values unverified.
+         */
+        static const hwaddr mode3[] = {
+            0x0962e000, 0x01524000, 0x002f0000,
+        };
+        int j;
+
+        for (j = 0; j < ARRAY_SIZE(mode3); j++) {
+            if (base == mode3[j]) {
+                qdev_prop_set_uint32(dev, "xpu-mode", 2);
+            }
+        }
+    }
     {
         /* Region-table entry size follows IDR type: type 2
          * groups 32-byte entries, other types 16-byte.
@@ -2086,20 +2132,24 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * are unverified; no xPU enforcement in QEMU.
      */
     {
+        /* Sorted ascending so a neighbour 0x2000 up,
+         * created later at the same priority, wins at
+         * its own IDR/bitmap. */
         static const hwaddr xpu_bases[] = {
-            0x0004a000, 0x002f0000, 0x004fe000, 0x00614000, 0x0061c000, 0x01522000,
-            0x00616000, 0x0061a000, 0x0061c000, 0x0078e000,
-            0x00800000, 0x00900000, 0x00a00000, 0x01020000,
-            0x010bc000, 0x01520000, 0x01522000, 0x01524000,
-            0x01890000, 0x01d94000, 0x01db4000, 0x01dc1000,
-            0x01e00000, 0x01f00000, 0x01f80000, 0x02600000,
-            0x02bb4000, 0x02bb6000, 0x0327e000, 0x032be000,
-            0x03374000, 0x03520000, 0x03c20000, 0x06086000,
-            0x088de000, 0x090b0000, 0x090b2000, 0x090b4000,
-            0x0922e000, 0x092ae000, 0x0932e000, 0x093ae000,
-            0x0962e000, 0x0ac65000, 0x0aec8000, 0x0c290000,
-            0x0c430000, 0x0eff0000, 0x0f000000, 0x0f400000,
-            0x0f800000, 0x14402000, 0x14404000, 0x14406000,
+            0x0004a000, 0x002f0000, 0x003fe000, 0x004fe000,
+            0x00614000, 0x00616000, 0x0061a000, 0x0061c000,
+            0x0078e000, 0x00800000, 0x00900000, 0x00a00000,
+            0x01020000, 0x010bc000, 0x01520000, 0x01522000,
+            0x01524000, 0x01890000, 0x01d94000, 0x01db4000,
+            0x01dc1000, 0x01e00000, 0x01f00000, 0x01f80000,
+            0x02600000, 0x02bb4000, 0x02bb6000, 0x0327e000,
+            0x032be000, 0x03374000, 0x03520000, 0x03c20000,
+            0x06086000, 0x088de000, 0x090b0000, 0x090b2000,
+            0x090b4000, 0x0922e000, 0x092ae000, 0x0932e000,
+            0x093ae000, 0x0962e000, 0x0ac65000, 0x0aec8000,
+            0x0c290000, 0x0c430000, 0x0eff0000, 0x0f000000,
+            0x0f400000, 0x0f800000, 0x14402000, 0x14404000,
+            0x14406000,
         };
         int j;
 

@@ -1060,6 +1060,31 @@ static void test_tz_smmu_idr(void)
     g_assert_cmphex(readl(0x0f0003f8) & 3, ==, 2);
     writel(0x01db4830, 0x12345678); /* region bitmap */
     g_assert_cmphex(readl(0x01db4830), ==, 0x12345678);
+    /*
+     * TZ xPU id 58 at 0x962e000 (entry 21): group 4 is a
+     * mode-3 entry (flags 0x21, full-range 0xffffffff;
+     * disable_xpu_ac is 0 on stock, so it is not
+     * skipped).  TZ ctx decode takes ctx+0x26 low bits
+     * from IDR+0x3f0[1:0] and region programming
+     * (0x1c117540) returns error 7 for mode 3 unless
+     * that field is >= 2; reading 0 dead-looped TZ at
+     * entry 21.  Same for id 34 (0x1524000) and id 18
+     * (0x2f0000, type 1, regions to index 199, so a
+     * 256 max-region IDR and region regs past +0x3000).
+     */
+    g_assert_cmphex(readl(0x0962e3f8) & 3, ==, 2);
+    g_assert_cmphex((readl(0x0962e3f8) >> 16) + 1, ==, 64);
+    g_assert_cmphex(readl(0x0962e3f0) & 3, ==, 2);
+    writel(0x0962e1210, 1); /* region 4 permission reg */
+    g_assert_cmphex(readl(0x0962e1210), ==, 1);
+    g_assert_cmphex(readl(0x015243f0) & 3, ==, 2);
+    g_assert_cmphex(readl(0x002f03f8) & 3, ==, 1);
+    g_assert_cmphex((readl(0x002f03f8) >> 16) + 1, ==, 256);
+    g_assert_cmphex(readl(0x002f03f0) & 3, ==, 2);
+    writel(0x002f7370, 1); /* region 199 permission reg */
+    g_assert_cmphex(readl(0x002f7370), ==, 1);
+    /* TZ xPU id 30 at 0x3fe000. */
+    g_assert_cmphex(readl(0x003fe3f8) & 3, ==, 2);
     qtest_end();
 }
 

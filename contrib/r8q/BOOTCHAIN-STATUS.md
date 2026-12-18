@@ -972,3 +972,42 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     disable_xpu_ac (chip/subtype selection vs our
     devcfg load/nullification), then remaining xPU
     entries, TZ init, HYP/ABL/kernel/Android.
+
+28. **xPU IDR mode capability, TZ xPU init past
+    entry 21 and all entries (2026-12-18)**: stage
+    27's devcfg diagnosis was wrong: disable_xpu_ac
+    stock value is 0, the devcfg parse succeeds, and
+    global 0x1c192edc staying 0 is correct; devcfg
+    untouched.  Entry 21 (id 58, 0x962e000) group 4
+    is a mode-3 entry (flags 0x21, full-range
+    0xffffffff; struct mode from flags in
+    0x1c0c5e1c), and region programming 0x1c117540
+    returns error 7 for mode 2/3 unless ctx+0x26 low
+    bits >= mode-1.  TZ ctx decode 0x1c117e10 takes
+    those bits from IDR+0x3f0[1:0], which the model
+    read as 0.  Instances whose dumped region table
+    contains a mode-3 entry now report IDR+0x3f0=2:
+    0x962e000 (id 58), 0x1524000 (id 34), 0x2f0000
+    (id 18, type 1, regions to index 199, so also
+    256 max-region IDR and 0x8000 window like the
+    TLMM trio).  xPU bases sorted/deduped, missing
+    0x3fe000 (id 30) added.  Exact silicon IDR
+    values (2 vs 3, other fields) unverified; no
+    xPU enforcement.  qtest tz-smmu-idr extended,
+    31/31.  Verified stock run (smp1, 8G, snapshot
+    LUNs, 420 s): entry 21 groups 4-24 and all
+    remaining xPU entries program (incl. id 34,
+    id 18 to region 199, entry 47 at 0x1f00000);
+    new exact stop still 0x70007e dead-loop link
+    0x1c0bbc18 (PC 0x75663bc18, S-EL1h) in the
+    first post-xPU init step 0x1c0c06f0: last MMIO
+    is TCSR 0x1fc0000+0x2040/0x4040/0x2044/0x4044
+    writes then id 58 region 5 reprogrammed
+    (0x962e000+0x1280, protect-range path
+    0x1c0c5b14/0x1c0c5380 id 46 -> id 58), after
+    which the step returns nonzero with no further
+    MMIO.  HYP/ABL/kernel/Android not reached yet.
+    Next: diagnose 0x1c0c06f0's failing check
+    (protect-range globals 0x1c1931a8/0x1c1931ac
+    in 0x1c0c5380 are the prime suspect), then
+    remaining TZ init, HYP/ABL/kernel/Android.
