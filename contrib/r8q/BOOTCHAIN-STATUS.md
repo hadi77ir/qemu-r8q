@@ -158,8 +158,9 @@ Verified stage by stage:
    register file for unmodelled low MMIO.
 2. **PBL callbacks / crypto (bootrom scope)**: callback
    `+0x148` returns `p_type == PT_LOAD` (segment-type byte);
-   `+0x120/+0x140/+0x150` return expected magics, `+0x128`
-   returns 0; other entries are still null. Crypto ops table
+   `+0x120/+0x130/+0x140/+0x150` return expected magics,
+   `+0x128` is the metadata-verify stub of stage 12;
+   other entries are still null. Crypto ops table
    (info+0xf8) is a freestanding SHA-256/384/512
    (`contrib/r8q/pbl-crypto.c`, blob at SRAM `0x14662000`), so
    SMC215 hash verification of xbl_config passes. Authentication
@@ -467,6 +468,39 @@ Verified stage by stage:
     remaining image loads, SMEM 402/603 + IMEM cookie
     verification, then TZ load.  qtest 21/21 (new
     /r8q/xpu-group-bitmap).
+12. **APDP loaded, clock-interface stop (2026-12-18)**:
+    stage-11 error 37000102 was not a hash rejection.
+    `37000102` is category 0x37 with SMC 0x82000211
+    verify returning 0x102, its early auth-state check:
+    the stored auth image id at 0x146aa120 was still -1.
+    SMC 0x82000210 auth-init had "succeeded" with error
+    code 0 because the PBL callback table entry +0x128
+    (secboot metadata verify) returned 0 -- neither the
+    0x2ec88ff0 success magic nor an error code -- so
+    XBL_SEC took its error path with code 0, SBL1
+    proceeded, the id was never stored, and verify
+    rejected it.  Returning the magic alone then failed
+    auth-init with 0x101: XBL_SEC also reads the result
+    word at out+0x1f4 and the metadata bounds the real
+    service fills in the auth struct (+0x110/+0x120/
+    +0x128, +0x150 metadata source, 0x514d5349 tag at
+    [auth+0xe0]+0x12 sizing metadata at 0xd0), and the
+    segment-verify entry +0x130 was still null.  The
+    PBL stub now implements +0x128 with those side
+    effects (verified 0xd0-byte metadata; authentication
+    remains unmodelled per stage 2) and +0x130 returns
+    the magic.  Verified stock run (strict warn, 2
+    known GCC CBCR readonly): `APDP Image Load, Start`,
+    `Auth Metadata`, `Segments hash check`, `APDP Image
+    Loaded`, dload check, SMEM init, then new exact
+    stop `Error code 1000052 at
+    boot_extern_clk_interface.c Line 311` (call stack
+    0x14838f4c / 0x148362c0 / 0x14836770 / 0x148368c8 /
+    0x1481584c; the check at 0x14838f0c requires
+    (clk init return & 0xff) == 1) in the next image's
+    pre-callbacks.  Next: that clock-init return, then
+    remaining image loads (OEM_MISC/QTI_MISC/AOP/QSEE/
+    TZ/HYP/ABL).  qtest 21/21.
 
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
