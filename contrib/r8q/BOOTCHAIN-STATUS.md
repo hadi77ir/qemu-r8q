@@ -1042,3 +1042,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     HYP/ABL/kernel/Android not reached yet.  Next:
     diagnose 0x1c0d1f80/0x1c0d2350, then remaining
     TZ init toward HYP/ABL.
+
+30. **AOP DALCFG blob at heap address, PIL init passes,
+    error 0x300041 resolved (2026-12-18)**: stage 29's
+    stop was 0x1c0d1f80 (0x1c0d2350 never reached):
+    OEM PIL secure region {0x82400000, 0x6000000}
+    (start default in TZ data, size from devcfg
+    OEM_pil_secure_app_load_region_size) failed the AC
+    bitmap check for every VMID because a read-only
+    region {0x861df000, 0x20000} (VMIDs
+    1,2,3,5,6,22,26,30 read, none write) sat inside
+    it.  That region is TZ's static AOP heap region
+    {0x80860000, 0x20000} rewritten by 0x1c0c6fb0
+    when the AOP shared mailbox DALCFG pointer
+    (0x0c3f000c) differs from 0x80860000 -- our model
+    published the blob at the SMEM alias 0x80960000.
+    Publishing at the heap address 0x80860000 (DAL
+    init dereferences it fine since the stage-29
+    icbcfg fix) keeps the region at the AOP carveout;
+    PIL init and 0x1c0d2350 pass (gdb-verified), and
+    TZ init sequence 0x1c05d5xx advances through
+    0x1c0cf388, 0x1c0d395c, 0x1c063a00.  qtest
+    aop-dalcfg updated, 31/31.  Verified stock run
+    (smp1, 8G, snapshot LUNs, gdb PC samples): new
+    exact stop dead-loop link 0x1c06195c in
+    0x1c061894, error 0x700225: DALCFG device "pimem"
+    property get (0x1c08d918, id 1) fails or returns
+    zero size/pointer, after zeroing 0x146bf794.
+    HYP/ABL/kernel/Android not reached yet.  Next:
+    diagnose pimem DALCFG property selection, then
+    remaining TZ init toward HYP/ABL.

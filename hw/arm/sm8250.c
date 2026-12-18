@@ -187,13 +187,20 @@ static const char *sm8250_ack_strict_kind(Sm8250AckState *s)
  * no blob is published and the mailbox reads zero, as
  * before.  Guest writes to the mailbox take over.
  *
- * The blob is published at 0x80960000, not the AOP-view
- * heap address: TZ identity-maps SMEM (0x80900000) but
- * not the AOP carveout (0x80860000 faults in DAL init
- * validation, gdb-verified), so the pointer TZ can
- * dereference is the SMEM alias of the heap.
+ * The blob is published at the AOP heap address
+ * 0x80860000 itself.  An earlier SMEM alias (0x80960000,
+ * from when 0x80860000 faulted in DAL init validation
+ * before the stage-29 icbcfg containment fix) made TZ
+ * AC init (0x1c0c6fb0) see a mailbox pointer != its
+ * static AOP region {0x80860000, 0x20000} and rewrite
+ * that read-only region to {0x861df000, 0x20000}, inside
+ * the OEM PIL secure region {0x82400000, 0x6000000};
+ * the PIL access check then failed for every VMID and
+ * TZ init dead-looped with error 0x300041.  With the
+ * heap address published, DAL init dereferences it
+ * fine and PIL init passes (gdb-verified).
  */
-#define R8Q_AOP_DALCFG_BLOB 0x80960000U
+#define R8Q_AOP_DALCFG_BLOB 0x80860000U
 #define R8Q_AOP_DALCFG_MAGIC 0x0c0330dbU
 
 static bool r8q_aop_dalcfg_build(void)

@@ -1779,7 +1779,7 @@ static void test_aop_qmp(void)
 static void test_aop_dalcfg(void)
 {
     const uint64_t mailbox = 0x0c3f000cULL;
-    const uint64_t blob = 0x80960000ULL;
+    const uint64_t blob = 0x80860000ULL;
     uint32_t i;
 
     r8q_start(NULL);
