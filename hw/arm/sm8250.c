@@ -463,31 +463,54 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = (s->regs ? s->regs[offset / 4] : 0) | 1U;
     } else if (!strcmp(s->name, "sm8250-llcc-icbcfg")) {
         /*
-         * LLCC icbcfg address-map block (TZ /dev/icbcfg/boot,
-         * devcfg icbcfg_info chip 0x5d: 6 regions, 4 copies at
-         * bank stride 0x80000, 36-bit addresses).  Layout from
-         * TZ populate 0x1c0b95d0 / consistency 0x1c0b9300:
-         * header bits 4..9 = per-region enable mask; entry i
-         * (16 B at +4) is {base_lo, base_hi[3:0], end_lo,
-         * end_hi[3:0]}.  On hardware DSF/DDR init programs the
-         * interleave regions; that training is nullified here,
-         * so report the identity map the emulated DRAM
-         * implements: six enabled 2 GiB regions from 0, which
-         * covers DRAM 0x80000000..0x280000000 (8 GiB SKU) with
-         * strictly increasing non-overlapping boundaries, as
-         * TZ validate 0x1c0b94c4 requires.  Writes stick in
-         * the regfile and read back ORed, so guest programming
-         * is honoured, never skipped.
+         * LLCC icbcfg address-map block (TZ /dev/icbcfg/boot;
+         * icbcfg_info in tz.mbn: chip 0x5d, 6 regions, 4 copies
+         * at bank stride 0x80000, 36-bit addresses, type 1).
+         * Layout decoded from TZ populate 0x1c0b95d0,
+         * consistency 0x1c0b9300, validate 0x1c0b94c4 and
+         * get-info 0x1c0b91e0: header bits 4..9 are a
+         * per-region flag; entry i (16 B at +4) is
+         * {size_lo, size_hi[3:0], end_lo, end_hi[3:0]}.
+         * Populate builds {base = previous end, size, flag};
+         * validate checks only flag-clear entries for
+         * increasing non-overlapping ranges, and get-info
+         * accumulates flag-clear entries into a range that a
+         * flag-set entry closes.  On hardware DSF/DDR init
+         * programs the interleave regions; that training is
+         * nullified here, so report the map the emulated DRAM
+         * implements: a flag-clear group covering
+         * 0..0x80000000 then DRAM 0x80000000..0x280000000
+         * (8 GiB), closed by flag-set regions above DRAM.
+         * Get-info then yields the single DRAM range
+         * {0x80000000, 0x200000000} TZ boot init
+         * 0x1c060cfc copies into its containment table;
+         * with every flag set (the previous model) the table
+         * stayed empty and AC heap registration failed
+         * error 43.  Writes stick in the regfile and read
+         * back ORed, so guest programming is honoured,
+         * never skipped.
          */
+        static const struct {
+            uint64_t size, end;
+        } icbcfg_regions[6] = {
+            { 0x080000000ULL, 0x080000000ULL },
+            { 0x200000000ULL, 0x280000000ULL },
+            { 0x080000000ULL, 0x300000000ULL },
+            { 0x100000000ULL, 0x400000000ULL },
+            { 0x100000000ULL, 0x500000000ULL },
+            { 0x100000000ULL, 0x600000000ULL },
+        };
         uint32_t reg = s->regs ? s->regs[offset / 4] : 0;
 
         if (offset == 0) {
-            val = reg | (0x3fU << 4);
+            /* Regions 2..5 flag-set: they close/skip the group. */
+            val = reg | (0x3cU << 4);
         } else if (offset >= 4 && offset < 4 + 6 * 16 &&
                    (offset & 3) == 0) {
             unsigned i = (offset - 4) / 16;
             unsigned f = (offset - 4) % 16;
-            uint64_t addr = (uint64_t)(i + (f >= 8 ? 1 : 0)) << 31;
+            uint64_t addr = f >= 8 ? icbcfg_regions[i].end
+                                   : icbcfg_regions[i].size;
 
             val = reg | (uint32_t)(addr >> ((f & 4) ? 32 : 0));
         } else {
@@ -1588,13 +1611,24 @@ static void sm8250_xpu_create(hwaddr base)
          * groups 32-byte entries, other types 16-byte.
          * Determined per instance by simulating TZ grouping
          * (0x1c0c4f38/0x1c0c50e0) over the dumped region
-         * tables: these six only group cleanly as 16-byte,
+         * tables: these only group cleanly as 16-byte,
          * the rest as 32-byte (16-byte grouping hits VMID
          * masks TZ has not registered and panics in
-         * 0x1c0bc704).  Exact silicon types unverified. */
+         * 0x1c0bc704).  The QUPV3 instances at 0x800000
+         * and 0x900000 are type 1 by TZ QUPV3 AC init
+         * (0x1c081c74): with a type-2 ctx its range
+         * check 0x1c0c3758 rejects the QUP ranges
+         * 0x804000..0x805000 and 0x904000..0x905000
+         * (error 119), while 0xa00000 above already
+         * passes as type 1.  TLMM 0xf400000 is type 1
+         * by the same check on 0xf518000..0xf519000,
+         * the last QUPV3 range to fail; with it the
+         * whole TZ post-xPU init sequence completes.
+         * Exact silicon types unverified. */
         static const hwaddr type1[] = {
             0x0f800000, 0x0ac65000, 0x00a00000, 0x0061a000,
-            0x002f0000, 0x001f00000,
+            0x002f0000, 0x001f00000, 0x00900000, 0x00800000,
+            0x0f400000,
         };
         int j;
 

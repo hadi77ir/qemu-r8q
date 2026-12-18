@@ -1085,6 +1085,18 @@ static void test_tz_smmu_idr(void)
     g_assert_cmphex(readl(0x002f7370), ==, 1);
     /* TZ xPU id 30 at 0x3fe000. */
     g_assert_cmphex(readl(0x003fe3f8) & 3, ==, 2);
+    /*
+     * TZ xPU id 8 at 0x900000: QUPV3 AC init
+     * (0x1c081c74) checks the QUP range
+     * 0x904000..0x905000 against this instance and
+     * 0x1c0c551c rejects a type-2 ctx (error 119,
+     * dead-loop 0x70007e); it must report type 1.
+     */
+    g_assert_cmphex(readl(0x009003f8) & 3, ==, 1);
+    /* Same QUPV3 check for the 0x804000..0x805000 range. */
+    g_assert_cmphex(readl(0x008003f8) & 3, ==, 1);
+    /* TLMM 0xf400000: QUPV3 range 0xf518000..0xf519000. */
+    g_assert_cmphex(readl(0x0f4003f8) & 3, ==, 1);
     qtest_end();
 }
 
@@ -1646,21 +1658,38 @@ static void test_llcc_icbcfg(void)
 {
     int copy, i;
 
+    static const struct {
+        uint64_t size, end;
+    } regions[6] = {
+        { 0x080000000ULL, 0x080000000ULL },
+        { 0x200000000ULL, 0x280000000ULL },
+        { 0x080000000ULL, 0x300000000ULL },
+        { 0x100000000ULL, 0x400000000ULL },
+        { 0x100000000ULL, 0x500000000ULL },
+        { 0x100000000ULL, 0x600000000ULL },
+    };
+
     r8q_start(NULL);
     for (copy = 0; copy < 4; copy++) {
         uint64_t base = 0x09248080ULL + copy * 0x80000;
 
-        /* Header: six regions enabled in bits 4..9. */
-        g_assert_cmphex(readl(base) & 0x3f0, ==, 0x3f0);
+        /*
+         * Header bits 4..9: regions 0..1 flag-clear (the
+         * group TZ get-info accumulates into the DRAM range
+         * {0x80000000, 0x200000000}), regions 2..5 flag-set
+         * (close/skip).  All-set left TZ's containment
+         * table empty and AC heap init failed error 43.
+         */
+        g_assert_cmphex(readl(base) & 0x3f0, ==, 0x3c0);
         for (i = 0; i < 6; i++) {
             uint64_t e = base + 4 + i * 16;
-            uint64_t lo = readl(e) |
-                          ((uint64_t)(readl(e + 4) & 0xf) << 32);
-            uint64_t hi = readl(e + 8) |
-                          ((uint64_t)(readl(e + 12) & 0xf) << 32);
+            uint64_t size = readl(e) |
+                            ((uint64_t)(readl(e + 4) & 0xf) << 32);
+            uint64_t end = readl(e + 8) |
+                           ((uint64_t)(readl(e + 12) & 0xf) << 32);
 
-            g_assert_cmpuint(lo, ==, (uint64_t)i << 31);
-            g_assert_cmpuint(hi, ==, (uint64_t)(i + 1) << 31);
+            g_assert_cmpuint(size, ==, regions[i].size);
+            g_assert_cmpuint(end, ==, regions[i].end);
         }
     }
     qtest_end();

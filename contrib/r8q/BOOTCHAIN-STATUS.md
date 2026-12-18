@@ -1011,3 +1011,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (protect-range globals 0x1c1931a8/0x1c1931ac
     in 0x1c0c5380 are the prime suspect), then
     remaining TZ init, HYP/ABL/kernel/Android.
+
+29. **LLCC icbcfg size/end semantics, QUPV3 xPU types,
+    TZ post-xPU init complete (2026-12-18)**: stage
+    28's stop 0x1c0c06f0 was AC heap registration
+    (error 43): icbcfg entries are {size, end}, not
+    {base, end}, and header bits 4..9 are a per-region
+    flag where flag-clear entries accumulate into the
+    DRAM range get-info 0x1c0b91e0 returns; the old
+    all-flag-set identity map left TZ's containment
+    table empty.  Model now reports regions 0..1
+    flag-clear covering 0..0x80000000 and DRAM
+    0x80000000..0x280000000, closed by flag-set
+    regions above DRAM.  QUPV3 AC init 0x1c081c74
+    then failed error 119 in range check 0x1c0c3758
+    successively on 0x904000, 0x804000 and
+    0xf518000: xPU instances 0x900000, 0x800000 and
+    TLMM 0xf400000 are type 1 (16-byte grouping),
+    like 0xa00000 already was.  With those, every
+    post-xPU init step returns 0 (0x1c0c06f0,
+    0x1c0c0e14, 0x1c0bb7f4, 0x1c088844, QUPV3
+    0x1c081c74, 0x1c0baaf8, 0x1c0c0230; gdb
+    breakpoint-verified).  qtest 31/31 (llcc-icbcfg
+    and tz-smmu-idr extended).  Verified stock run
+    (smp1, 8G, snapshot LUNs, 420 s, strict warn
+    S1=2 known GCC CBCR): new exact stop dead-loop
+    link 0x1c05e5cc (PC 0x7565de5cc, S-EL1h), error
+    0x300041 from 0x1c05ed90 via 0x1c05fec8:
+    0x1c0d1f80 or 0x1c0d2350 returns nonzero.
+    HYP/ABL/kernel/Android not reached yet.  Next:
+    diagnose 0x1c0d1f80/0x1c0d2350, then remaining
+    TZ init toward HYP/ABL.
