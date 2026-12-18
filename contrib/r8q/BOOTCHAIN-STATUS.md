@@ -547,6 +547,33 @@ Verified stage by stage:
     the SMEM/AOP-share sequence are slow, not hung --
     sample PC via monitor before concluding a hang.
 
+14. **OEM/QTI skipped, AOP auth stop (2026-12-18)**:
+    multiimgoem's stock image is not an ELF (zero header,
+    signer trailer at 0x4000) and multiimgqti is empty.
+    Each optional image's SBL1 pre-callback
+    (OEM 0x14817730, QTI 0x14817790) reads the header and
+    calls SMC 0x82000212, which reaches the PBL ELF-header
+    verify at callback-table +0x140 with the header
+    pointer; failure makes the pre-callback return 1 and
+    SBL1 disables/skips the image.  The stub returned the
+    secboot magic unconditionally, so the load proceeded
+    and died at the stage-13 segment check.  +0x140 now
+    checks the ELF magic (fail: 0x102), and +0x128
+    metadata verify likewise checks [[auth+0x10]] and
+    clears out+0x1f4 on mismatch.  Verified stock run
+    (strict warn, S0=0 S1=2 S2=0 S3=0, 2 known GCC CBCR
+    readonly): `OEM_MISC Image Loaded, Delta - (0 Bytes)`,
+    `QTI_MISC Image Loaded, Delta - (0 Bytes)`,
+    `sbl1_pm_aop_pre_init_wrapper`, `AOP Image Load,
+    Start`, `Auth Metadata`, then new exact stop
+    `Error code 26000101 at boot_config.c Line 248`
+    (call stack 0x148364dc / 0x148368c8 / 0x1481584c;
+    auth-init returns 0x101 for AOP, ELF32, id 0x21,
+    load ranges 0x0b000000/0x0b0e0000/0x80800000).
+    Next: AOP auth-init metadata bounds, then QSEE
+    Dev Config/QSEE/SEC/CPUCPFW/QHEE/STI/APPSBL.
+    qtest 22/22.
+
 TZ/HYP/ABL/kernel/Android: not reached yet. ABL surface
 (UFS DXE, GOP, AVB, Odin) and kernel handoff remain ahead,
 in that order, after PM/DDR.

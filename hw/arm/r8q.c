@@ -554,7 +554,27 @@ static void r8q_pbl_load(MachineState *machine)
      * fails auth-init with 0x101 when the bounds are empty.
      * Authentication is not modelled (see stage 2 in
      * BOOTCHAIN-STATUS.md), so the stub reports a verified
-     * 0xd0-byte metadata block.  +0x148 is
+     * 0xd0-byte metadata block -- but only for an ELF image:
+     * [[auth+0x10]] is the image header pointer XBL_SEC
+     * filled from the SMC 0x82000210 parameters, and the
+     * real secboot service rejects a non-ELF/empty image
+     * (OEM_MISC is a zero header plus signer trailer,
+     * QTI_MISC is empty) at auth-init, which is how SBL1
+     * skips those optional images.  Reporting verified
+     * metadata for them instead let SBL1 proceed to the
+     * segment loader, which then died on the zero program
+     * headers (Error 1000034, boot_elf_loader.c:1514).
+     * The skip actually happens one step earlier: each
+     * optional image's SBL1 pre-callback reads the header
+     * and calls SMC 0x82000212, which reaches the PBL
+     * ELF-header verify at +0x140 with the header pointer;
+     * failure there makes the pre-callback disable the
+     * image.  Both stubs therefore check the ELF magic --
+     * +0x140 at its header argument, +0x128 at
+     * [[auth+0x10]] -- and +0x128, on mismatch, clears the result
+     * word at out+0x1f4 (a previous image may have left
+     * the magic there) and returns the secboot error
+     * 0x102.  +0x148 is
      * called as (elf_class, phdr) by XBL_SEC's segment loops
      * and via SMC 0x82000213 by SBL1's segment-info query,
      * which reports the return as the segment "type" byte;
@@ -580,12 +600,21 @@ static void r8q_pbl_load(MachineState *machine)
             0x1a9f17e0U, /* cset w0, eq */
             0xd65f03c0U, /* ret */
             /* +0x128 metadata verify: (x0=auth, x1=out) */
+            0xb4000340U, /* cbz x0, fail */
+            0xf9400809U, /* ldr x9, [x0, #0x10] */
+            0xb4000309U, /* cbz x9, fail */
+            0xf9400129U, /* ldr x9, [x9] ; image header */
+            0xb40002c9U, /* cbz x9, fail */
+            0xb940012aU, /* ldr w10, [x9] */
+            0x5288afebU, /* mov w11, #0x457f */
+            0x72a8c98bU, /* movk w11, #0x464c, lsl #16 ; ELF magic */
+            0x6b0b015fU, /* cmp w10, w11 */
+            0x54000221U, /* b.ne fail */
             0x5291fe08U, /* mov w8, #0x8ff0 */
             0x72a5d908U, /* movk w8, #0x2ec8, lsl #16 */
             0xb4000041U, /* cbz x1, 1f */
             0xb901f428U, /* str w8, [x1, #0x1f4] */
-            0xb4000160U, /* cbz x0, 2f */
-            0xf900881fU, /* str xzr, [x0, #0x110] */
+            0xf900881fU, /* 1: str xzr, [x0, #0x110] */
             0xd2801a09U, /* mov x9, #0xd0 */
             0xf9009009U, /* str x9, [x0, #0x120] */
             0xb901281fU, /* str wzr, [x0, #0x128] */
@@ -597,13 +626,29 @@ static void r8q_pbl_load(MachineState *machine)
             0xb801212aU, /* stur w10, [x9, #0x12] */
             0x2a0803e0U, /* 2: mov w0, w8 */
             0xd65f03c0U, /* ret */
+            0xb4000041U, /* fail: cbz x1, 3f */
+            0xb901f43fU, /* str wzr, [x1, #0x1f4] */
+            0x52802040U, /* 3: mov w0, #0x102 */
+            0xd65f03c0U, /* ret */
+            /* +0x140 ELF header verify: (x0=header) */
+            0xb4000120U, /* cbz x0, fail */
+            0xb940000aU, /* ldr w10, [x0] */
+            0x5288afebU, /* mov w11, #0x457f */
+            0x72a8c98bU, /* movk w11, #0x464c, lsl #16 ; ELF magic */
+            0x6b0b015fU, /* cmp w10, w11 */
+            0x54000081U, /* b.ne fail */
+            0x5291fe00U, /* mov w0, #0x8ff0 */
+            0x72a5d900U, /* movk w0, #0x2ec8, lsl #16 */
+            0xd65f03c0U, /* ret */
+            0x52802040U, /* fail: mov w0, #0x102 */
+            0xd65f03c0U, /* ret */
         };
         uint64_t stub_addr = 0x14660000ULL;
         uint64_t table = R8Q_PBL_SHARED_BASE + 0x5000;
         static const struct { int off; int stub; } entries[] = {
             { 0xf8, 0 }, { 0x100, 0 }, { 0x108, 0 }, { 0x110, 0 },
             { 0x120, 3 }, { 0x128, 12 }, { 0x130, 3 },
-            { 0x140, 3 }, { 0x150, 3 }, { 0x148, 8 },
+            { 0x140, 42 }, { 0x150, 3 }, { 0x148, 8 },
         };
         int i;
 
