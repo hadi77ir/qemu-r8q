@@ -662,3 +662,37 @@ in that order, after PM/DDR.
 boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
 82,694,144 B, vbmeta.img 8,192 B, super_empty.img 4,644 B
 (hashes in git history of this file).
+
+18. **APPSBL loaded, SBL1 done, TZ started, ABL reached
+    (2026-12-18)**: stage-17 abort was in APPSBL's
+    pre-callback 0x14817cf8 (descriptor +0x48; +0x30
+    0x14817b68 is the post-callback), walking
+    [[shared]+0xc8]+8.  Monitor dump at the abort:
+    [shared]=0x148b7028, [[shared]]=0x148b7080 (SBL1's
+    copy of the PBL shared data), [copy+0xc8]=0x14604000
+    (the info+0xc8 buffer, pointer copied there by
+    XBL_SEC), [0x14604008]=0 -- the null dereferenced at
+    0x14817d9c.  The struct is PBL's secboot seeding
+    record for its authentication of XBL, chained into
+    the ABL load: +8 points at {ELF header, program
+    headers, 0x6000 hash buffer} (0x14836b4c reads
+    EI_CLASS/phentsize/phnum from the header and copies
+    the phdrs into the auth state; 0x14833894 copies the
+    hash buffer to 0x80633e00, boot_hash_buffer.c; the
+    same chain feeds xbl_ramdump_configure_header).
+    The PBL stub now populates that buffer with the real
+    xbl.elf ehdr/phdrs and a zeroed hash buffer
+    (authentication unmodelled, dev-fused stub as
+    before).  Verified stock run (strict warn, S0=0
+    S1=2, 2 known GCC CBCR readonly): `APPSBL Image
+    Loaded, Delta - (2555904 Bytes)`,
+    `sbl1_appsbl_arch_determination`, `SBL1, End`, then
+    the post-callback SMC 0x82000114 TZ/QSEE start
+    (handler 0x1469f200) does not return; EL3 erets to
+    EL1 in relocated ABL/EDK2 (PC sampled
+    0x7565e0da4, self-loop, X30=PC -- an EDK2 assert/
+    CpuDeadLoop or poll, undiagnosed).  No ABL UART
+    output on the GENI window yet.  Next: identify the
+    ABL loop (relocation base from 0x9fa00000, EDK2
+    debug/UART surface), then ABL UFS/GOP/AVB, kernel,
+    Android.  qtest 22/22.

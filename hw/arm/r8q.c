@@ -746,6 +746,66 @@ static void r8q_pbl_load(MachineState *machine)
         physical_memory_write(R8Q_PBL_SHARED_BASE + 0x6000 + 4,
                               &media, sizeof(media));
     }
+    /*
+     * Secboot seeding at shared+0xc8: SBL1's APPSBL
+     * pre-callback (0x14817cf8) and xbl_ramdump_configure_
+     * header (0x14816b3c) both walk [[shared]+0xc8]+8 to a
+     * struct of three pointers -- ELF header, program
+     * headers, and a 0x6000-byte hash buffer
+     * (boot_hash_buffer.c) -- and reseed the auth state
+     * from them (0x14836b4c reads EI_CLASS at header+4 and
+     * phentsize/phnum at +0x36/+0x38 for ELF64, copies the
+     * phdrs; 0x14833894 copies the hash buffer to
+     * 0x80633e00).  This is the record of PBL's own
+     * authentication of XBL, chained into the ABL load.
+     * Authentication is not modelled (dev-fused stub, see
+     * above), so leave the hash buffer zeroed, but the
+     * header/phdrs are the real ones from the image PBL
+     * was given.  Leaving +0xc8 null data-aborted SBL1 at
+     * 0x14817d9c (FAR=0) after STI loaded, before APPSBL.
+     */
+    {
+        /*
+         * The struct SBL1 actually dereferences is the
+         * info+0xc8 buffer (shared+0x4000 in this stub's
+         * layout): XBL_SEC copies that pointer into the
+         * shared-data copy SBL1 walks, verified by monitor
+         * dump at the abort ([copy+0xc8] = 0x14604000,
+         * [0x14604008] = 0).  Populate that buffer, and
+         * shared+0xc8 itself for good measure.
+         */
+        uint64_t secboot = R8Q_PBL_SHARED_BASE + 0x4000;
+        uint64_t seed = R8Q_PBL_SHARED_BASE + 0xb100;
+        uint64_t ehdr = R8Q_PBL_SHARED_BASE + 0xc000;
+        uint64_t phdrs = R8Q_PBL_SHARED_BASE + 0xc100;
+        uint64_t hashbuf = 0x14670000ULL;
+        static const uint8_t zero_hash[0x6000] = { 0 };
+        g_autofree char *contents = NULL;
+        gsize len = 0;
+
+        if (g_file_get_contents(machine->kernel_filename, &contents,
+                                &len, NULL) && len >= 64 &&
+            memcmp(contents, "\x7f" "ELF", 4) == 0 &&
+            contents[4] == 2) {
+            uint64_t phoff;
+            uint16_t phentsize, phnum;
+
+            memcpy(&phoff, contents + 32, sizeof(phoff));
+            memcpy(&phentsize, contents + 54, sizeof(phentsize));
+            memcpy(&phnum, contents + 56, sizeof(phnum));
+            physical_memory_write(ehdr, contents, 64);
+            if (phoff + (gsize)phentsize * phnum <= len) {
+                physical_memory_write(phdrs, contents + phoff,
+                                      (gsize)phentsize * phnum);
+            }
+        }
+        physical_memory_write(hashbuf, zero_hash, sizeof(zero_hash));
+        physical_memory_write(seed, &ehdr, sizeof(ehdr));
+        physical_memory_write(seed + 8, &phdrs, sizeof(phdrs));
+        physical_memory_write(seed + 0x10, &hashbuf, sizeof(hashbuf));
+        physical_memory_write(secboot + 8, &seed, sizeof(seed));
+        memcpy(shared + 0xc8, &secboot, sizeof(secboot));
+    }
     memcpy(shared + 0xd0, &sub, sizeof(sub));
     memcpy(shared + 0xe8, &scratch, sizeof(scratch));
     physical_memory_write(R8Q_PBL_SHARED_BASE, shared, sizeof(shared));
