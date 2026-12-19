@@ -1059,8 +1059,10 @@ static void test_tz_smmu_idr(void)
     /* TZ xPU id 1 at 0x1dc1000, reached through the
      * overlapping 0x1dc0000 ACK window: IDR/bitmap decode
      * must alias at the 0x1000 stride or TZ caches a
-     * type-0 ctx and region programming fails (0x70007e). */
-    g_assert_cmphex(readl(0x01dc13f8) & 3, ==, 2);
+     * type-0 ctx and region programming fails (0x70007e).
+     * Type 1: BAM pipe AC assignment rejects a type-2 ctx
+     * for this instance once cryptobam caps read nonzero. */
+    g_assert_cmphex(readl(0x01dc13f8) & 3, ==, 1);
     g_assert_cmphex(readl(0x01dc13ec) & 0xff, ==, 0x3f);
     g_assert_cmphex(readl(0x01dc1900), ==, 1);
     /* TZ xPU id 55 (0x1db4000, no other window) and id 15
@@ -1834,6 +1836,59 @@ static void test_gpucc_pll(void)
     qtest_end();
 }
 
+static void test_cryptobam(void)
+{
+    const uint64_t bam = 0x01dc4000ULL;
+    const uint64_t ce = 0x01dfa000ULL;
+
+    r8q_start(NULL);
+    /* BAM revision/caps TZ pipe allocator checks. */
+    g_assert_cmphex(readl(bam + 0x1000) & 0xff, ==, 0x20);
+    g_assert_cmphex(readl(bam + 0x1008) & 0xff, ==, 8);
+    g_assert_cmphex((readl(bam + 0x1008) >> 14) & 3, ==, 1);
+    writel(bam + 0x1000, 0);
+    g_assert_cmphex(readl(bam + 0x1000) & 0xff, ==, 0x20);
+    /* Pipe ctrl regfile at +0x13000 + pipe * 0x1000. */
+    writel(bam + 0x13000, 2U);
+    g_assert_cmphex(readl(bam + 0x13000), ==, 2U);
+    writel(bam + 0x14000, 2U);
+    g_assert_cmphex(readl(bam + 0x14000), ==, 2U);
+    /* CE version gate and SHA-256 capability bit4. */
+    g_assert_cmpuint(readl(ce) >> 17, >=, 0x283);
+    g_assert_cmphex(readl(ce + 0x108) & 0x10, ==, 0x10);
+    /* Descriptor doorbell: producer data + consumer digest. */
+    {
+        const uint64_t fifo = DRAM_BASE + 0x200000;
+        const uint64_t data = DRAM_BASE + 0x201000;
+        const uint64_t out = DRAM_BASE + 0x202000;
+
+        writel(bam + 0x1381c, fifo);
+        writel(bam + 0x13820, 0x1000);
+        writel(bam + 0x13800, 0);
+        /* "abc" producer descriptor, flags 0xd0. */
+        writel(data, 0x00636261U);
+        writel(fifo, data);
+        writel(fifo + 4, 3U | (0xd0U << 24));
+        writel(bam + 0x13818, 8);
+        g_assert_cmphex(readl(bam + 0x13800) & 0xffff, ==, 8);
+        /* Consumer descriptor on pipe 1, flags 0xc0. */
+        writel(bam + 0x1481c, fifo + 0x100);
+        writel(bam + 0x14820, 0x1000);
+        writel(bam + 0x14800, 0);
+        writel(fifo + 0x100, out);
+        writel(fifo + 0x104, 32U | (0xc0U << 24));
+        writel(bam + 0x14818, 8);
+        g_assert_cmphex(readl(bam + 0x14800) & 0xffff, ==, 8);
+        /* SHA-256("abc") first word, little-endian readback. */
+        g_assert_cmphex(readl(out), ==, 0xbf1678baU);
+        g_assert_cmphex(readl(ce + 0x100) & (1U << 19),
+                        ==, 1U << 19);
+    }
+    /* xPU id 1 type 1 for BAM pipe AC assignment. */
+    g_assert_cmphex(readl(0x01dc13f8) & 3, ==, 1);
+    qtest_end();
+}
+
 static void test_apss_pdc(void)
 {
     const uint64_t base = 0x0b200000ULL;
@@ -1889,6 +1944,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/aop-dalcfg", test_aop_dalcfg);
     qtest_add_func("/r8q/gpucc-pll", test_gpucc_pll);
     qtest_add_func("/r8q/apss-pdc", test_apss_pdc);
+    qtest_add_func("/r8q/cryptobam", test_cryptobam);
     qtest_add_func("/r8q/strict-gcc-uart-tlmm-conformance",
                    test_strict_gcc_uart_tlmm_conformance);
     qtest_add_func("/r8q/strict-harness-bad-access",

@@ -23,6 +23,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/r8q-strict.h"
 #include "hw/misc/unimp.h"
+#include "crypto/hash.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "hw/virtio/virtio-mmio.h"
@@ -77,7 +78,6 @@ static const struct {
     { 0x03d00000, 0x40000, "sm8250-kgsl-gpu" },
     { 0x03da0000, 0x10000, "sm8250-gpu-smmu" },
     /* IOMMU / crypto / modem data path */
-    { 0x01dc4000, 0x1c000, "sm8250-qce2" }, /* trimmed at qce base */
     { 0x01de0000, 0x20000, "sm8250-qce" },
     { 0x01e00000, 0x10000, "sm8250-ipa" }, /* nominal window */
     /* PCIe: controller+PHY merged into one 0x8000 stub each.
@@ -133,6 +133,7 @@ struct Sm8250AckState {
     bool is_spmi_apid;
     bool is_spmi_arbiter;
     char *name;
+    GByteArray *ce_input; /* cryptobam producer data (hash) */
 };
 
 /*
@@ -375,6 +376,44 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          */
         val = ((s->regs ? s->regs[offset / 4] : 0) & 0xfffffU) |
               0x80000000U;
+    } else if (!strcmp(s->name, "sm8250-cryptobam") &&
+               offset == 0x1000) {
+        /*
+         * BAM revision at cryptobam+0x1000: TZ BAM pipe
+         * allocator 0x1c11a40c -> 0x1c087f90 rejects
+         * revision 0 (accepted: (rev & 0xf8) == 0x20 or
+         * bit rev in 0x3f800fc0), so every HWCE object
+         * init failed 0x300001, SHA-256 init returned -1,
+         * and sec-data processing dead-looped TZ init
+         * with error 0x600037.  Report a revision in the
+         * 0x20 family TZ takes the generic path for;
+         * exact silicon revision/capability fields are
+         * unverified.  Read-only hardware config.
+         */
+        val = 0x20U;
+    } else if (!strcmp(s->name, "sm8250-cryptobam") &&
+               offset == 0x1008) {
+        /* BAM caps: low byte pipe count (TZ ctx+0),
+         * bits14..15 feature field TZ 0x1c087d70 tests
+         * for 1.  Exact silicon value unverified. */
+        val = 0x4008U;
+    } else if (!strcmp(s->name, "sm8250-cryptobam") &&
+               offset == 0x36000) {
+        /* CE version at 0x01dfa000: TZ HWCE alg check
+         * 0x1c04310c takes the legacy path unless
+         * version >> 17 >= 0x283.  Exact silicon value
+         * unverified; report a version above that gate.
+         * Read-only hardware config. */
+        val = 0x06000000U;
+    } else if (!strcmp(s->name, "sm8250-cryptobam") &&
+               offset == 0x36108) {
+        /* CE capability bits at +0x108: TZ 0x1c043020
+         * maps alg/mode to a required bit (SHA-256 alg
+         * 10 / mode 8 needs bit4) and fails HWCE init
+         * with 5 when clear, so SHA-256 init returned
+         * -1.  Report the feature bits TZ can ask for;
+         * exact silicon mask unverified. */
+        val = 0x0400007fU;
     } else if (!strcmp(s->name, "sm8250-apss-pdc") &&
                offset == 0x1008) {
         /*
@@ -1192,6 +1231,152 @@ static void sm8250_devcfg_counts_install(void)
     }
 }
 
+
+/*
+ * Cryptobam descriptor DMA + CE hash, synchronous.
+ *
+ * TZ BAM submit (0x1c11a8ec) writes an 8-byte descriptor
+ * {addr32, size16 | addr[35:32] << 16 | flags << 24} into
+ * the pipe FIFO ring (base/size programmed by pipe init
+ * 0x1c088114 at pipe+0x1381c/+0x13820, EE1 pipe regs at
+ * +0x13000 + pipe * 0x1000) and rings the doorbell at
+ * pipe+0x13818 with the new ring offset; completion is
+ * polled as the current-offset register at pipe+0x13800
+ * (0x1c11a140).  Descriptor addresses are TZ VAs for SRAM
+ * buffers (link delta 0x73a580000) and physical for DRAM.
+ * Flags observed: 0x0c command-descriptor array, 0xd0
+ * producer data, 0xc0 consumer data.  Command descriptors
+ * are 16 bytes {CE reg addr, value, -1, 0}; a value of -1
+ * is a read-back slot.  Only the SHA-256 path TZ boot
+ * exercises is modelled: producer data is hashed, consumer
+ * data receives the digest; other CE operations are
+ * accept-and-complete with the digest buffer zeroed beyond
+ * it.  Exact CE register semantics are unverified.
+ */
+static hwaddr sm8250_bam_addr(uint64_t addr)
+{
+    if (addr >= 0x700000000ULL && addr < 0x800000000ULL) {
+        return addr - 0x73a580000ULL;
+    }
+    return addr;
+}
+
+static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
+                                      unsigned pipe, uint32_t target)
+{
+    hwaddr pipe_base = 0x13000 + pipe * 0x1000;
+    uint32_t *regs = s->regs;
+    uint64_t fifo;
+    uint32_t fifo_size, cur;
+    unsigned guard = 0;
+
+    if (!regs) {
+        return;
+    }
+    fifo = regs[(pipe_base + 0x81c) / 4] |
+           ((uint64_t)(regs[(pipe_base + 0x914) / 4] & 0xf) << 32);
+    fifo_size = regs[(pipe_base + 0x820) / 4] & 0xffff;
+    cur = regs[(pipe_base + 0x800) / 4] & 0xffff;
+    target &= 0xffff;
+    if (!fifo || !fifo_size) {
+        regs[(pipe_base + 0x800) / 4] = target;
+        return;
+    }
+    fifo = sm8250_bam_addr(fifo);
+    while (cur != target && guard++ < 1024) {
+        uint32_t desc[2];
+        uint64_t addr;
+        uint32_t len, flags;
+
+        if (address_space_read(&address_space_memory, fifo + cur,
+                               MEMTXATTRS_UNSPECIFIED, desc,
+                               sizeof(desc))) {
+            break;
+        }
+        addr = desc[0] | ((uint64_t)((desc[1] >> 16) & 0xf) << 32);
+        len = desc[1] & 0xffff;
+        flags = desc[1] >> 24;
+        addr = sm8250_bam_addr(addr);
+        if (flags & 0x08) {
+            /* Command-descriptor array. */
+            uint32_t off;
+
+            for (off = 0; off + 16 <= len; off += 16) {
+                uint32_t cmd[4];
+
+                if (address_space_read(&address_space_memory,
+                                       addr + off,
+                                       MEMTXATTRS_UNSPECIFIED, cmd,
+                                       sizeof(cmd))) {
+                    break;
+                }
+                if (cmd[0] >= 0x01dfa000 && cmd[0] < 0x01e04000) {
+                    hwaddr ce_off = 0x36000 + (cmd[0] - 0x01dfa000);
+
+                    if (cmd[1] == 0xffffffffU) {
+                        cmd[1] = regs[ce_off / 4];
+                        address_space_write(&address_space_memory,
+                                            addr + off + 4,
+                                            MEMTXATTRS_UNSPECIFIED,
+                                            &cmd[1], 4);
+                    } else {
+                        regs[ce_off / 4] = cmd[1];
+                        /* IV/config write starts a new hash. */
+                        if (cmd[0] == 0x01dfa310 && s->ce_input) {
+                            g_byte_array_set_size(s->ce_input, 0);
+                        }
+                    }
+                }
+            }
+        } else if (pipe == 0) {
+            g_autofree uint8_t *buf = g_malloc(len ? len : 1);
+
+            if (!address_space_read(&address_space_memory, addr,
+                                    MEMTXATTRS_UNSPECIFIED, buf,
+                                    len)) {
+                if (!s->ce_input) {
+                    s->ce_input = g_byte_array_new();
+                }
+                g_byte_array_append(s->ce_input, buf, len);
+            }
+        } else {
+            g_autofree uint8_t *buf = g_new0(uint8_t, len ? len : 1);
+            g_autofree uint8_t *digest = NULL;
+            size_t digest_len = 0;
+
+            if (s->ce_input &&
+                !qcrypto_hash_bytes(QCRYPTO_HASH_ALGO_SHA256,
+                                    (const char *)s->ce_input->data,
+                                    s->ce_input->len, &digest,
+                                    &digest_len, NULL)) {
+                memcpy(buf, digest, MIN(len, digest_len));
+                memcpy(&regs[(0x36000 + 0x3000) / 4], digest,
+                       MIN(32, digest_len));
+            }
+            address_space_write(&address_space_memory, addr,
+                                MEMTXATTRS_UNSPECIFIED, buf, len);
+        }
+        cur += 8;
+        if (cur >= fifo_size) {
+            cur = 0;
+        }
+    }
+    regs[(pipe_base + 0x800) / 4] = target;
+    /*
+     * Pipe status at +0x13028: TZ wait loop polls current
+     * offset (0x1c088340) and 0x1c08836c, which returns
+     * nonzero while status bit17 is clear; completion is
+     * bit17 clear (busy while set), bit20 set.
+     */
+    regs[(pipe_base + 0x28) / 4] =
+        (regs[(pipe_base + 0x28) / 4] & ~(1U << 17)) | (1U << 20);
+    /* CE status at +0x100: bit19 is operation-complete
+     * (TZ 0x1c043718 returns 0 only then; reading 0
+     * returns 0x20000b and the wait loop at 0x1c0459bc
+     * polls forever). */
+    regs[(0x36000 + 0x100) / 4] |= 1U << 19;
+}
+
 static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                              unsigned size)
 {
@@ -1484,6 +1669,12 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                                 GUINT_TO_POINTER(cur));
         }
     }
+    if (size == 4 && !strcmp(s->name, "sm8250-cryptobam") &&
+        offset >= 0x13818 && offset < 0x13818 + 8 * 0x1000 &&
+        ((offset - 0x13818) & 0xfff) == 0) {
+        sm8250_cryptobam_doorbell(s, (offset - 0x13818) / 0x1000,
+                                  val);
+    }
 }
 
 static const MemoryRegionOps sm8250_ack_ops = {
@@ -1665,6 +1856,12 @@ static void sm8250_xpu_create(hwaddr base)
             0x0f800000, 0x0ac65000, 0x00a00000, 0x0061a000,
             0x002f0000, 0x001f00000, 0x00900000, 0x00800000,
             0x0f400000,
+            /* id 1 at 0x1dc1000: BAM pipe AC assignment
+             * (0x1c088844 -> 0x1c0c551c) rejects a type-2
+             * ctx for this instance (error 0x70007e in
+             * xPU init) once cryptobam caps read nonzero
+             * and the assignment path runs at all. */
+            0x01dc1000,
         };
         int j;
 
@@ -2045,6 +2242,22 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      */
     sm8250_ack_create(0x00a90000, 0x10000, "sm8250-qce",
                       0x003f0000U, false);
+    /*
+     * Cryptobam at 0x01dc4000 (TZ CE1 platform BAM base,
+     * devcfg bam_tgt_config node; CE at 0x01dfa000):
+     * ACK register file plus revision/caps above.
+     * Window spans BAM plus CE at +0x36000: TZ pipe
+     * init 0x1c088114 programs pipe
+     * registers at +0x13000 + pipe * 0x1000 and checks
+     * ctrl bit1 readback, so a 64 KiB window left pipe
+     * alloc failing (HWCE init 0x300002).  Descriptor
+     * DMA semantics land when TZ hash submission is
+     * observed polling them.
+     */
+    /* Priority 1: the 0x01dc1000 SMMU ACK window (64 KiB,
+     * created later) would otherwise shadow the BAM. */
+    sm8250_ack_create_prio(0x01dc4000, 0x40000, "sm8250-cryptobam",
+                           0, false, 1);
     /*
      * Pimem block at 0x00610000: XBL_SEC Pimem init programs
      * key registers (+0x04/+0x14, second bank +0x1000c),

@@ -1114,3 +1114,39 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     0x7801d0 via 0x1c064918, or the 0x1fd33000 bit4
     gate at 0x1c0d2750 that selects this path), then
     remaining TZ init toward HYP/ABL.
+
+32. **Cryptobam/CE modelled, TZ past 0x600037
+    (2026-12-19)**: error 0x600037 was sec-data
+    processing failing SHA-256 HWCE init: BAM revision
+    at cryptobam 0x01dc4000+0x1000 read 0 (TZ pipe
+    allocator 0x1c11a40c rejects it), CE version/caps
+    at 0x01dfa000 read 0.  Named `sm8250-cryptobam`
+    (0x40000, priority 1 over the 0x1dc1000 SMMU ACK
+    window): BAM revision 0x20 family, caps pipe
+    count/feature field, CE version above TZ's
+    0x283 gate, capability bits incl. SHA-256 bit4
+    (exact silicon values unverified, read-only).
+    Descriptor DMA modelled synchronously: pipe FIFO
+    rings (EE1 regs +0x13000+pipe*0x1000, doorbell
+    +0x13818), command-descriptor arrays applied to
+    CE regs with read-back slots, producer data
+    hashed (SHA-256), consumer data receives digest,
+    CE status bit19 complete.  Pipe status +0x13028
+    completion is bit17 clear / bit20 set (TZ
+    0x1c08836c wait loop; setting bit17 looped
+    forever, verified in stock run).  xPU id1
+    0x1dc1000 is type 1 (BAM pipe AC assignment
+    rejects type-2 ctx once caps read nonzero).
+    qtest /r8q/cryptobam added, 32/32.  Verified
+    stock run (smp1, 8G, snapshot LUNs, strict warn,
+    gdb): SBL1 End, TZ descriptor doorbells complete,
+    dead-loop breakpoint 0x1c0f7a44 not hit; at
+    interrupt TZ was in sec-data crypto chunk loop
+    (stack 0x1c046cf0/0x1c04575c via TZ init
+    0x1c05d6fc) -- still inside TZ, exact next stop
+    not yet identified (slow TCG, ~9 min to TZ).
+    HYP/ABL/kernel/Android not reached yet.  Next:
+    sample PC/stack later in sec-data processing,
+    then remaining TZ init toward HYP/ABL.  Note:
+    unimp logging of the BAM poll filled /tmp;
+    run without -d unimp for long runs.
