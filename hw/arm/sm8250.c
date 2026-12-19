@@ -258,6 +258,69 @@ static bool r8q_aop_dalcfg_build(void)
         stw_le_p(blob + i * 16 + 0x10, 0x1000);
         data += total;
     }
+    /*
+     * Fourth table, type 4: CMD-DB/VRM resources.  On
+     * hardware AOP registers these dynamically (DALCFG
+     * add-property aop.mbn 0xb005b6c via 0xb0145a4,
+     * entry {name[8], value, 0, value, size=4,
+     * tail offset}, 4-byte tail whose first byte is
+     * the resource type).  Without it TZ pmic init
+     * (0x1c1114bc, via sec-data) fatals at 0x1c1115e0
+     * when the "ldoa12" name lookup (0x1c09d180)
+     * returns 0.  Names below are the stock AOP VRM
+     * name list verbatim (aop.mbn SRAM rodata,
+     * smpc1..divclkc1).  Values use AOP's CMD
+     * encoding shape (0xb014550: 4 + id << 8 for
+     * type 0) with id = list index; the exact
+     * resource ids are unverified -- TZ's pmic path
+     * only checks the lookup is nonzero.
+     */
+    {
+        static const char *const vrm[] = {
+            "smpc1", "smpc2", "smpc3", "smpc4", "smpc5",
+            "NULL", "smpc7", "smpc8", "bobc1", "smpa1",
+            "smpa2", "smpa5", "smpa6", "smpa7", "smpa8",
+            "smpa9", "smpa10", "smpf1", "rfclkd1",
+            "rfclkd2", "rfclkd3", "rfclkd4", "lnbclkd",
+            "ldoa1", "ldoa2", "ldoa3", "ldoa4", "ldoa5",
+            "ldoa6", "ldoa7", "ldoa8", "ldoa10", "ldoa11",
+            "ldoa12", "ldoa13", "ldoa14", "ldoa15",
+            "ldoa16", "ldoa17", "ldoa18", "ldoc1", "ldoc2",
+            "ldoc3", "ldoc4", "ldoc5", "ldoc6", "ldoc7",
+            "ldoc8", "ldoc9", "ldoc10", "ldoc11", "ldof1",
+            "ldof2", "ldof3", "ldof4", "ldof5", "ldof6",
+            "ldof7", "lnbclka1", "vrm.xob", "lnbclka2",
+            "lnbclka3", "rfclka1", "rfclka2", "rfclka3",
+            "divclka1", "divclka2", "lnbclkf1", "rfclkf1",
+            "divclkf1", "pbs", "vreg.sp", "gpioa8",
+            "divclkc1",
+        };
+        uint32_t count = ARRAY_SIZE(vrm);
+        uint32_t entries_size = count * 24U;
+        uint32_t total = ((entries_size | 7U) + count * 4U) & ~7U;
+        uint32_t slot = ARRAY_SIZE(tables);
+
+        if (data + total > sizeof(blob)) {
+            return false;
+        }
+        for (i = 0; i < count; i++) {
+            uint8_t *e = blob + data + i * 24U;
+            uint32_t value = 4U + (i << 8);
+
+            memcpy(e, vrm[i], strlen(vrm[i]) + 1);
+            stl_le_p(e + 8, value);
+            stl_le_p(e + 0x10, value);
+            stw_le_p(e + 0x14, 4);
+            stw_le_p(e + 0x16, i * 4U);
+            blob[data + entries_size + i * 4U] = 1;
+        }
+        stw_le_p(blob + slot * 16 + 8, 4);
+        stw_le_p(blob + slot * 16 + 0xa, data - 0x90);
+        stw_le_p(blob + slot * 16 + 0xc,
+                 data - 0x90 + entries_size);
+        stw_le_p(blob + slot * 16 + 0xe, count);
+        stw_le_p(blob + slot * 16 + 0x10, 0x1000);
+    }
     return !address_space_write(&address_space_memory,
                                 R8Q_AOP_DALCFG_BLOB,
                                 MEMTXATTRS_UNSPECIFIED,

@@ -1185,3 +1185,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     not hit; kernel/Android not reached.  Next:
     identify 0x1c1115e0 caller/assert and the
     sec-data step after hash verification.
+
+34. **AOP DALCFG type-4 VRM table, TZ past pmic
+    fatal (2026-12-19)**: stage 33's fatal was
+    0x1c1115e0, the assert after DALCFG name lookup
+    0x1c09d180("ldoa12") returned 0 in TZ pmic
+    config validation 0x1c1114bc (type 1, index 0;
+    caller chain sec-data 0x1c0f7968 -> 0x1c099934
+    -> 0x1c09a034).  Our constructed AOP DALCFG
+    blob carried only the three static tables
+    (types 3/3/5); on hardware AOP also registers
+    a dynamic type-4 CMD-DB/VRM table (add-property
+    aop.mbn 0xb005b6c via 0xb0145a4: entry
+    {name[8], value, 0, value, size=4, tail
+    offset}, 4-byte tail, first byte resource
+    type).  Blob now carries that table with the
+    stock AOP VRM name list verbatim (74 names,
+    smpc1..divclkc1, aop.mbn SRAM rodata); values
+    use AOP's CMD encoding shape (0xb014550:
+    4 + id << 8) with id = list index -- exact
+    resource ids unverified, TZ's pmic path only
+    checks nonzero.  qtest /r8q/aop-dalcfg
+    extended (slot 3 type 4, count 74, ldoa12
+    entry), 32/32.  Verified stock run (smp1, 8G,
+    snapshot LUNs, strict warn, gdb): fatal-assert
+    0x1c1115e0 and tz-fatal not hit; new exact
+    stop dead-loop 0x1c0f7ab4 in sec-data
+    completion 0x1c0f7970, after PMIC reset
+    sequence 0x1c0985d4(1) and a read/write of
+    0x0c264000 -- apparently TZ requesting SoC
+    reset after sec-data processing and waiting
+    for it.  HYP/ABL/kernel/Android not reached
+    yet.  Next: identify 0x0c264000 (reset/TCSR?)
+    from stock evidence and what state persists
+    across that reset, then model it.
