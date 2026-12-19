@@ -130,4 +130,12 @@ struct Sm8250State {
     MemoryRegion sbl1_heap; /* SBL1 heap window at 0x0b000000 */
 };
 
+/*
+ * Warm-reset retained state (stage 36): after a guest SoC
+ * reset request, restore the SRAM/SBL1 regions snapshot at
+ * the reset trigger, like hardware warm-resume retention.
+ */
+bool sm8250_warm_reset_pending(void);
+void sm8250_restore_retained(void);
+
 #endif /* HW_ARM_SM8250_H */

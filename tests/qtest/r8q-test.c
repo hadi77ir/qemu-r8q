@@ -1737,6 +1737,21 @@ static void test_soc_reset(void)
     qtest_end();
 }
 
+static void test_apcs_reset_status(void)
+{
+    r8q_start(NULL);
+    /* Cold boot: reset-status clear, TZ fresh init. */
+    g_assert_cmphex(readl(0x0c2f0000ULL), ==, 0);
+    g_assert_cmphex(readl(0x0c2f0024ULL), ==, 0);
+    g_assert_cmphex(readl(0x01fd3000ULL) & 0x10, ==, 0);
+    /* Guest warm reset: resume terms + scratch bit4. */
+    writel(0x0c264000ULL, 0);
+    g_assert_cmphex((readl(0x0c2f0000ULL) >> 4) & 7, !=, 0);
+    g_assert_cmphex(readl(0x0c2f0024ULL) & 0xf, ==, 6);
+    g_assert_cmphex(readl(0x01fd3000ULL) & 0x10, !=, 0);
+    qtest_end();
+}
+
 static void test_rpmh_config(void)
 {
     const uint64_t base = 0x18200000ULL;
@@ -2023,6 +2038,8 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/llcc-icbcfg", test_llcc_icbcfg);
     qtest_add_func("/r8q/sec-watchdog", test_sec_watchdog);
     qtest_add_func("/r8q/soc-reset", test_soc_reset);
+    qtest_add_func("/r8q/apcs-reset-status",
+                   test_apcs_reset_status);
     qtest_add_func("/r8q/rpmh-config", test_rpmh_config);
     qtest_add_func("/r8q/apss-timer", test_apss_timer);
     qtest_add_func("/r8q/aop-qmp", test_aop_qmp);

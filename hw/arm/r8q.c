@@ -167,6 +167,9 @@ static void r8q_pbl_reset(void *opaque)
         r8q_pbl_load_nested(MACHINE(s)->kernel_filename,
                             s->stock_entry);
         r8q_pbl_populate(MACHINE(s), s->pbl_sbl1_entry);
+        /* Warm resume: retained TZ SRAM/SBL1 state wins
+         * over the reload above (stage 36). */
+        sm8250_restore_retained();
     }
 
     for (i = 0; i < SM8250_NUM_CPUS; i++) {

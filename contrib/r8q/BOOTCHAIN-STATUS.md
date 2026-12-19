@@ -1275,3 +1275,36 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     state (or find what sets scratch bit4 after
     SBL1 consumes it) so the second boot skips
     sec-data and reaches HYP/ABL.
+
+36. **Warm-resume reset-reason + retained TZ SRAM
+    (2026-12-19)**: stage 35 loop root-caused.  TZ
+    EL3 entry 0x14680020 decodes APCS reset-status
+    0x0c2f0000 in 0x146849a8: resume-init
+    0x146846c0 only when ([+0]>>4)&7, [+0x20]&0x67
+    (SBL1 writes 0xf there) and [+0x24]&0xf==6;
+    resume init sets scratch bit4 (0x14684a08) so
+    gate 0x1c0d2754 skips sec-data, but calls
+    retained fn pointers 0x1468d120/128 registered
+    by fresh init (0x146804f8) -- presetting the
+    status at cold boot faults EL3 (exception loop
+    0x14684810, verified).  Model: sm8250-apcs
+    window presets +0=0x10/+0x24=6 only after a
+    guest warm reset (exact silicon values
+    unverified, minimal decode-accepted);
+    sm8250-tcsr-scratch window retained across warm
+    reset with bit4 set; TZ SRAM 0x14680000+0x33000
+    snapshot at reset trigger, restored by PBL stub
+    after its reload.  SBL1 data/BSS restore tried,
+    exception-loops second boot, dropped.  qtest
+    /r8q/apcs-reset-status added, 34/34.  Verified
+    stock run: first boot fresh init, sec-data,
+    reset once; second boot SBL1 warm-resume path
+    (scratch consumed) reaches partition-read
+    assert loop 0x1482ffd8 (stage 35 stop, now on
+    the correct path) -- partition table global
+    not initialised because storage init was
+    skipped; retained DDR/shared-data partition
+    state is the missing piece.  HYP/ABL/kernel
+    not reached.  Next: model retained partition
+    table/shared-data so warm SBL1 reaches TZ
+    resume init and skips sec-data.

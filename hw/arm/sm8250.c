@@ -31,6 +31,7 @@
 #include "qemu/error-report.h"
 #include "qobject/qlist.h"
 #include "system/address-spaces.h"
+#include "system/physmem.h"
 #include "system/system.h"
 #include "target/arm/cpu-qom.h"
 
@@ -326,6 +327,8 @@ static bool r8q_aop_dalcfg_build(void)
                                 MEMTXATTRS_UNSPECIFIED,
                                 blob, sizeof(blob));
 }
+
+static void sm8250_snapshot_retained(void);
 
 static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 {
@@ -1735,6 +1738,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
          */
         info_report("r8q: guest SoC reset requested via "
                     "0x0c264000");
+        sm8250_snapshot_retained();
         qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
         return;
     }
@@ -1912,6 +1916,41 @@ static const MemoryRegionOps sm8250_ack_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
+/*
+ * Warm-reset retained state: TZ EL3 resume init expects
+ * SRAM state fresh init registered (fn pointers
+ * 0x1468d120/128, initialised byte 0x1468e3d0), and SBL1
+ * XBL on reset, clobbering it.  Snapshot at the reset
+ * trigger, restore from the PBL stub reset handler after
+ * its reload.  Region from stock ELF segment maps:
+ * tz.mbn SRAM 0x14680000..0x146b3000.  (SBL1 data/BSS
+ * restore was tried and exception-loops second boot;
+ * SBL1 re-derives its state, stage 36.)
+ */
+static bool sm8250_warm_reset;
+static uint8_t sm8250_retained_tz[0x33000];
+
+bool sm8250_warm_reset_pending(void)
+{
+    return sm8250_warm_reset;
+}
+
+void sm8250_restore_retained(void)
+{
+    if (!sm8250_warm_reset) {
+        return;
+    }
+    physical_memory_write(0x14680000ULL, sm8250_retained_tz,
+                          sizeof(sm8250_retained_tz));
+}
+
+static void sm8250_snapshot_retained(void)
+{
+    physical_memory_read(0x14680000ULL, sm8250_retained_tz,
+                         sizeof(sm8250_retained_tz));
+    sm8250_warm_reset = true;
+}
+
 static void sm8250_ack_apply_presets(Sm8250AckState *s)
 {
     s->prng_state = 0x9e3779b9;
@@ -1936,6 +1975,35 @@ static void sm8250_ack_apply_presets(Sm8250AckState *s)
          */
         s->regs[0x34 / 4] = 0x82000000U;
     }
+    if (s->regs && s->name && !strcmp(s->name, "sm8250-apcs") &&
+        sm8250_warm_reset_pending()) {
+        /*
+         * APCS reset-status at 0x0c2f0000: TZ EL3 entry
+         * (tz.mbn 0x14680020) calls 0x146849a8, which
+         * takes the resume-init path 0x146846c0 only
+         * when ([+0x00] >> 4) & 7, [+0x20] & 0x67 and
+         * [+0x24] & 0xf == 6 all hold; resume init sets
+         * TCSR scratch 0x01fd3000 bit4 (0x14684a08, when
+         * scratch reads zero), and TZ gate 0x1c0d2754
+         * then skips sec-data provisioning.  With these
+         * reading zero (catch-all) every boot took the
+         * fresh-init path, sec-data re-provisioned and
+         * requested reset forever (stage 35 loop).
+         * Presetting them at cold boot instead faults:
+         * resume init calls retained fn pointers at
+         * 0x1468d120/128 that only fresh init registers
+         * (verified stage 36, EL3 exception loop
+         * 0x14684810).  So preset only after a guest
+         * warm reset, with retained SRAM restored (see
+         * sm8250_restore_retained).  SBL1 writes 0xf to
+         * +0x20 itself (0x14817130), satisfying the
+         * middle term.  Minimal values the stock decode
+         * accepts; exact silicon reset values
+         * unverified.  Guest writes replace them.
+         */
+        s->regs[0x00 / 4] = 0x10U;
+        s->regs[0x24 / 4] = 6U;
+    }
 }
 
 static void sm8250_ack_reset(DeviceState *dev)
@@ -1955,13 +2023,23 @@ static void sm8250_ack_reset(DeviceState *dev)
      * flag only when the fuse write at 1c064894 returns
      * success) before requesting this reset.  Clearing
      * the fuse regs here made every boot re-provision
-     * and reset again.  The TCSR scratch word at
-     * 0x01fd3000 is not the progress flag: SBL1
-     * 0x14817ecc consumes bits 0x30 as a warm-resume
-     * skip-storage-init flag and clears them.
+     * and reset again.  TCSR scratch 0x01fd3000 is
+     * retained across warm reset like QFPROM: bit4 is
+     * the warm-resume flag SBL1 0x14817ecc consumes
+     * (clears bits 0x30, skips storage init) and TZ
+     * EL3 resume init re-sets (0x14684a08) so the
+     * sec-data gate 0x1c0d2754 skips provisioning.
+     * It must read zero at SBL1 time on a cold boot,
+     * so only the guest warm reset sets it (preset
+     * below); exact setter on hardware unverified.
      */
-    if (s->regs && strcmp(s->name, "sm8250-qfprom")) {
+    if (s->regs && strcmp(s->name, "sm8250-qfprom") &&
+        strcmp(s->name, "sm8250-tcsr-scratch")) {
         memset(s->regs, 0, (size_t)s->size);
+    }
+    if (s->regs && !strcmp(s->name, "sm8250-tcsr-scratch") &&
+        sm8250_warm_reset_pending()) {
+        s->regs[0] |= 0x10U;
     }
     if (s->sparse) {
         /*
@@ -2497,6 +2575,14 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     /* SoC reset trigger; see ack_write. */
     sm8250_ack_create(0x0c264000, 0x1000, "sm8250-reset",
                       0, false);
+    /* APCS reset-status; presets in ack_apply_presets. */
+    sm8250_ack_create(0x0c2f0000, 0x1000, "sm8250-apcs",
+                      0, false);
+    /* TCSR scratch word 0x01fd3000; retained across warm
+     * reset (see ack_reset), bit4 = warm-resume/sec-data
+     * done flag SBL1/TZ exchange. */
+    sm8250_ack_create(0x01fd3000, 0x1000,
+                      "sm8250-tcsr-scratch", 0, false);
     /*
      * AOP QMP message RAM at 0x0c300000: TZ RPMH init
      * (0x1c0a63a0) finishes by polling the low word at
