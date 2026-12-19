@@ -1759,6 +1759,8 @@ static void test_apcs_reset_status(void)
     g_assert_cmphex(readl(0x0c2f0024ULL) & 0xf, ==, 6);
     /* Scratch bit5 warm, bit4 (dload cookie) clear. */
     g_assert_cmphex(readl(0x01fd3000ULL) & 0x30, ==, 0x20);
+    /* Shared-info s2/s3 flag: warm gate in dload_check. */
+    g_assert_cmphex(readl(0x146bf01cULL), ==, 1);
     qtest_end();
 }
 

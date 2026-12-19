@@ -1961,6 +1961,36 @@ static void sm8250_snapshot_retained(void)
                          sizeof(sm8250_retained_tz));
     physical_memory_read(0x09060000ULL, sm8250_retained_dsf,
                          sizeof(sm8250_retained_dsf));
+    /*
+     * Boot shared-info s2/s3 flag at SRAM 0x146bf01c:
+     * SBL1 boot_dload_check (0x148181b8) on the warm
+     * path (TCSR scratch bits 0x30 consumed by
+     * 0x14817ecc, storage init skipped) reaches the
+     * gate at 0x1481826c and enters boot_init_for_dload
+     * (fn ptr 0x14816b94, tail-branches to XBLRamDump
+     * 0x8063e000, never returns) unless shared-info
+     * +0x1c == 1, logging "boot_dload_check : s2 (warm
+     * reset) / s3 reset enabled" on the other path.
+     * Cold boot bypasses the gate via the warm-magic
+     * check at 0x146bf65c (0x1481a938) failing.  SBL1
+     * shared-info init (0x14838078) memsets the struct
+     * to 0xff only when its magic at +0 is absent, so
+     * +0x1c is retained SRAM state whose setter is
+     * outside SBL1 (PBL/TZ; exact setter unverified) --
+     * observed 0xffffffff on both boots, hence dload
+     * on the sec-data warm reset.  A guest-requested
+     * warm reset is the s2/s3 case, so record the flag
+     * at the reset trigger; cold boot is unchanged.
+     * The DAL/PON byte path after the gate (PMIC
+     * 0x88d bit0 via 0x148277d0) then records
+     * shared+0x24 and returns normally either way.
+     */
+    {
+        uint32_t s2_s3 = 1;
+
+        physical_memory_write(0x146bf01cULL, &s2_s3,
+                              sizeof(s2_s3));
+    }
     sm8250_warm_reset = true;
 }
 

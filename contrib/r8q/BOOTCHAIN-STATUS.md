@@ -1359,3 +1359,41 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     DAL property byte at 0x14818290/0x148277d0)
     so warm SBL1 takes the normal sequence to TZ
     resume.
+
+38. **s2/s3 shared-info flag, dload distinguished,
+    error-handler hard reset next (2026-12-19)**:
+    stage 37 distinguisher found.  boot_dload_check
+    0x148181b8: cold boot bypasses the gate (warm
+    magic at shared-info 0x146bf65c invalid,
+    0x1481a938 returns 0, magic/DAL path returns
+    normal); warm boot consumes TCSR scratch 0x20
+    (0x14817ecc), skips storage init, and at gate
+    0x1481826c enters boot_init_for_dload
+    (0x14816b94, tail-branch XBLRamDump 0x8063e000)
+    unless boot shared-info (ptr global 0x14890b00
+    = 0x146bf000) +0x1c == 1 -- the "s2 (warm
+    reset) / s3 reset enabled" flag (log string at
+    0x14818238).  Observed +0x1c = 0xffffffff both
+    boots; SBL1 shared-info init 0x14838078 memsets
+    0xff only when magic +0 absent, so the field is
+    retained SRAM state set outside SBL1 (PBL/TZ,
+    exact setter unverified).  DAL/PON path after
+    the gate (0x14818290 -> 0x148277d0, PMIC 0x88d
+    bit0) records shared+0x24 and returns normal
+    either way; PON is not the distinguisher.
+    Model: record +0x1c = 1 at the guest warm-reset
+    trigger (the s2/s3 case); cold boot unchanged.
+    qtest /r8q/apcs-reset-status extended, 34/34.
+    Verified stock run (smp1, 8G, snapshot LUNs,
+    strict warn, gdb): cold boot unchanged, sec-data
+    reset once; warm boot shared-gate -> DAL ->
+    dload-ret-normal, no boot_init_for_dload.  New
+    exact stop: a later SBL1 init-table entry
+    (walker 0x14836270) fails into
+    boot_error_handler hard reset (0x14832cc4 from
+    0x14833204, file boot_error_handler.c line
+    0x36d), third XBL_SEC entry -- reset loop, error
+    code/caller not yet pinned.  TZ resume init,
+    sec-data skip, HYP, ABL, kernel not reached.
+    Next: pin the failing init entry/error code
+    after dload_check returns on the warm boot.
