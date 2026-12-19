@@ -329,12 +329,30 @@ static bool r8q_aop_dalcfg_build(void)
 }
 
 static void sm8250_snapshot_retained(void);
+/* Sec-data warm reset: TCSR scratch bit4 pending re-present
+ * after SBL1 consumption (see ack reset/write). */
+static bool sm8250_scratch_bit4_pending;
 
 static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 {
     Sm8250AckState *s = opaque;
     uint32_t val;
 
+    if (offset == 0 && s->name && !strcmp(s->name, "sm8250-apcs") &&
+        sm8250_scratch_bit4_pending) {
+        /*
+         * TZ EL3 entry decode (0x146849a8) reads APCS +0
+         * first; SBL1 reads +4/+0x20/+0x24 but not +0.
+         * Re-present scratch bit4 here (see ack write
+         * comment; exact stock setter unverified).
+         */
+        uint32_t scratch;
+
+        physical_memory_read(0x01fd3000ULL, &scratch, sizeof(scratch));
+        scratch |= 0x10U;
+        physical_memory_write(0x01fd3000ULL, &scratch, sizeof(scratch));
+        sm8250_scratch_bit4_pending = false;
+    }
     if (s->is_prng && offset == 0) {
         uint32_t x = s->prng_state;
 
@@ -1900,6 +1918,28 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                                 GUINT_TO_POINTER(cur));
         }
     }
+    if (size == 4 && offset == 0 &&
+        !strcmp(s->name, "sm8250-tcsr-scratch") && s->regs &&
+        sm8250_scratch_bit4_pending && !(val & 0x30U)) {
+        /*
+         * SBL1 dload_check consumption write (0x14817ecc
+         * clears bits 0x30): re-present bit4 for the TZ
+         * sec-data gate (0x1c0d2754 tests scratch & 0x10
+         * via 0x14690724).  TZ sets bit4 before requesting
+         * the sec-data reset (0x1c04b510 via 0x14690704)
+         * and XBL_SEC has a re-set path (0x1469eb68), but
+         * the exact stock setter/timing after SBL1 is
+         * unverified; presenting bit4 from reset instead
+         * makes SBL1 take the s2 DDR path and
+         * boot_clock_init_rpm faults on the null clock
+         * table pointer (stage 39/40 probes), while
+         * presenting it at TZ entry lets fresh TZ init
+         * complete to HYP.  Labelled model, not silicon
+         * truth.
+         */
+        s->regs[0] |= 0x10U;
+        sm8250_scratch_bit4_pending = false;
+    }
     if (size == 4 && !strcmp(s->name, "sm8250-cryptobam") &&
         offset >= 0x13818 && offset < 0x13818 + 8 * 0x1000 &&
         ((offset - 0x13818) & 0xfff) == 0) {
@@ -2056,9 +2096,21 @@ static void sm8250_ack_apply_presets(Sm8250AckState *s)
          * decode accepts; exact silicon reset values
          * unverified.  Guest writes replace them.
          */
-        s->regs[0x00 / 4] = 0x10U;
+        /*
+         * Correction (stage 40): do NOT preset the
+         * resume-decode terms +0x00/+0x24.  Resume init
+         * 0x14684888 calls retained fn pointer
+         * [0x14684998] (from 0x1468d128, registered only
+         * by fresh init 0x14680584); XBL_SEC/SBL1 reload
+         * tz.mbn on the warm boot, so it reads 0 and EL3
+         * exception-loops at 0x14684810 (ELR/FAR 0,
+         * ESR 0x02000000, context at 0x1468e280).
+         * The sec-data warm reset takes fresh TZ init;
+         * sec-data is skipped via scratch bit4 at the
+         * gate, not via resume init.  Only +0x04 bit1
+         * (DDR-retained term) is preset.
+         */
         s->regs[0x04 / 4] = 0x2U;
-        s->regs[0x24 / 4] = 6U;
     }
 }
 
@@ -2135,6 +2187,7 @@ static void sm8250_ack_reset(DeviceState *dev)
          * guest's own schedule, not as a preset.
          */
         s->regs[0] &= ~0x30U;
+        sm8250_scratch_bit4_pending = true;
     }
     if (s->sparse) {
         /*

@@ -1437,3 +1437,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     HYP/ABL/kernel/Android not reached.  Next:
     dump EL3 exception context (ELR/FAR/ESR at
     0x1468e280) to pin the resume-init fault.
+
+40. **EL3 resume fault pinned; fresh TZ init, HYP
+    reached (2026-12-19)**: correction to stages
+    36-39.  Exception context at 0x1468e280 (probe73,
+    gdb): ELR/FAR 0, ESR 0x02000000, x30 0x14684890 --
+    resume init 0x14684888 blr through retained fn
+    pointer [0x14684998] (from 0x1468d128) reading 0,
+    because XBL_SEC/SBL1 reload tz.mbn on the warm
+    boot and only fresh init (0x14680584) registers
+    it.  The APCS resume-decode preset was the wrong
+    class for the sec-data warm reset.  Poke probe74
+    (APCS +0/+0x24 clear, scratch bit4 set at TZ
+    entry) reached HYP 0x80040000 in 2 s; poke
+    probe75 (scratch bit4 from XBL_SEC entry) faulted
+    in boot_clock_init_rpm as stage 39.  Model:
+    preset only APCS +0x04 bit1; scratch bit4 pending
+    on warm reset, re-presented on TZ-entry APCS +0
+    read (0x146849a8; SBL1 reads +4/+0x20/+0x24, not
+    +0) -- TZ sets bit4 before requesting reset
+    (0x1c04b510) and XBL_SEC has a re-set path
+    (0x1469eb68), but exact stock setter/timing after
+    SBL1 is unverified, labelled in code.  qtest
+    /r8q/apcs-reset-status updated, 34/34.  Verified
+    stock run (smp1, 8G, snapshot LUNs, strict warn,
+    gdb, probe76): cold boot sec-data, reset once;
+    warm boot fresh TZ init, sec-data skipped, HYP
+    entry 0x80040000 (x0 0x9fc00000, x1 2) at 349 s.
+    New exact stop: HYP dead-loop 0x80045848,
+    x0 0xfffffffe, PC-sampled repeatedly.  ABL
+    (0x9fa00000)/kernel/Android not reached.  Next:
+    diagnose HYP loop at 0x80045848 (hyp.mbn
+    disassembly, error -2 path) toward ABL.
