@@ -3122,6 +3122,35 @@ bool ufs_hc_realize(UfsHc *u, DeviceState *dev, uint32_t min_mmio_size,
     return true;
 }
 
+void ufs_hc_reset(UfsHc *u)
+{
+    /*
+     * Warm SoC reset: the host controller returns to its
+     * power-on register state and drops its IRQ.  Without
+     * this, first-boot interrupt status/enable survive
+     * into the second boot (TZ sec-data completion
+     * requests a reset at 0x0c264000) and SBL1 takes an
+     * IRQ storm before its handler is ready.  LU contents
+     * persist, like the flash itself.
+     */
+    timer_del(&u->idle_timer);
+    for (int i = 0; i < u->params.nutrs; i++) {
+        ufs_clear_req(&u->req_list[i]);
+        u->req_list[i].state = UFS_REQUEST_IDLE;
+    }
+    memset(&u->strict_fsm, 0, sizeof(u->strict_fsm));
+    memset(&u->strict_poll_is, 0, sizeof(u->strict_poll_is));
+    memset(&u->strict_poll_hcs, 0, sizeof(u->strict_poll_hcs));
+    u->strict_origin_pc = 0;
+    u->hid_fragment_count = 0;
+    u->hid_defrag_total = 0;
+    u->hid_defrag_remaining = 0;
+    ufs_init_hc(u);
+    if (u->irq) {
+        qemu_set_irq(u->irq, 0);
+    }
+}
+
 void ufs_hc_unrealize(UfsHc *u)
 {
     timer_del(&u->idle_timer);

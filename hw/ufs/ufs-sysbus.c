@@ -80,11 +80,17 @@ static void ufs_sysbus_unrealize(DeviceState *dev)
     ufs_hc_unrealize(&s->hc);
 }
 
+static void ufs_sysbus_reset(DeviceState *dev)
+{
+    ufs_hc_reset(&SYSBUS_UFS(dev)->hc);
+}
+
 static void ufs_sysbus_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     dc->realize = ufs_sysbus_realize;
+    device_class_set_legacy_reset(dc, ufs_sysbus_reset);
     dc->unrealize = ufs_sysbus_unrealize;
     device_class_set_props(dc, ufs_sysbus_props);
     ufs_hc_class_init(oc);

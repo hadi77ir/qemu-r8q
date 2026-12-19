@@ -1219,3 +1219,59 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     yet.  Next: identify 0x0c264000 (reset/TCSR?)
     from stock evidence and what state persists
     across that reset, then model it.
+
+35. **SoC reset trigger 0x0c264000 modelled, warm
+    reset boots again (2026-12-19)**: three stock
+    sites write 0 to 0x0c264000 then dead-loop --
+    TZ sec-data completion 0x1c0f7aa4, TZ fatal
+    0x1c0c7754, XBL_SEC fatal 0x1468a14c -- so it
+    is the SoC reset trigger (APCS region, near
+    sec watchdog 0x0c230000; exact block name
+    unverified).  Modelled as sm8250-reset ack
+    window: write at +0 requests guest reset.
+    Warm-reset state modelled from second-boot
+    failures, each observed: PBL stub reloads
+    nested XBL_SEC ELF, outer ELF PT_LOAD contents
+    and BSS, and re-runs shared-data fabrication
+    (else SBL1 page-table pool/logger table are
+    mutated, exception loop via 0x14838b04);
+    ack MMIO regfiles clear + presets reapply,
+    PMIC model back to presets and devcfg/ADC/ICB
+    nullification stubs reinstall (else
+    pm_driver_init returns 0x40 from un-stubbed
+    DAL_AdcDeviceAttach, hard reset "DDR not
+    initialized"); UFS host controller resets
+    (LU contents persist); QFPROM fuse regs
+    persist (fuses are permanent).  qtest
+    /r8q/soc-reset added, 33/33.  Verified stock
+    runs: first boot SBL1 End -> TZ sec-data hash
+    -> reset requested once; second boot SBL1
+    main with identical pool struct, SBL1 End,
+    TZ sec-data again -- and requests reset
+    again.  Exact stop: sec-data reset loop.
+    Diagnosis so far: sec-data flag byte
+    (0x1c1a0790) is set per successfully processed
+    entry (0x1c0f6e80, fuse write 0x1c064894
+    returns success even if already blown,
+    0x1c07d530 subset check), so persistence of
+    provisioning alone does not stop it; TZ gate
+    0x1c0d2754 skips sec-data only if TCSR
+    scratch 0x01fd3000 bit4 is set, but SBL1
+    0x14817ecc consumes bits 0x30 as a
+    warm-resume skip-storage-init flag (clears
+    them, returns 1, caller 0x14818258 skips
+    0x1481a938) and with bit4 preset the second
+    boot hangs in SBL1 partition-read assert
+    loop 0x1482ffd8 (0x1481bc40 returns nonzero,
+    partition table global 0x148b72a0 not
+    initialised) -- warm-resume retained-state
+    semantics not yet modelled.  XBL_SEC entry
+    0x146846c0 (early init 0x14684848 sets bit4
+    iff scratch reads zero) is bypassed by our
+    PBL-stub entry 0x1469b000.  HYP
+    (0x80040000) / ABL (0x9fa00000) breakpoints
+    not hit; kernel/Android not reached.  Next:
+    model warm-resume retained SBL1/DDR/storage
+    state (or find what sets scratch bit4 after
+    SBL1 consumes it) so the second boot skips
+    sec-data and reaches HYP/ABL.

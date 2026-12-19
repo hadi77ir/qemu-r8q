@@ -1093,6 +1093,8 @@ static uint8_t *sm8250_pmic_reg(unsigned ch, unsigned addr)
                             [addr & 0xff];
 }
 
+static bool sm8250_devcfg_counts_installed;
+
 static void sm8250_devcfg_counts_install(void)
 {
     /*
@@ -1110,8 +1112,7 @@ static void sm8250_devcfg_counts_install(void)
      * prologue + fallthrough.  HYJ1 build, exact
      * first-word match required.
      */
-    static bool counts_installed;
-    if (!counts_installed) {
+    if (!sm8250_devcfg_counts_installed) {
         /*
          * Stub (assembled, plain counts): prop102
          * SMPS 10/0/8, prop104 LDO 18/0/11, prop107
@@ -1141,7 +1142,7 @@ static void sm8250_devcfg_counts_install(void)
             0xd65f03c0, 0x52800240, 0xd65f03c0,
         };
         uint32_t orig = 0, branch = 0x1401313b;
-        counts_installed = true;
+        sm8250_devcfg_counts_installed = true;
         physical_memory_read(0x1482a314ULL, &orig,
                              sizeof(orig));
         if (orig == 0xa9be4ff4U) {
@@ -1716,6 +1717,27 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
          */
         s->regs[0x98 / 4] |= 1U;
     }
+    if (!strcmp(s->name, "sm8250-reset") && offset == 0) {
+        /*
+         * SoC reset trigger at 0x0c264000 (APCS region, near
+         * the secure watchdog at 0x0c230000 and QTimer at
+         * 0x0c220000; exact block name unverified).  Three
+         * independent stock sites write 0 here and then
+         * dead-loop waiting for the reset: TZ sec-data
+         * completion 0x1c0f7aa4 (after PMIC reset sequence
+         * 0x1c0985d4(1), stage 34 stop), TZ fatal
+         * 0x1c0c7754, and XBL_SEC fatal 0x1468a14c.  Model
+         * the write as a guest system reset: the PBL stub
+         * reset handler re-enters XBL_SEC, MMIO regfiles
+         * and UFS contents persist (warm reset), so state
+         * sec-data provisioned before requesting the reset
+         * is visible to the next boot like hardware.
+         */
+        info_report("r8q: guest SoC reset requested via "
+                    "0x0c264000");
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        return;
+    }
     if (size == 4 && !strcmp(s->name, "sm8250-llcc") &&
         (offset & 0xffff) == 0x8020 && s->regs) {
         /* Command determines the +0x8070 state readback. */
@@ -1890,15 +1912,8 @@ static const MemoryRegionOps sm8250_ack_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
-static void sm8250_ack_realize(DeviceState *dev, Error **errp)
+static void sm8250_ack_apply_presets(Sm8250AckState *s)
 {
-    Sm8250AckState *s = SM8250_ACK(dev);
-
-    /* Catch-all windows get a sparse register file instead. */
-    s->regs = s->size <= 0x1000000 ? g_new0(uint32_t, s->size / 4) : NULL;
-    if (!s->regs) {
-        s->sparse = g_hash_table_new(g_direct_hash, g_direct_equal);
-    }
     s->prng_state = 0x9e3779b9;
     if (s->regs && s->name && !strcmp(s->name, "sm8250-pimem")) {
         /*
@@ -1921,6 +1936,85 @@ static void sm8250_ack_realize(DeviceState *dev, Error **errp)
          */
         s->regs[0x34 / 4] = 0x82000000U;
     }
+}
+
+static void sm8250_ack_reset(DeviceState *dev)
+{
+    Sm8250AckState *s = SM8250_ACK(dev);
+
+    /*
+     * Warm SoC reset (TZ sec-data completion writes the
+     * reset trigger at 0x0c264000 and expects a fresh
+     * boot): MMIO blocks return to reset state, so clear
+     * the register files and reapply presets.  Without
+     * this the second boot inherits first-boot clock/
+     * SPMI/UFS-adjacent state and SBL1 exception-loops.
+     * QFPROM fuse state is the exception: fuses are
+     * permanent, and TZ sec-data provisioning blows
+     * rollback fuses (1c0f6e80 sets its reset-required
+     * flag only when the fuse write at 1c064894 returns
+     * success) before requesting this reset.  Clearing
+     * the fuse regs here made every boot re-provision
+     * and reset again.  The TCSR scratch word at
+     * 0x01fd3000 is not the progress flag: SBL1
+     * 0x14817ecc consumes bits 0x30 as a warm-resume
+     * skip-storage-init flag and clears them.
+     */
+    if (s->regs && strcmp(s->name, "sm8250-qfprom")) {
+        memset(s->regs, 0, (size_t)s->size);
+    }
+    if (s->sparse) {
+        /*
+         * Only on a guest-requested warm reset, not the
+         * initial device reset (which runs more than
+         * once): bit4 already set at cold boot makes
+         * SBL1 take its warm DDR path and hang.
+         */
+        g_hash_table_remove_all(s->sparse);
+    }
+    if (s->is_spmi_arbiter) {
+        memset(sm8250_spmi_map, 0, sizeof(sm8250_spmi_map));
+        /*
+         * PMIC model state back to presets: first-boot
+         * SPMI writes (PBS/ADC/regulator config) otherwise
+         * make the second boot fail DAL_AdcDeviceAttach
+         * and hard-reset with DDR not initialized.  The
+         * real PMIC keeps some state across a SoC warm
+         * reset, but our presets are placeholders for its
+         * register map, not verified retention values.
+         */
+        sm8250_pmic_init_done = false;
+        sm8250_pmic_init();
+        /*
+         * The devcfg/ADC/ICB nullification stubs patch
+         * SBL1 code in RAM; the PBL stub reloads XBL on
+         * warm reset, restoring the original code, so
+         * they must be installed again on the next boot
+         * (without this pm_driver_init returns 0x40 from
+         * the un-stubbed ADC attach and hard-resets).
+         */
+        sm8250_devcfg_counts_installed = false;
+        memset(sm8250_pbs_ptr, 0, sizeof(sm8250_pbs_ptr));
+    }
+    if (s->ce_input) {
+        g_byte_array_set_size(s->ce_input, 0);
+    }
+    memset(s->ce_state, 0, sizeof(s->ce_state));
+    s->ce_config = 0;
+    s->ce_total = 0;
+    sm8250_ack_apply_presets(s);
+}
+
+static void sm8250_ack_realize(DeviceState *dev, Error **errp)
+{
+    Sm8250AckState *s = SM8250_ACK(dev);
+
+    /* Catch-all windows get a sparse register file instead. */
+    s->regs = s->size <= 0x1000000 ? g_new0(uint32_t, s->size / 4) : NULL;
+    if (!s->regs) {
+        s->sparse = g_hash_table_new(g_direct_hash, g_direct_equal);
+    }
+    sm8250_ack_apply_presets(s);
     memory_region_init_io(&s->iomem, OBJECT(dev), &sm8250_ack_ops, s,
                           s->name, s->size);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
@@ -1955,6 +2049,7 @@ static void sm8250_ack_class_init(ObjectClass *oc, const void *data)
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     dc->realize = sm8250_ack_realize;
+    device_class_set_legacy_reset(dc, sm8250_ack_reset);
     dc->desc = "SM8250 ACK register-file stub";
     dc->user_creatable = false;
     device_class_set_props(dc, sm8250_ack_properties);
@@ -2398,6 +2493,9 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     }
     /* Secure watchdog TZ programs after icbcfg; see ack_read. */
     sm8250_ack_create(0x0c230000, 0x1000, "sm8250-sec-watchdog",
+                      0, false);
+    /* SoC reset trigger; see ack_write. */
+    sm8250_ack_create(0x0c264000, 0x1000, "sm8250-reset",
                       0, false);
     /*
      * AOP QMP message RAM at 0x0c300000: TZ RPMH init

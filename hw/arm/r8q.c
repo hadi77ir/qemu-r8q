@@ -56,6 +56,7 @@ struct R8qMachineState {
     bool guest_el2;
     bool stock_boot;
     uint64_t stock_entry;
+    uint64_t pbl_sbl1_entry;
     uint64_t strict_poll_limit;
     struct arm_boot_info boot_info;
 };
@@ -143,10 +144,30 @@ static char *r8q_get_strict_summary(Object *obj, Error **errp)
 #define R8Q_PBL_SHARED_BASE 0x14600000ULL
 #define R8Q_PBL_SHARED_SIZE 0x1000
 
+static void r8q_pbl_load_nested(const char *filename, uint64_t entry);
+static void r8q_pbl_populate(MachineState *machine, uint64_t entry);
+
 static void r8q_pbl_reset(void *opaque)
 {
     R8qMachineState *s = opaque;
     int i;
+
+    /*
+     * Warm reset (e.g. TZ sec-data completion writing the
+     * SoC reset trigger at 0x0c264000): PBL ROM would
+     * reload XBL and rebuild its shared data, so do the
+     * same.  Outer ELF segments are ROM blobs and reload
+     * themselves; the nested XBL_SEC ELF and the shared
+     * fabrication are plain RAM writes and must be redone
+     * or the second boot runs on mutated globals and
+     * SBL1 spins.  DRAM/MMIO/UFS state outside those
+     * regions persists, like hardware warm reset.
+     */
+    if (MACHINE(s)->kernel_filename && s->pbl_sbl1_entry) {
+        r8q_pbl_load_nested(MACHINE(s)->kernel_filename,
+                            s->stock_entry);
+        r8q_pbl_populate(MACHINE(s), s->pbl_sbl1_entry);
+    }
 
     for (i = 0; i < SM8250_NUM_CPUS; i++) {
         CPUState *cs = CPU(&s->soc.cpu[i]);
@@ -480,9 +501,6 @@ static void r8q_pbl_load(MachineState *machine)
     R8qMachineState *s = R8Q_MACHINE(machine);
     uint64_t entry = 0, low = 0, high = 0;
     ssize_t size;
-    uint8_t shared[R8Q_PBL_SHARED_SIZE] = { 0 };
-    uint64_t sub = R8Q_PBL_SHARED_BASE + 0x400;
-    uint64_t scratch = R8Q_PBL_SHARED_BASE + 0x800;
 
     if (!machine->kernel_filename) {
         error_report("r8q: stock-boot=on needs -kernel <xbl.elf> "
@@ -500,7 +518,82 @@ static void r8q_pbl_load(MachineState *machine)
     if (!s->stock_entry) {
         s->stock_entry = entry;
     }
+    s->pbl_sbl1_entry = entry;
     r8q_pbl_load_nested(machine->kernel_filename, s->stock_entry);
+    r8q_pbl_populate(machine, entry);
+    qemu_register_reset(r8q_pbl_reset, s);
+    info_report("r8q PBL stub: XBL segments %#" PRIx64 "..%#" PRIx64
+                ", entering XBL_SEC at %#" PRIx64 " (EL3, x0=%#" PRIx64 ")",
+                low, high, s->stock_entry,
+                (uint64_t)R8Q_PBL_SHARED_BASE);
+}
+
+static void r8q_pbl_populate(MachineState *machine, uint64_t entry)
+{
+    uint8_t shared[R8Q_PBL_SHARED_SIZE] = { 0 };
+    uint64_t sub = R8Q_PBL_SHARED_BASE + 0x400;
+    uint64_t scratch = R8Q_PBL_SHARED_BASE + 0x800;
+
+    /*
+     * Reload the outer ELF segments and zero their BSS
+     * tails (memsz > filesz): load_elf_ram_sym writes
+     * them once at startup and does not restore them on
+     * warm reset, and SBL1's entry only clears one BSS
+     * segment itself.  Without this the second boot
+     * (after TZ sec-data requests a reset) runs SBL1 on
+     * first-boot globals -- observed: the page-table
+     * pool struct at 0x14886d00 keeps its exhausted
+     * count/pointer, boot_page_table.c:455 asserts, and
+     * the logger hangs on its unpopulated table.
+     * PBL loading the image afresh restores both.
+     */
+    {
+        g_autofree char *contents = NULL;
+        gsize len = 0;
+
+        if (g_file_get_contents(machine->kernel_filename,
+                                &contents, &len, NULL) &&
+            len >= 64 && memcmp(contents, "\x7f" "ELF", 4) == 0 &&
+            contents[4] == 2) {
+            uint64_t phoff;
+            uint16_t phentsize, phnum;
+            int i;
+
+            memcpy(&phoff, contents + 32, sizeof(phoff));
+            memcpy(&phentsize, contents + 54, sizeof(phentsize));
+            memcpy(&phnum, contents + 56, sizeof(phnum));
+            for (i = 0; i < phnum; i++) {
+                const uint8_t *ph = (const uint8_t *)contents +
+                                    phoff + i * phentsize;
+                uint32_t type;
+                uint64_t off, vaddr, filesz, memsz;
+
+                if (ph + 56 > (const uint8_t *)contents + len) {
+                    break;
+                }
+                memcpy(&type, ph, sizeof(type));
+                memcpy(&off, ph + 8, sizeof(off));
+                memcpy(&vaddr, ph + 16, sizeof(vaddr));
+                memcpy(&filesz, ph + 32, sizeof(filesz));
+                memcpy(&memsz, ph + 40, sizeof(memsz));
+                if (type != 1 || !vaddr || off + filesz > len) {
+                    continue;
+                }
+                if (filesz) {
+                    physical_memory_write(vaddr, contents + off,
+                                          filesz);
+                }
+                if (memsz > filesz) {
+                    g_autofree uint8_t *zero =
+                        g_new0(uint8_t, memsz - filesz);
+
+                    physical_memory_write(vaddr + filesz, zero,
+                                          memsz - filesz);
+                }
+            }
+        }
+    }
+
     /* PBL shared data: see comment above for the known fields. */
     {
         /* [shared+0x98] -> PBL info struct of sub-pointers. */
@@ -935,11 +1028,6 @@ static void r8q_pbl_load(MachineState *machine)
                                   &l2_entry, sizeof(l2_entry));
         }
     }
-    qemu_register_reset(r8q_pbl_reset, s);
-    info_report("r8q PBL stub: XBL segments %#" PRIx64 "..%#" PRIx64
-                ", entering XBL_SEC at %#" PRIx64 " (EL3, x0=%#" PRIx64 ")",
-                low, high, s->stock_entry,
-                (uint64_t)R8Q_PBL_SHARED_BASE);
 }
 
 static void r8q_init(MachineState *machine)

@@ -380,6 +380,7 @@ static inline bool is_wlun(uint8_t lun)
  */
 bool ufs_hc_realize(UfsHc *u, DeviceState *dev, uint32_t min_mmio_size,
                     Error **errp);
+void ufs_hc_reset(UfsHc *u);
 void ufs_hc_unrealize(UfsHc *u);
 void ufs_hc_class_init(ObjectClass *oc);
 

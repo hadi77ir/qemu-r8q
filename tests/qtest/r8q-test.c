@@ -1724,6 +1724,19 @@ static void test_sec_watchdog(void)
     qtest_end();
 }
 
+static void test_soc_reset(void)
+{
+    r8q_start(NULL);
+    /* Reset trigger reads back 0 (stock sites ldr wzr). */
+    g_assert_cmphex(readl(0x0c264000ULL), ==, 0);
+    /* Write requests a guest system reset; the machine must
+     * come back responsive (warm reset, regfiles persist). */
+    writel(0x0c264000ULL, 0);
+    g_assert_cmphex(readl(0x01fc8000ULL) & 0xffff0000U,
+                    ==, 0x60080000U);
+    qtest_end();
+}
+
 static void test_rpmh_config(void)
 {
     const uint64_t base = 0x18200000ULL;
@@ -2009,6 +2022,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/apcs-pll-lock", test_apcs_pll_lock);
     qtest_add_func("/r8q/llcc-icbcfg", test_llcc_icbcfg);
     qtest_add_func("/r8q/sec-watchdog", test_sec_watchdog);
+    qtest_add_func("/r8q/soc-reset", test_soc_reset);
     qtest_add_func("/r8q/rpmh-config", test_rpmh_config);
     qtest_add_func("/r8q/apss-timer", test_apss_timer);
     qtest_add_func("/r8q/aop-qmp", test_aop_qmp);
