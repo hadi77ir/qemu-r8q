@@ -590,16 +590,26 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * DAIF unmask took an IRQ into an unmapped vector
          * page (fetch-fault loop at 0x74ec11200).  Report
          * exactly the slots TZ configures and QEMU's
-         * accept-and-complete TCS model implements; other
-         * DRV fields read 0 (unverified -- ABL/kernel drv2
-         * use will surface its count when reached).
+         * accept-and-complete TCS model implements.
+         * ABL RpmhDxe (stage 43) configures drv2
+         * (APSS, base 0x18200000, type 2): its entry
+         * requires TCS count >= 8 and NCPT >= 16
+         * (rpmh_image_os.c assert at 0x9b3b21d4,
+         * fields read at 0x1822000c bits 12..17 and
+         * 31..27); reporting drv2 count 0 assert-failed
+         * into DebugPrint(NULL) / ERROR C90000002:
+         * V03000007 GUID CB29F4D1-... (RpmhDxe) and
+         * SoC reset.  Report 8, the count ABL
+         * configures; exact silicon count unverified.
+         * Other DRV fields read 0 (unverified).
          * Read-only hardware config: writes do not stick.
          */
-        val = (16U << 27) | 4U;
+        val = (16U << 27) | (8U << 12) | 4U;
     } else if (s->is_rpmh && offset < 0x40000 &&
                (offset & 0xffff) >= 0xd18 &&
                ((offset & 0xffff) - 0xd18) % 0x2a0 == 0 &&
-               ((offset & 0xffff) - 0xd18) / 0x2a0 < 4) {
+               ((offset & 0xffff) - 0xd18) / 0x2a0 <
+                   ((offset >> 16) == 2 ? 8U : 4U)) {
         /*
          * TCS STATUS at drv base + 0xd00 (TCS block) +
          * tcs * 0x2a0 + 0x18: zero while busy, bit0 set
@@ -608,8 +618,8 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * returns -9 when clear and the init walk
          * 0x1c0a7708 asserts success).  QEMU TCS commands
          * complete synchronously (accept-and-complete), so
-         * every modelled TCS (drv0-3, 4 TCS each per the
-         * config register above) always reads idle.
+         * every modelled TCS (drv0-3, 4 TCS each, drv2
+         * 8, per the config register above) reads idle.
          */
         val = (s->regs ? s->regs[offset / 4] : 0) | 1U;
     } else if (!strcmp(s->name, "sm8250-llcc-icbcfg")) {
@@ -1747,7 +1757,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
          */
         unsigned tcs = ((offset & 0xffff) - 0xd00) / 0x2a0;
 
-        if (tcs < 4 &&
+        if (tcs < ((offset >> 16) == 2 ? 8U : 4U) &&
             (s->regs[((offset & ~0xffffU) + 0xd00 +
                        tcs * 0x2a0) / 4] & 1U)) {
             s->regs[((offset & ~0xffffU) + 0xd04) / 4] |= 1U << tcs;

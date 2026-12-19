@@ -1786,9 +1786,10 @@ static void test_rpmh_config(void)
     uint32_t cfg;
 
     r8q_start(NULL);
-    /* DRV_PRNT_CHLD_CONFIG: drv0 TCS count 4, NCPT 16. */
+    /* DRV_PRNT_CHLD_CONFIG: drv0 TCS 4, drv2 TCS 8, NCPT 16. */
     cfg = readl(base + 0xc);
     g_assert_cmpuint(cfg & 0x3f, ==, 4);
+    g_assert_cmpuint((cfg >> 12) & 0x3f, ==, 8);
     g_assert_cmpuint(cfg >> 27, ==, 16);
     /* Same register at the next DRV base; read-only. */
     g_assert_cmphex(readl(base + 0x1000c), ==, cfg);
@@ -1798,6 +1799,11 @@ static void test_rpmh_config(void)
     for (cfg = 0; cfg < 4; cfg++) {
         g_assert_cmpuint(readl(base + 0xd18 + cfg * 0x2a0) & 1,
                          ==, 1);
+    }
+    /* drv2 (APSS) has 8 TCS, all idle (ABL RpmhDxe). */
+    for (cfg = 0; cfg < 8; cfg++) {
+        g_assert_cmpuint(readl(base + 0x20000 + 0xd18 +
+                               cfg * 0x2a0) & 1, ==, 1);
     }
     writel(base + 0xd04, 0xfU);
     writel(base + 0xd08, 0x5U);

@@ -1539,3 +1539,48 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (LinuxLoader/Odin), kernel, Android not
     reached.  Next: pin ERROR GUID/module and
     the reset caller in EDK2 DXE dispatch.
+
+43. **UEFI ERROR GUID pinned to RpmhDxe; RPMh drv2
+    TCS count, DXE dispatch advances (2026-12-19)**:
+    stage-42 ERROR C90000002:V03000007 I0
+    CB29F4D1-7F37-4692-A416-93E82E219766 is
+    RpmhDxe's DebugAssert status-code report
+    (probe94-97, reset watchpoint + memory dump
+    0x9b000000-0x9c000000 + RpmhDxe disassembly):
+    reset write at 0x9b3b7a14 (MmioWrite32
+    0x0c264000,0) from dead-loop helper 0x9b3b6d94,
+    called by DebugAssert 0x9b3aea8c, which reports
+    code 0x90000002 / vendor 0x03000007 with the
+    module GUID, prints the assert, then resets.
+    The assert itself is DebugLib.c:104
+    "Format != ((void *) 0)": RpmhDxe's ASSERT macro
+    calls DebugPrint(EFI_D_ERROR, NULL) before
+    DebugAssert, so the real failing check is the
+    caller at 0x9b3b21d4 (rpmh_image_os.c:175
+    helper 0x9b3b3468): drv2 (APSS, base
+    0x18200000, type 2) TCS count read from
+    DRV_PRNT_CHLD_CONFIG 0x1822000c bits 12..17
+    must be >= 8 (entry [0x18]=8, NCPT [0x1c]=16
+    at bits 31..27); our model reported drv2
+    count 0.  Fix: config register reports
+    (16 << 27) | (8 << 12) | 4 (8 = count ABL
+    configures, exact silicon count unverified),
+    TCS STATUS idle and CMD_ENABLE completion
+    extended to 8 TCS on drv2.  qtest
+    /r8q/rpmh-config extended, 34/34.  Verified
+    stock runs (smp1, 8G, snapshot LUNs, strict
+    warn, probe98-100): UEFI Start, no ERROR, no
+    ABL reset; DXE dispatch proceeds past RpmhDxe.
+    New exact stop: HYP fatal exception dead-loop
+    0x80040f98 (probe100 breakpoint, context at
+    sp+0x100): ELR_EL2 0x9b35bf00, ESR_EL2
+    0x93820007 (data abort, lower EL, translation
+    fault), FAR_EL2 0x0c600104 (SPMI APID ch0
+    +0x104), HPFAR_EL2 0xc6000, HCR_EL2
+    0x84080005 -- stage-2 fault on SPMI APID
+    access from a later DXE driver (module at
+    0x9b35bf00 not yet identified).  ABL app
+    (LinuxLoader/Odin), kernel, Android not
+    reached.  Next: identify the faulting DXE
+    module and why HYP stage-2 does not map SPMI
+    APID for HLOS (devcfg/memory-map surface).
