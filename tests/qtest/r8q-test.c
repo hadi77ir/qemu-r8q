@@ -1742,13 +1742,23 @@ static void test_apcs_reset_status(void)
     r8q_start(NULL);
     /* Cold boot: reset-status clear, TZ fresh init. */
     g_assert_cmphex(readl(0x0c2f0000ULL), ==, 0);
+    g_assert_cmphex(readl(0x0c2f0004ULL), ==, 0);
     g_assert_cmphex(readl(0x0c2f0024ULL), ==, 0);
     g_assert_cmphex(readl(0x01fd3000ULL) & 0x10, ==, 0);
+    /* DSF struct marker + DDRSS control marker. */
+    writel(0x09060028ULL, 0x37dd37ddU);
+    writel(0x09050010ULL, 0x37dd37ddU);
     /* Guest warm reset: resume terms + scratch bit4. */
     writel(0x0c264000ULL, 0);
+    /* DSF shared struct retained, control half reset. */
+    g_assert_cmphex(readl(0x09060028ULL), ==, 0x37dd37ddU);
+    g_assert_cmphex(readl(0x09050010ULL), ==, 0);
     g_assert_cmphex((readl(0x0c2f0000ULL) >> 4) & 7, !=, 0);
+    /* +0x04 bit1: SBL1 warm DDR (ALT_ARES) retained term. */
+    g_assert_cmphex(readl(0x0c2f0004ULL) & 0x2, !=, 0);
     g_assert_cmphex(readl(0x0c2f0024ULL) & 0xf, ==, 6);
-    g_assert_cmphex(readl(0x01fd3000ULL) & 0x10, !=, 0);
+    /* Scratch bit5 warm, bit4 (dload cookie) clear. */
+    g_assert_cmphex(readl(0x01fd3000ULL) & 0x30, ==, 0x20);
     qtest_end();
 }
 

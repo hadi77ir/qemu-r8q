@@ -1308,3 +1308,54 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     not reached.  Next: model retained partition
     table/shared-data so warm SBL1 reaches TZ
     resume init and skips sec-data.
+
+37. **Warm DDR retained state; APDP passes, dload
+    stop (2026-12-19)**: stage 35/36 partition-table
+    diagnosis was wrong.  Probes: partition struct
+    0x148b72a0 initialises identically both boots
+    (flag=1, count=5); the assert at 0x1482ffd8 is
+    error 0xb, null DCB buffer -- warm DDR init
+    re-read /6008_0200_1_dcb.bin into a buffer whose
+    allocation was skipped.  Two stock sites key
+    DDR-retained (ALT_ARES) behaviour on APCS
+    0x0c2f0004 bit1: alloc-skip 0x1483082c and
+    SDI-recover path 0x1482f50c (cafebabe cookie, no
+    DCB read) when bit1 set, 0x0c2a0458 bit0 clear,
+    0x0c2f0024 bit10 clear.  Model: preset +0x04=2
+    after guest warm reset (exact silicon value
+    unverified).  Next failure: DDR remapper
+    0x1482fcd0 total/type zero vs cold 0x800/3 --
+    DSF shared struct SRAM 0x09060000 (ddrss window
+    +0x10000) was cleared by ack reset; snapshot at
+    reset trigger, restore on warm reset, control
+    half still resets.  Next: warm APDP hash-verify
+    SMC 0x82000210 took EL3 sync exception reading
+    APDP buffer 0x80633e00 (0x1469ccdc, fatal 5
+    0x1469c6fc, reset) -- stage 36 TZ snapshot
+    0x14680000+0x33000 clobbered the PBL stub's
+    fresh XBL_SEC reload (page tables 0x14698000,
+    code 0x1469b000, data 0x146aa000) with post-TZ
+    state.  Narrowed to tz.mbn SRAM segments
+    0x14680000+0x18000 (XBL_SEC itself memsets that
+    region at 0x1469ecf4).  Scratch warm preset
+    changed bit4->bit5 (XBL_SEC 0x1469eba0 converts
+    bit4 to bit5; SBL1 getter 0x14817f7c accepts
+    0x30; exact setter unverified).  qtest
+    /r8q/apcs-reset-status extended (+0x04 bit1, DSF
+    retention, scratch 0x20), 34/34.  Verified stock
+    run (smp1, 8G, snapshot LUNs, strict warn):
+    first boot sec-data, reset once; second boot
+    SDI recover, remapper match, APDP loaded,
+    boot_dload_check reached -- then TCSR bits
+    (0x10 or 0x20, both tried) enter
+    boot_init_for_dload/XBLRamDump ramdump instead
+    of the normal sequence; no second reset, stuck
+    in ramdump collection (entry_fn 0x8064xxxx).
+    TZ resume init, sec-data skip, HYP, ABL, kernel
+    not reached.  Next: find what distinguishes
+    sec-data warm reset from dload in stock code
+    (PON reason reads HARD_RESET both boots in our
+    PMIC model; shared+0x1c gate at 0x1481826c;
+    DAL property byte at 0x14818290/0x148277d0)
+    so warm SBL1 takes the normal sequence to TZ
+    resume.

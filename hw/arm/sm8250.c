@@ -1923,12 +1923,23 @@ static const MemoryRegionOps sm8250_ack_ops = {
  * XBL on reset, clobbering it.  Snapshot at the reset
  * trigger, restore from the PBL stub reset handler after
  * its reload.  Region from stock ELF segment maps:
- * tz.mbn SRAM 0x14680000..0x146b3000.  (SBL1 data/BSS
- * restore was tried and exception-loops second boot;
- * SBL1 re-derives its state, stage 36.)
+ * tz.mbn SRAM segments 0x14680000..0x14693a00 only.
+ * Restoring the wider 0x14680000..0x146b3000 window
+ * (stage 36) also clobbered the PBL stub's fresh
+ * XBL_SEC reload (code 0x1469b000, data 0x146aa000,
+ * page tables 0x14698000) with post-TZ state; warm
+ * XBL_SEC then took an EL3 sync exception reading the
+ * APDP buffer at 0x80633e00 in its hash-verify SMC
+ * (0x1469ccdc, fatal 5 at 0x1469c6fc) and reset again
+ * (stage 37).  On hardware PBL reloads XBL_SEC fresh
+ * while TZ SRAM is retained.  (SBL1 data/BSS restore
+ * was tried and exception-loops second boot; SBL1
+ * re-derives its state, stage 36.)
  */
 static bool sm8250_warm_reset;
-static uint8_t sm8250_retained_tz[0x33000];
+static uint8_t sm8250_retained_tz[0x18000];
+/* DSF shared struct SRAM 0x09060000..0x09070000 (see ack reset). */
+static uint8_t sm8250_retained_dsf[0x10000];
 
 bool sm8250_warm_reset_pending(void)
 {
@@ -1948,6 +1959,8 @@ static void sm8250_snapshot_retained(void)
 {
     physical_memory_read(0x14680000ULL, sm8250_retained_tz,
                          sizeof(sm8250_retained_tz));
+    physical_memory_read(0x09060000ULL, sm8250_retained_dsf,
+                         sizeof(sm8250_retained_dsf));
     sm8250_warm_reset = true;
 }
 
@@ -1997,11 +2010,24 @@ static void sm8250_ack_apply_presets(Sm8250AckState *s)
          * warm reset, with retained SRAM restored (see
          * sm8250_restore_retained).  SBL1 writes 0xf to
          * +0x20 itself (0x14817130), satisfying the
-         * middle term.  Minimal values the stock decode
-         * accepts; exact silicon reset values
+         * middle term.  +0x04 bit1 is the DDR-retained
+         * (ALT_ARES) term SBL1's warm DDR path keys on:
+         * with scratch bits 0x30 set, 0x1483082c skips
+         * the DCB-context allocation at 0xb000000 only
+         * when [+0x04] bit1 is set and 0x0c2a0458 bit0
+         * is clear, and 0x1482f220 then takes the
+         * retained-DDR path (0x1482f50c, cafebabe
+         * cookie) instead of re-reading the DCB file
+         * into the never-allocated buffer -- reading
+         * zero here made the second boot assert in the
+         * partition read (0x1482ffd8, error 0xb, null
+         * buffer; partition table itself initialises
+         * fine, stage 37).  Minimal values the stock
+         * decode accepts; exact silicon reset values
          * unverified.  Guest writes replace them.
          */
         s->regs[0x00 / 4] = 0x10U;
+        s->regs[0x04 / 4] = 0x2U;
         s->regs[0x24 / 4] = 6U;
     }
 }
@@ -2037,9 +2063,39 @@ static void sm8250_ack_reset(DeviceState *dev)
         strcmp(s->name, "sm8250-tcsr-scratch")) {
         memset(s->regs, 0, (size_t)s->size);
     }
+    if (s->regs && !strcmp(s->name, "sm8250-ddrss") &&
+        sm8250_warm_reset_pending()) {
+        /*
+         * DSF shared struct at 0x09060000 (window +0x10000)
+         * is retained SRAM: warm DDR init takes the SDI
+         * recover path (0x1482f50c) without re-reading the
+         * DCB, then the DDR remapper (0x1482fcd0) derives
+         * channel sizes/type from this struct via
+         * 0x148b84f0/0x148b85c0.  Clearing it made the
+         * remapper fail ("Can't find a matching entry in
+         * the DDR remapper table", total/type zero vs cold
+         * 0x800/3) and SBL1 reset again at APDP load
+         * (stage 37).  Control half (+0..0xffff) still
+         * resets.  Snapshot is the regfile itself: the
+         * memset above already ran, so restore from the
+         * snapshot taken at the reset trigger.
+         */
+        memcpy(&s->regs[0x10000 / 4], sm8250_retained_dsf,
+               sizeof(sm8250_retained_dsf));
+    }
     if (s->regs && !strcmp(s->name, "sm8250-tcsr-scratch") &&
         sm8250_warm_reset_pending()) {
-        s->regs[0] |= 0x10U;
+        /*
+         * Bit5, not bit4: bit4 alone is the dload cookie
+         * -- SBL1 boot_dload_check consumed 0x10 and
+         * entered boot_init_for_dload/XBLRamDump instead
+         * of the normal sequence (stage 37).  XBL_SEC
+         * 0x1469eba0 converts bit4 to bit5 (clear 0x10,
+         * set 0x20) once its flag byte is set, and SBL1
+         * warm-DDR getter 0x14817f7c accepts either bit
+         * of 0x30.  Exact hardware setter unverified.
+         */
+        s->regs[0] = (s->regs[0] & ~0x10U) | 0x20U;
     }
     if (s->sparse) {
         /*
