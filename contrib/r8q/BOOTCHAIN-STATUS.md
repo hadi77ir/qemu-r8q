@@ -1397,3 +1397,43 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     sec-data skip, HYP, ABL, kernel not reached.
     Next: pin the failing init entry/error code
     after dload_check returns on the warm boot.
+
+39. **Failing entry pinned: boot_clock_init_rpm;
+    scratch preset corrected, TZ resume reached
+    (2026-12-19)**: walker probe (call site
+    0x148362bc, entries {fn,name}) shows warm boot
+    passes dload_check, cache barrier, SMEM entries
+    and boot_ddr_share_data_to_aop, then
+    boot_clock_init_rpm (0x14838f0c) data-aborts:
+    ELR 0x1482e360, ESR 0x96000007 (EC 0x25,
+    translation fault), boot_error_handler error 4
+    line 877, hard reset, third boot.  Cause: clock
+    table pointer global 0x148b86a0 read 0 warm
+    (cold 0xb00d070, set during sbl1_ddr_init by
+    cold-only 0x1482f794 via 0x14839718, from DSF
+    struct +0x1d0); SBL1 startup clears BSS
+    unconditionally (0x14816868), so the pointer
+    cannot be retained state.  Correction to stages
+    36-38: the TCSR scratch bit5 preset was wrong --
+    it made SBL1 take the s2/s3 DDR-self-refresh
+    path (0x1482f50c SDI recover) and skip the
+    cold clock-table setup.  The sec-data warm
+    reset is not an s2 resume: scratch bits 0x30
+    read clear at SBL1 time, SBL1 re-runs its cold
+    sequence, and TZ resume init sets bit4 itself
+    at TZ entry.  Model: clear scratch 0x30 on
+    guest warm reset instead of presetting bit5.
+    qtest /r8q/apcs-reset-status updated, 34/34.
+    Verified stock runs (smp1, 8G, snapshot LUNs,
+    strict warn, gdb): cold boot unchanged;
+    sec-data reset once; warm boot clock table
+    pointer 0xb00d070 identical to cold,
+    boot_clock_init_rpm passes, SBL1 End, TZ EL3
+    entry takes resume init 0x146846c0.  New exact
+    stop: EL3 exception dead-loop 0x14684810
+    (handler 0x14684718, cafebabe context marker
+    at 0x1468e280, writes APCS 0x0c2f0004
+    (old & 0x7f) | 2 then loops; PC-sampled).
+    HYP/ABL/kernel/Android not reached.  Next:
+    dump EL3 exception context (ELR/FAR/ESR at
+    0x1468e280) to pin the resume-init fault.

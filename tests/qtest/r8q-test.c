@@ -1757,8 +1757,9 @@ static void test_apcs_reset_status(void)
     /* +0x04 bit1: SBL1 warm DDR (ALT_ARES) retained term. */
     g_assert_cmphex(readl(0x0c2f0004ULL) & 0x2, !=, 0);
     g_assert_cmphex(readl(0x0c2f0024ULL) & 0xf, ==, 6);
-    /* Scratch bit5 warm, bit4 (dload cookie) clear. */
-    g_assert_cmphex(readl(0x01fd3000ULL) & 0x30, ==, 0x20);
+    /* Scratch 0x30 clear at SBL1 time on sec-data warm
+     * reset: TZ resume init sets bit4 itself (stage 39). */
+    g_assert_cmphex(readl(0x01fd3000ULL) & 0x30, ==, 0);
     /* Shared-info s2/s3 flag: warm gate in dload_check. */
     g_assert_cmphex(readl(0x146bf01cULL), ==, 1);
     qtest_end();

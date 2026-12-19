@@ -2116,16 +2116,25 @@ static void sm8250_ack_reset(DeviceState *dev)
     if (s->regs && !strcmp(s->name, "sm8250-tcsr-scratch") &&
         sm8250_warm_reset_pending()) {
         /*
-         * Bit5, not bit4: bit4 alone is the dload cookie
-         * -- SBL1 boot_dload_check consumed 0x10 and
-         * entered boot_init_for_dload/XBLRamDump instead
-         * of the normal sequence (stage 37).  XBL_SEC
-         * 0x1469eba0 converts bit4 to bit5 (clear 0x10,
-         * set 0x20) once its flag byte is set, and SBL1
-         * warm-DDR getter 0x14817f7c accepts either bit
-         * of 0x30.  Exact hardware setter unverified.
+         * Scratch bits 0x30 must read clear at SBL1 time
+         * on the sec-data warm reset (stage 39,
+         * correcting stages 36-38): presetting bit5 made
+         * SBL1 take the s2/s3 DDR-self-refresh path --
+         * sbl1_ddr_init skipped the cold-only clock
+         * table setup (0x1482f794, via 0x14839718) that
+         * sets the table pointer at 0x148b86a0 from the
+         * DSF struct, BSS having been cleared by SBL1
+         * startup (0x14816868), so boot_clock_init_rpm
+         * data-aborted (ELR 0x1482e360, ESR 0x96000007)
+         * into boot_error_handler error 4 line 877.
+         * The sec-data reset is not an s2 resume: SBL1
+         * re-runs its cold sequence, and TZ resume init
+         * (0x146846c0) sets bit4 itself at TZ entry so
+         * the sec-data gate skips provisioning.  XBL_SEC
+         * 0x1469eba0 conversion to bit5 happens on the
+         * guest's own schedule, not as a preset.
          */
-        s->regs[0] = (s->regs[0] & ~0x10U) | 0x20U;
+        s->regs[0] &= ~0x30U;
     }
     if (s->sparse) {
         /*
