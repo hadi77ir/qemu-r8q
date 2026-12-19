@@ -3053,6 +3053,28 @@ static void ufs_init_hc(UfsHc *u)
     u->geometry_desc.supported_write_booster_buffer_types =
         0x1; /* lu-dedicated buffer type is not supported */
 
+    /*
+     * Logical units attach after the controller is realised and
+     * stay attached across reset (the flash persists), but this
+     * function also runs from ufs_hc_reset().  Recompute the
+     * descriptor fields ufs_add_lu() maintains incrementally --
+     * bNumberLU and total raw capacity -- from the attached LUs
+     * instead of leaving the memset values: stock DXE UFSDxe
+     * reads bNumberLU to decide how many BlockIO handles to
+     * install, and a reset-zeroed 0 silently installs none.
+     */
+    for (int i = 0; i < UFS_MAX_LUS; i++) {
+        if (u->lus[i]) {
+            uint64_t raw_cap = be64_to_cpu(
+                u->geometry_desc.total_raw_device_capacity);
+
+            u->device_desc.number_lu++;
+            raw_cap += be64_to_cpu(u->lus[i]->unit_desc.logical_block_count) <<
+                   (UFS_BLOCK_SIZE_SHIFT - UFS_GEOMETRY_CAPACITY_SHIFT);
+            u->geometry_desc.total_raw_device_capacity = cpu_to_be64(raw_cap);
+        }
+    }
+
     memset(&u->attributes, 0, sizeof(u->attributes));
     u->attributes.max_data_in_size = 0x08;
     u->attributes.max_data_out_size = 0x08;

@@ -643,6 +643,36 @@ static void do_test_sysbus_ufs(bool sync_completion)
     }
     g_assert_cmpint(i, <, 1000);
 
+    /*
+     * Device/geometry descriptors must report the attached LU:
+     * bNumberLU and total raw capacity are maintained by
+     * ufs_add_lu() but ufs_init_hc() also runs on reset, after
+     * attach.  Stock DXE UFSDxe installs one BlockIO per
+     * bNumberLU, so a reset-zeroed count installs none and
+     * TzDxe then cannot find the keymaster partition.
+     */
+    {
+        UtpUpiuRsp rsp = ufs_send_query(
+            UFS_UPIU_QUERY_FUNC_STANDARD_READ_REQUEST,
+            UFS_UPIU_QUERY_OPCODE_READ_DESC, UFS_QUERY_DESC_IDN_DEVICE);
+        DeviceDescriptor desc;
+
+        memcpy(&desc, rsp.qr.data, sizeof(desc));
+        g_assert_cmpuint(desc.number_lu, ==, 1);
+
+        rsp = ufs_send_query(UFS_UPIU_QUERY_FUNC_STANDARD_READ_REQUEST,
+                             UFS_UPIU_QUERY_OPCODE_READ_DESC,
+                             UFS_QUERY_DESC_IDN_GEOMETRY);
+        {
+            GeometryDescriptor geo;
+
+            memcpy(&geo, rsp.qr.data, sizeof(geo));
+            /* 16 MiB in 512-byte units. */
+            g_assert_cmpuint(be64_to_cpu(geo.total_raw_device_capacity),
+                             ==, 16 * 1024 * 1024 / 512);
+        }
+    }
+
     /* Clear Unit Attention, as a driver does on first contact. */
     {
         static const uint8_t sense_cdb[16] = { 0x03 }; /* REQUEST SENSE */

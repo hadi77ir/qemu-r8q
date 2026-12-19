@@ -1695,3 +1695,47 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     app (LinuxLoader/Odin), kernel, Android not
     reached.  Next: identify GUID module/assert text
     (stack dump at reset watch) and its surface.
+
+47. **UFS bNumberLU reset-zeroed; BlockIO installs,
+    TzDxe finds/reads keymaster, TZ load-app SMC
+    rejected (2026-12-19)**: stage-46 GUID
+    6925FAD3-E243-4B69-AD61-3F978C8ABC60 is TzDxeLA
+    (base 0x9af47000), assert QseeComDxe.c:234
+    !EFI_ERROR(Status)=Not Found loading keymaster.
+    LocateHandleBuffer(BlockIO/DiskIO) returned Not
+    Found: zero BlockIO handles at TzDxe dispatch.
+    UFSDxe (0x9af66000) took the HWIO/UFS path
+    (Shared IMEM 0x146bf000 magic 0xc1f8db40 v3,
+    boot-device enum UFS) and returned success, but
+    its LUN loop count from device-info was 0:
+    descriptor bNumberLU was 0.  Root cause in our
+    UFS model, not guest: ufs_add_lu() increments
+    device_desc.number_lu and geometry capacity at
+    attach, but ufs_init_hc() -- also called from
+    ufs_hc_reset() on warm reset, after attach --
+    memset both descriptors, leaving bNumberLU=0
+    with LUs still attached.  SBL1 never cared; DXE
+    UFSDxe installs one BlockIO per bNumberLU.
+    Fix: ufs_init_hc() recomputes number_lu and
+    total_raw_device_capacity from attached LUs
+    (unit_desc.logical_block_count).  qtest
+    sysbus-ufs extended (device descriptor
+    number_lu=1, geometry capacity 16 MiB/512;
+    negative case is the pre-fix reset state),
+    34/34.  Verified stock runs (smp1, 8G, snapshot
+    LUNs, strict warn, probe117-122): UFSDxe loop
+    body + InstallMultipleProtocolInterfaces hit
+    4x (LUNs 0-3 BlockIO), PartitionDxe handles
+    exist, TzDxe finder LocateHandleBuffer succeeds,
+    keymaster partition found by label (count 1),
+    read 0x80000 bytes OK.  New exact stop: same
+    TzDxe assert line 234, now Status=EFI_LOAD_ERROR:
+    QseeCom load-app SMC 0x72000101 (ScmDxe
+    0x9b344000+0x2e08 cmd1) returns -2 with result
+    -13, mapped EFI_DEVICE_ERROR, twice, then reset
+    write 0x0c264000.  ABL app (LinuxLoader/Odin),
+    kernel, Android not reached.  Next: why TZ
+    rejects load-app -- cmnlib/cmnlib64 load order
+    (SecurityFlag path), shmbridge/TZApps buffer
+    placement, or image auth/fuse state; TZ log via
+    ScmDxe QseeLog is the first surface.
