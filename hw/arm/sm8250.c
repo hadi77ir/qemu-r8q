@@ -2896,8 +2896,24 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0e600000);
     }
+    /*
+     * SPMI EE PIC window at 0x0e700000 (EE bitmap words at
+     * +ee*0x10000): SPMIDxe interrupt-clear (module
+     * +0x2e94, loaded 0x9b359000) reads 16 bitmap words
+     * for EE0 and, for each set bit, accesses that APID
+     * channel window at 0x0c600000+ch*0x10000+0x104.
+     * HYP PMIC access control maps only HLOS-owned APID
+     * channels (12-63 observed) into the HLOS stage-2;
+     * channels 0-11 belong to another EE and fault.
+     * ones=1 here reported APID0 pending and SPMIDxe
+     * stage-2 faulted on 0x0c600104 (HYP fatal loop
+     * 0x80040f98, ELR 0x9b35bf00).  No SPMI interrupt
+     * source is modelled, so the pending bitmap must
+     * read truthfully clear: ones=0, register file
+     * preserves writes (enable/config) only.
+     */
     sm8250_ack_create(0x0e700000, 0xa0000, "sm8250-spmi-ee2",
-                      1U, false);
+                      0, false);
     /*
      * APSS/APCS clock window: SBL1 clock enable polls bit30
      * (and bit31) at 0x17c21000 after enabling a GCC branch;

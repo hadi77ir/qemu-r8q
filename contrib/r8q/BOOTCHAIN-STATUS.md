@@ -1584,3 +1584,45 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     reached.  Next: identify the faulting DXE
     module and why HYP stage-2 does not map SPMI
     APID for HLOS (devcfg/memory-map surface).
+
+44. **SPMI APID fault pinned to EE PIC bitmap;
+    SPMIDxe passes, DXE reaches PmicDxe
+    (2026-12-19)**: stage-43 faulting module is
+    SPMIDxe (loaded 0x9b359000, ELR +0x2f00,
+    probe101 DXE/HYP/stage-2 dumps).  Its
+    interrupt-clear (+0x2e94) reads the EE0 PIC
+    pending bitmap at 0x0e700000 (16 words) and
+    accesses APID channel +0x104 for each set
+    bit.  HYP stage-2 is correct, not a devcfg
+    gap: PMIC access control (hyp 0x8005ff3c,
+    records built from the APID map at arbiter
+    +0x900 and ownership at 0x0c40a700) maps
+    only HLOS-owned APID channels 12-63 into
+    HLOS stage-2 (RW); channels 0-11 owner
+    index 1 are unmapped, EE PIC mapped RO.
+    Our spmi-ee2 window had ones=1, reporting
+    APID0 pending, so SPMIDxe serviced a
+    channel it does not own and stage-2
+    faulted.  Fix: ee2 ones=0 -- no SPMI
+    interrupt source is modelled, so the
+    pending bitmap reads truthfully clear;
+    register file still preserves writes.
+    qtest /r8q/strict-stock-good extended
+    (EE0 bitmap all-zero after a completed
+    SPMI transaction, APID0 negative case),
+    34/34.  Verified stock runs (smp1, 8G,
+    snapshot LUNs, strict warn, probe102-103):
+    UEFI Start, no HYP fatal, DXE dispatch
+    proceeds past SPMIDxe (and Clock/Vcs/Pdc)
+    to PmicDxe.  New exact stop: PmicDxe
+    DebugAssert ERROR C90000002:V03000007 I0
+    5776232E-082D-4B75-9A0E-FE1D13F7A5D9,
+    assert text on stack "{ 4294967295 }[ XBL ]
+    CMD_DB VRM Version not supported, ver = %d"
+    (ver -1), reset write 0x0c264000 from
+    0x9afc659c at 346 s, boot cycle repeats.
+    ABL app (LinuxLoader/Odin), kernel,
+    Android not reached.  Next: pin the
+    CMD_DB VRM version source PmicDxe reads
+    (CmdDbDxe / RPMh cmd-db surface) and why
+    it returns -1.

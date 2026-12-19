@@ -756,6 +756,7 @@ static void test_sysbus_ufs_sync_completion(void)
 #define SPMI_ARBITER     0x0c440000ULL
 #define SPMI_APID        0x0c600000ULL
 #define SPMI_EE          0x0e600000ULL
+#define SPMI_EE_PIC      0x0e700000ULL
 #define TLMM_BASE        0x0f000000ULL
 #define GENI_UART_BASE   0x00988000ULL
 
@@ -829,6 +830,23 @@ static void test_strict_stock_good_zero_violations(void)
     g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0xa5);
     g_assert_cmpuint(readl(SPMI_EE + SPMI_CH * 0x80 + 8) & 0xe, ==, 0);
     g_assert_true(readl(SPMI_EE + SPMI_CH * 0x80 + 8) & 1);
+
+    /*
+     * SPMI EE PIC pending bitmap (EE0 at 0x0e700000, 16 words
+     * for 512 APIDs): no interrupt source is modelled, so it
+     * must read clear -- in particular APID0, which belongs
+     * to another EE and is not mapped into HLOS stage-2.
+     * ones=1 here made SPMIDxe service APID0 and stage-2
+     * fault on 0x0c600104 (stage 44).  A completed SPMI
+     * transaction must not raise a pending bit either.
+     */
+    {
+        int i;
+
+        for (i = 0; i < 16; i++) {
+            g_assert_cmpuint(readl(SPMI_EE_PIC + i * 4), ==, 0);
+        }
+    }
 
     /* GCC stock-good: CBCR enable, CLK_OFF clears in bounded poll. */
     writel(GCC_CBCR, readl(GCC_CBCR) | 1);
