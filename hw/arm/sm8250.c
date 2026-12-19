@@ -174,7 +174,7 @@ static const char *sm8250_ack_strict_kind(Sm8250AckState *s)
  * 0x1c09d5b8) and validates blob[0] == 1,
  * blob[4] == 0x0c0330db; lookup 0x1c09cf80 walks up to
  * eight 16-byte header slots {+8 type, +0xa data offset,
- * +0xc end offset, +0xe property count, +0x10 size} with
+ * +0xc end offset, +0xe property count, +0x10 version} with
  * 24-byte property entries at blob + 0xa6 + offset - 0x16.
  * Reading the mailbox as zero made every property lookup
  * fail, so "mx.lvl" (0x1c0ab598) read 0 and TZ err_fatal'd.
@@ -217,10 +217,17 @@ static bool r8q_aop_dalcfg_build(void)
         uint32_t entries;
         uint32_t tail;
         uint16_t tail_size;
+        uint16_t version;
     } tables[] = {
-        { 3, 0x16, 0x808005e0U, 0x808004a0U, 0x140 },
-        { 3, 0x0a, 0x80800808U, 0x808007f0U, 0x014 },
-        { 5, 0x25, 0x80800128U, 0x80800128U, 0x128 },
+        /*
+         * Slot version is the register function's r1
+         * (aop.mbn 0x80819ee0, strh r1, [slot, #0x10]);
+         * the type 3/3/5 registration callers
+         * (0x8081a06c) pass 0x1000 for all three.
+         */
+        { 3, 0x16, 0x808005e0U, 0x808004a0U, 0x140, 0x1000 },
+        { 3, 0x0a, 0x80800808U, 0x808007f0U, 0x014, 0x1000 },
+        { 5, 0x25, 0x80800128U, 0x80800128U, 0x128, 0x1000 },
     };
     uint8_t blob[0x2000];
     uint8_t name[8];
@@ -257,7 +264,7 @@ static bool r8q_aop_dalcfg_build(void)
         stw_le_p(blob + i * 16 + 0xa, data - 0x90);
         stw_le_p(blob + i * 16 + 0xc, data - 0x90 + entries_size);
         stw_le_p(blob + i * 16 + 0xe, tables[i].count);
-        stw_le_p(blob + i * 16 + 0x10, 0x1000);
+        stw_le_p(blob + i * 16 + 0x10, tables[i].version);
         data += total;
     }
     /*
@@ -296,6 +303,22 @@ static bool r8q_aop_dalcfg_build(void)
             "divclka1", "divclka2", "lnbclkf1", "rfclkf1",
             "divclkf1", "pbs", "vreg.sp", "gpioa8",
             "divclkc1",
+            /*
+             * "ldoa9" is not in the static list above but
+             * AOP carries a /pm/ldoa9/{mode,mV,en} node
+             * (aop.mbn SRAM rodata, alongside smpa3,
+             * smpa4, vrm.soc) and ABL PmicDxe queries it
+             * in cmd-db (10th of its 41 config entries,
+             * probe106): on hardware AOP's dynamic
+             * add-property registration (count cap 0x63
+             * at 0xb005b8c, above the static 74) must
+             * publish it, else stock PmicDxe asserts
+             * "Invalid cmd_db data for %s" (0x9afb438c).
+             * Appended so static ids above are unchanged;
+             * its exact resource id is unverified, as
+             * for the rest of the table.
+             */
+            "ldoa9",
         };
         uint32_t count = ARRAY_SIZE(vrm);
         uint32_t entries_size = count * 24U;
@@ -321,7 +344,23 @@ static bool r8q_aop_dalcfg_build(void)
         stw_le_p(blob + slot * 16 + 0xc,
                  data - 0x90 + entries_size);
         stw_le_p(blob + slot * 16 + 0xe, count);
-        stw_le_p(blob + slot * 16 + 0x10, 0x1000);
+        /*
+         * VRM slot version 0x0100 (v1.0), not the 0x1000
+         * of the static tables: AOP VRM init caller
+         * 0xb014588 passes r1 = 0x100 to the type-4
+         * init 0xb005aec, which stores it at
+         * 0xe3fd8 for the type-4 registration
+         * (0x80819f90).  ABL PmicDxe (pm_prm_os.c,
+         * 0x9afb444c) reads it back through CmdDbDxe's
+         * cmd_db_protocol (GUID
+         * 1c34f691-d33d-4e14-b8f8-32c6c029e95b, +0x28
+         * getter 0x9b3da520 -> lookup 0x9b3dafa0
+         * returns slot +0x10) and asserts "CMD_DB VRM
+         * Version not supported" unless the major byte
+         * is 0 or 1; 0x1000 (major 0x10) assert-failed
+         * into SoC reset (stage 44 stop).
+         */
+        stw_le_p(blob + slot * 16 + 0x10, 0x0100);
     }
     return !address_space_write(&address_space_memory,
                                 R8Q_AOP_DALCFG_BLOB,

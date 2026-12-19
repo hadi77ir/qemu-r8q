@@ -1626,3 +1626,44 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     CMD_DB VRM version source PmicDxe reads
     (CmdDbDxe / RPMh cmd-db surface) and why
     it returns -1.
+
+45. **CMD_DB VRM version pinned to DALCFG slot
+    version; PmicDxe passes (2026-12-19)**: stage-44
+    ver was not -1 (that was the {tid} placeholder);
+    PmicDxe (0x9afa2000, pm_prm_os.c check
+    0x9afb444c) locates cmd_db_protocol GUID
+    1c34f691-d33d-4e14-b8f8-32c6c029e95b, whose
+    +0x28 getter (CmdDbDxe 0x9b3d9000, 0x9b3da520 ->
+    lookup 0x9b3dafa0 over the AOP DALCFG/cmd-db
+    blob at 0x80860000) returns the matched slot's
+    +0x10 field; PmicDxe asserts unless its major
+    byte is 0 or 1.  Our fabricated blob wrote
+    0x1000 there for every slot (misread as size).
+    Stock aop.mbn register fn 0x80819ee0 stores r1
+    as slot version: type 3/3/5 callers
+    (0x8081a06c) pass 0x1000, but the type-4 VRM
+    init caller 0xb014588 passes 0x0100.  Fix: VRM
+    slot version 0x0100, static slots keep 0x1000.
+    That exposed the next PmicDxe assert, "Invalid
+    cmd_db data for %s" (0x9afb438c) on ldoa9
+    (probe106 breakpoint log; 10th of 41 config
+    entries, the only one absent from our table):
+    AOP carries a /pm/ldoa9 node and its dynamic
+    add-property count cap is 0x63 > static 74, so
+    ldoa9 is appended to the VRM table (exact
+    resource id unverified, as for the rest).
+    qtest /r8q/aop-dalcfg extended (slot versions
+    incl. VRM != 0x1000 negative case, 75 entries,
+    ldoa9 present), 34/34.  Verified stock runs
+    (smp1, 8G, snapshot LUNs, strict warn,
+    probe105-108): no PmicDxe ERROR/reset at
+    ~346 s, PM overflow PASS log lines, DXE
+    dispatch proceeds past PmicDxe; probe108 ran
+    to the 780 s gdb timeout with no reset write
+    and no HYP fatal, sampled pc 0x7565e20ac
+    (x30 0x7565e2098, TZ/HYP VA range, loop not
+    yet identified).  ABL app (LinuxLoader/Odin),
+    kernel, Android not proven reached.  Next:
+    periodic PC sampling past PmicDxe to identify
+    the 0x7565e20ac loop (SMC/idle/poll) and the
+    next DXE module/stop.

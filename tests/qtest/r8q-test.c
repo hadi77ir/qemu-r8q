@@ -1895,9 +1895,26 @@ static void test_aop_dalcfg(void)
     /* mx.lvl entry copied to blob + 0x90 + 2 * 24. */
     g_assert_cmphex(readl(blob + 0x90 + 2 * 24), ==, 0x6c2e786dU);
     g_assert_cmphex(readl(blob + 0x90 + 2 * 24 + 8), ==, 0x12345678U);
-    /* Slot 3: type 4 VRM table, 74 entries, ldoa12 at 33. */
+    /*
+     * Slot 3: type 4 VRM table, 75 entries (74 static
+     * AOP names + dynamically registered ldoa9, stage
+     * 45), ldoa12 at 33, ldoa9 appended at 74.
+     */
     g_assert_cmphex(readl(blob + 3 * 16 + 8) & 0xffffU, ==, 4);
-    g_assert_cmphex(readl(blob + 3 * 16 + 0xc) >> 16, ==, 74);
+    g_assert_cmphex(readl(blob + 3 * 16 + 0xc) >> 16, ==, 75);
+    /*
+     * Slot versions (+0x10): static type 3/5 tables are
+     * 0x1000 in stock AOP, the VRM table is 0x0100;
+     * PmicDxe rejects VRM major > 1 (stage 45), so the
+     * VRM slot must not carry the static-table value.
+     */
+    g_assert_cmphex(readl(blob + 0x10) & 0xffffU, ==, 0x1000);
+    g_assert_cmphex(readl(blob + 2 * 16 + 0x10) & 0xffffU,
+                    ==, 0x1000);
+    g_assert_cmphex(readl(blob + 3 * 16 + 0x10) & 0xffffU,
+                    ==, 0x0100);
+    g_assert_cmphex(readl(blob + 3 * 16 + 0x10) & 0xff00U,
+                    !=, 0x1000);
     {
         uint32_t off = (readl(blob + 3 * 16 + 8) >> 16) + 0x90;
         uint64_t e = blob + off + 33 * 24;
@@ -1905,6 +1922,10 @@ static void test_aop_dalcfg(void)
         g_assert_cmphex(readl(e), ==, 0x616f646cU); /* ldoa */
         g_assert_cmphex(readl(e + 4) & 0xffffffU, ==, 0x3231U);
         g_assert_cmphex(readl(e + 8), ==, 4U + (33U << 8));
+        e = blob + off + 74 * 24;
+        g_assert_cmphex(readl(e), ==, 0x616f646cU); /* ldoa */
+        g_assert_cmphex(readl(e + 4) & 0xffU, ==, 0x39U); /* 9 */
+        g_assert_cmphex(readl(e + 8), ==, 4U + (74U << 8));
     }
     /* Guest mailbox writes take over. */
     writel(mailbox, 0xdeadbeefU);
