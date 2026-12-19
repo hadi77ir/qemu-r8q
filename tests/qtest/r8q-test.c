@@ -878,6 +878,12 @@ static void test_strict_stock_good_zero_violations(void)
         }
     }
 
+    /* PM8150 RTC: epoch seconds ticking, not the 0x01010101
+     * unwritten-regfile value (1970 breaks TZ cert validity). */
+    spmi_map(0, 0x60);
+    g_assert_cmpuint(spmi_read(0x48, 4), >, 0x60000000);
+    g_assert_cmpuint(spmi_read(0x48, 4), <, 0x80000000);
+
     /* GCC stock-good: CBCR enable, CLK_OFF clears in bounded poll. */
     writel(GCC_CBCR, readl(GCC_CBCR) | 1);
     g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));

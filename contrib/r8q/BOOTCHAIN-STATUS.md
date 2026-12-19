@@ -1739,3 +1739,45 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (SecurityFlag path), shmbridge/TZApps buffer
     placement, or image auth/fuse state; TZ log via
     ScmDxe QseeLog is the first surface.
+48. **Keymaster load-app rejection diagnosed to CE
+    SHA-384 + IOVA producer reads; RTC modelled.**
+    TzDxe LoadSecureApps reads SecurityFlag 0xc4
+    (real config), loads cmnlib (SMC 0x7200010a OK),
+    then keymaster by label: buffer 0x9b0ab000 is a
+    valid stock ELF, load-app SMC 0x72000101 x1=3
+    returns -2 with result +13 (stage 47 said -13;
+    corrected), twice, TzDxe assert QseeComDxe.c:234,
+    reset.  Ruled out by injection: shmbridge region
+    registration for the buffer (create-region SMC
+    injected before load, still -13/+13).  QseeLog
+    buffer never registered, TZ log fn silent during
+    load.  Keymaster hash segment holds SHA-384
+    segment hashes (verified offline), and TZ auth
+    runs CE config 0x24401/0x14401 (SHA-384) vs
+    sec-data 0x24201/0x14201 (SHA-256): our cryptobam
+    model only computed SHA-256.  Added SHA-512-family
+    compression, SHA-384 IV/state capture (CE
+    +0x310..0x34f), 128-byte blocks, digest/state
+    emission.  Remaining blocker: SHA-384 producer
+    descriptors carry IOVA addresses (0x26e0a000 /
+    0x2880a000 bases varying per attempt, offsets
+    0xa000 len 384 and 0xae04 len 1152, tails from
+    TZ SRAM) that do not read as physical memory --
+    CE SMMU translation is not modelled and no CB
+    TTBR write was observed in the 0x1dc0000 SMMU /
+    cryptobam windows, so producer data is missing
+    and auth still fails with result 13.  Cert copy
+    found in TZ SRAM heap (0x148a5de4); only other
+    copy is the EDK2 buffer itself.  Also modelled
+    PM8150 RTC (SPMI slave0 periph 0x60, ctrl +0x46,
+    rdata +0x48 LE epoch seconds, host wall time):
+    unwritten-regfile 0x01010101 is 1970, before the
+    keymaster leaf validity (2025-09-30); RTC alone
+    did not change the rejection.  ack windows now
+    log base address.  qtest r8q 34/34 (RTC range
+    asserted).  Exact stop unchanged: TzDxe assert
+    234 after two load-app rejections.  Next: CE
+    SMMU IOVA translation -- find CB/TTBR programming
+    surface (secure-monitor SMC path?) or TZ app
+    page-table sharing, then keymaster should load
+    and DXE proceed to ABL app/LinuxLoader.

@@ -135,8 +135,10 @@ struct Sm8250AckState {
     bool is_spmi_apid;
     bool is_spmi_arbiter;
     char *name;
+    uint64_t ack_base;
     GByteArray *ce_input; /* cryptobam producer data (hash) */
     uint32_t ce_state[8]; /* SHA-256 state from IV cmd regs */
+    uint64_t ce_state64[8]; /* SHA-384/512 state, IV +0x310.. */
     uint32_t ce_config;   /* CE +0x300 config (bit17: not last) */
     uint64_t ce_total;    /* producer bytes this hash */
 };
@@ -936,8 +938,9 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
     if (!(s->is_timer && (offset == 0x1000 || offset == 0x5000)) &&
         !strstr(s->name, "spmi") && !strstr(s->name, "mmio-ack") &&
         !strstr(s->name, "qce")) {
-        qemu_log_mask(LOG_UNIMP, "%s: read  %#06" HWADDR_PRIx
-                      " -> %#010x\n", s->name, offset, val);
+        qemu_log_mask(LOG_UNIMP, "%s@%#llx: read  %#06" HWADDR_PRIx
+                      " -> %#010x\n", s->name,
+                      (unsigned long long)s->ack_base, offset, val);
     }
     {
         const char *kind = sm8250_ack_strict_kind(s);
@@ -1185,6 +1188,17 @@ static void sm8250_pmic_init(void)
          */
         sm8250_pmic_regs[0][8][0x8c] = 0x30;
         sm8250_pmic_regs[0][8][0xda] = 0x04;
+        /*
+         * PM8150 RTC (slave0 peripheral 0x60, ctrl +0x46,
+         * read data +0x48..0x4b little-endian seconds):
+         * report host epoch time, refreshed on access in
+         * sm8250_pmic_reg().  The unwritten-regfile value
+         * 0x01010101 is 1970, which TZ certificate-validity
+         * checks (keymaster leaf not valid before 2025)
+         * cannot accept; a real r8q RTC ticks with wall
+         * time.  Exact ctrl reset value unverified.
+         */
+        sm8250_pmic_regs[0][0x60][0x46] = 0x01;
         sm8250_pmic_init_done = true;
     }
 }
@@ -1194,6 +1208,14 @@ static uint8_t *sm8250_pmic_reg(unsigned ch, unsigned addr)
     uint32_t map = ch < 512 ? sm8250_spmi_map[ch] : 0;
 
     sm8250_pmic_init();
+    if (((map >> 16) & 0xf) == 0 && ((map >> 8) & 0xff) == 0x60) {
+        uint32_t secs = (uint32_t)time(NULL);
+        int i;
+
+        for (i = 0; i < 4; i++) {
+            sm8250_pmic_regs[0][0x60][0x48 + i] = secs >> (8 * i);
+        }
+    }
     return &sm8250_pmic_regs[(map >> 16) & 0xf][(map >> 8) & 0xff]
                             [addr & 0xff];
 }
@@ -1481,6 +1503,81 @@ static void sm8250_sha256_block(uint32_t st[8], const uint8_t *p)
     st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;
 }
 
+/* SHA-512-family compression (SHA-384 config 0x14401/0x24401). */
+static void sm8250_sha512_block(uint64_t st[8], const uint8_t *p)
+{
+    static const uint64_t k[80] = {
+        0x428a2f98d728ae22ULL,0x7137449123ef65cdULL,
+        0xb5c0fbcfec4d3b2fULL,0xe9b5dba58189dbbcULL,
+        0x3956c25bf348b538ULL,0x59f111f1b605d019ULL,
+        0x923f82a4af194f9bULL,0xab1c5ed5da6d8118ULL,
+        0xd807aa98a3030242ULL,0x12835b0145706fbeULL,
+        0x243185be4ee4b28cULL,0x550c7dc3d5ffb4e2ULL,
+        0x72be5d74f27b896fULL,0x80deb1fe3b1696b1ULL,
+        0x9bdc06a725c71235ULL,0xc19bf174cf692694ULL,
+        0xe49b69c19ef14ad2ULL,0xefbe4786384f25e3ULL,
+        0x0fc19dc68b8cd5b5ULL,0x240ca1cc77ac9c65ULL,
+        0x2de92c6f592b0275ULL,0x4a7484aa6ea6e483ULL,
+        0x5cb0a9dcbd41fbd4ULL,0x76f988da831153b5ULL,
+        0x983e5152ee66dfabULL,0xa831c66d2db43210ULL,
+        0xb00327c898fb213fULL,0xbf597fc7beef0ee4ULL,
+        0xc6e00bf33da88fc2ULL,0xd5a79147930aa725ULL,
+        0x06ca6351e003826fULL,0x142929670a0e6e70ULL,
+        0x27b70a8546d22ffcULL,0x2e1b21385c26c926ULL,
+        0x4d2c6dfc5ac42aedULL,0x53380d139d95b3dfULL,
+        0x650a73548baf63deULL,0x766a0abb3c77b2a8ULL,
+        0x81c2c92e47edaee6ULL,0x92722c851482353bULL,
+        0xa2bfe8a14cf10364ULL,0xa81a664bbc423001ULL,
+        0xc24b8b70d0f89791ULL,0xc76c51a30654be30ULL,
+        0xd192e819d6ef5218ULL,0xd69906245565a910ULL,
+        0xf40e35855771202aULL,0x106aa07032bbd1b8ULL,
+        0x19a4c116b8d2d0c8ULL,0x1e376c085141ab53ULL,
+        0x2748774cdf8eeb99ULL,0x34b0bcb5e19b48a8ULL,
+        0x391c0cb3c5c95a63ULL,0x4ed8aa4ae3418acbULL,
+        0x5b9cca4f7763e373ULL,0x682e6ff3d6b2b8a3ULL,
+        0x748f82ee5defb2fcULL,0x78a5636f43172f60ULL,
+        0x84c87814a1f0ab72ULL,0x8cc702081a6439ecULL,
+        0x90befffa23631e28ULL,0xa4506cebde82bde9ULL,
+        0xbef9a3f7b2c67915ULL,0xc67178f2e372532bULL,
+        0xca273eceea26619cULL,0xd186b8c721c0c207ULL,
+        0xeada7dd6cde0eb1eULL,0xf57d4f7fee6ed178ULL,
+        0x06f067aa72176fbaULL,0x0a637dc5a2c898a6ULL,
+        0x113f9804bef90daeULL,0x1b710b35131c471bULL,
+        0x28db77f523047d84ULL,0x32caab7b40c72493ULL,
+        0x3c9ebe0a15c9bebcULL,0x431d67c49c100d4cULL,
+        0x4cc5d4becb3e42b6ULL,0x597f299cfc657e2aULL,
+        0x5fcb6fab3ad6faecULL,0x6c44198c4a475817ULL
+    };
+    uint64_t w[80], a,b,c,d,e,f,g,h;
+    int i;
+
+    for (i = 0; i < 16; i++) {
+        w[i] = ldq_be_p(p + i * 8);
+    }
+    for (i = 16; i < 80; i++) {
+        uint64_t s0 = ror64(w[i-15], 1) ^ ror64(w[i-15], 8) ^
+                      (w[i-15] >> 7);
+        uint64_t s1 = ror64(w[i-2], 19) ^ ror64(w[i-2], 61) ^
+                      (w[i-2] >> 6);
+
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    a=st[0]; b=st[1]; c=st[2]; d=st[3];
+    e=st[4]; f=st[5]; g=st[6]; h=st[7];
+    for (i = 0; i < 80; i++) {
+        uint64_t s1 = ror64(e, 14) ^ ror64(e, 18) ^ ror64(e, 41);
+        uint64_t ch = (e & f) ^ (~e & g);
+        uint64_t t1 = h + s1 + ch + k[i] + w[i];
+        uint64_t s0 = ror64(a, 28) ^ ror64(a, 34) ^ ror64(a, 39);
+        uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint64_t t2 = s0 + maj;
+
+        h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+    }
+    st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d;
+    st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;
+}
+
 static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                                       unsigned pipe, uint32_t target)
 {
@@ -1517,6 +1614,11 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
         len = desc[1] & 0xffff;
         flags = desc[1] >> 24;
         addr = sm8250_bam_addr(addr);
+        qemu_log_mask(LOG_UNIMP,
+                      "cryptobam-desc: pipe %u flags %#x len %u "
+                      "addr %#llx config %#x raw %08x %08x\n",
+                      pipe, flags, len, (unsigned long long)addr,
+                      s->ce_config, desc[0], desc[1]);
         if (flags & 0x08) {
             /* Command-descriptor array. */
             uint32_t off;
@@ -1552,13 +1654,26 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                         if (rel == 0x300) {
                             s->ce_config = cmd[1];
                         }
-                        if (rel >= 0x310 && rel < 0x330) {
+                        if (rel >= 0x310 && rel < 0x350) {
                             unsigned iv = (rel - 0x310) / 4;
 
                             /* IV words are byte-swapped state. */
-                            s->ce_state[iv] = bswap32(cmd[1]);
+                            if (iv < 8) {
+                                s->ce_state[iv] = bswap32(cmd[1]);
+                            }
+                            s->ce_state64[iv / 2] =
+                                (s->ce_state64[iv / 2] &
+                                 (iv & 1 ? 0xffffffffULL
+                                         : 0xffffffff00000000ULL)) |
+                                (iv & 1 ? bswap32(cmd[1])
+                                        : (uint64_t)bswap32(cmd[1])
+                                              << 32);
                             if (iv == 0 &&
-                                s->ce_state[0] == 0x6a09e667U) {
+                                (s->ce_state[0] == 0x6a09e667U ||
+                                 (s->ce_state64[0] >> 32) ==
+                                     0xcbbb9d5dU ||
+                                 (s->ce_state64[0] >> 32) ==
+                                     0x6a09e667U)) {
                                 s->ce_total = 0;
                                 if (s->ce_input) {
                                     g_byte_array_set_size(s->ce_input, 0);
@@ -1596,8 +1711,89 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
              */
             g_autofree uint8_t *buf = g_new0(uint8_t, len ? len : 1);
             uint32_t st[8];
+
+            qemu_log_mask(LOG_UNIMP,
+                          "cryptobam-ce: config %#x total %u "
+                          "consumer %u\n",
+                          s->ce_config, s->ce_total, len);
             unsigned i, full;
 
+            if (s->ce_config & 0x400U) {
+                /*
+                 * SHA-384 (config 0x14401 last / 0x24401
+                 * not-last; keymaster segment/cert hashes are
+                 * SHA-384): 128-byte blocks, state emitted as
+                 * byte-swapped 32-bit words like SHA-256.
+                 */
+                uint64_t st64[8];
+
+                memcpy(st64, s->ce_state64, sizeof(st64));
+                if (!st64[0] && !st64[1]) {
+                    static const uint64_t iv[8] = {
+                        0xcbbb9d5dc1059ed8ULL,0x629a292a367cd507ULL,
+                        0x9159015a3070dd17ULL,0x152fecd8f70e5939ULL,
+                        0x67332667ffc00b31ULL,0x8eb44a8768581511ULL,
+                        0xdb0c2e0d64f98fa7ULL,0x47b5481dbefa4fa4ULL
+                    };
+
+                    memcpy(st64, iv, sizeof(st64));
+                }
+                full = s->ce_input ? s->ce_input->len / 128 : 0;
+                for (i = 0; i < full; i++) {
+                    sm8250_sha512_block(st64,
+                                        s->ce_input->data + i * 128);
+                }
+                if (s->ce_config & (1U << 17)) {
+                    uint32_t out[16];
+
+                    for (i = 0; i < 8; i++) {
+                        out[2 * i] = bswap32(st64[i] >> 32);
+                        out[2 * i + 1] = bswap32(st64[i]);
+                    }
+                    memcpy(buf, out, MIN(len, 64U));
+                    memcpy(s->ce_state64, st64, sizeof(st64));
+                    if (s->ce_input) {
+                        g_byte_array_remove_range(s->ce_input, 0,
+                                                  full * 128);
+                    }
+                } else {
+                    uint8_t tail[256];
+                    unsigned rem = s->ce_input ?
+                        s->ce_input->len - full * 128 : 0;
+                    unsigned pad = rem < 112 ? 112 - rem
+                                             : 240 - rem;
+                    uint64_t bits = s->ce_total * 8;
+
+                    memset(tail, 0, sizeof(tail));
+                    if (rem) {
+                        memcpy(tail, s->ce_input->data + full * 128,
+                               rem);
+                    }
+                    tail[rem] = 0x80;
+                    for (i = 0; i < 8; i++) {
+                        tail[rem + pad + 8 + i] =
+                            bits >> (56 - i * 8);
+                    }
+                    sm8250_sha512_block(st64, tail);
+                    if (rem + pad > 112) {
+                        sm8250_sha512_block(st64, tail + 128);
+                    }
+                    for (i = 0; i < 6 && i * 8 < len; i++) {
+                        stq_be_p(buf + i * 8, st64[i]);
+                    }
+                    if (s->ce_input) {
+                        g_byte_array_set_size(s->ce_input, 0);
+                    }
+                    s->ce_total = 0;
+                }
+                address_space_write(&address_space_memory, addr,
+                                    MEMTXATTRS_UNSPECIFIED, buf, len);
+                cur += 8;
+                if (cur >= fifo_size) {
+                    cur = 0;
+                }
+                continue;
+            }
             memcpy(st, s->ce_state, sizeof(st));
             if (!st[0] && !st[1] && !st[2] && !st[3]) {
                 /* Reset IV if TZ has not programmed one. */
@@ -1733,8 +1929,9 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         }
     } else if (!strstr(s->name, "spmi") &&
                !strstr(s->name, "mmio-ack")) {
-        qemu_log_mask(LOG_UNIMP, "%s: write %#06" HWADDR_PRIx
-                      " <- %#010" PRIx64 "\n", s->name, offset, val);
+        qemu_log_mask(LOG_UNIMP, "%s@%#llx: write %#06" HWADDR_PRIx
+                      " <- %#010" PRIx64 "\n", s->name,
+                      (unsigned long long)s->ack_base, offset, val);
     }
     if (size == 4 && !strcmp(s->name, "sm8250-ddrss") &&
         offset == 0x68 && s->regs) {
@@ -2370,6 +2567,7 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_BOOL("spmi-arbiter", Sm8250AckState,
                      is_spmi_arbiter, false),
     DEFINE_PROP_STRING("ack-name", Sm8250AckState, name),
+    DEFINE_PROP_UINT64("ack-base", Sm8250AckState, ack_base, 0),
 };
 
 static void sm8250_ack_class_init(ObjectClass *oc, const void *data)
@@ -2400,6 +2598,7 @@ static void sm8250_ack_create_prio(hwaddr base, uint32_t size,
     qdev_prop_set_uint32(dev, "ones", ones);
     qdev_prop_set_bit(dev, "prng", is_prng);
     object_property_set_str(OBJECT(dev), "ack-name", name, &error_fatal);
+    qdev_prop_set_uint64(dev, "ack-base", base);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 0, base, priority);
 }
@@ -2417,6 +2616,7 @@ static void sm8250_smmu_ack_create(hwaddr base, const char *name)
     qdev_prop_set_uint32(dev, "size", 0x10000);
     qdev_prop_set_bit(dev, "smmu-idr", true);
     object_property_set_str(OBJECT(dev), "ack-name", name, &error_fatal);
+    qdev_prop_set_uint64(dev, "ack-base", base);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, base);
 }
@@ -3125,6 +3325,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
             qdev_prop_set_uint32(smmu_dev, "numsmrg", tz_smmu[j].numsmrg);
             object_property_set_str(OBJECT(smmu_dev), "ack-name",
                                     "sm8250-tz-smmu", &error_fatal);
+            qdev_prop_set_uint64(smmu_dev, "ack-base",
+                                 tz_smmu[j].base);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(smmu_dev), &error_fatal);
             sysbus_mmio_map_overlap(SYS_BUS_DEVICE(smmu_dev), 0,
                                     tz_smmu[j].base, 1);
