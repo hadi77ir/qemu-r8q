@@ -2805,19 +2805,65 @@ static void vmsa_tcr_el12_write(CPUARMState *env, const ARMCPRegInfo *ri,
 {
     ARMCPU *cpu = env_archcpu(env);
 
-    /* For AArch64 the A1 bit could result in a change of ASID, so TLB flush. */
-    tlb_flush(CPU(cpu));
+    /*
+     * For AArch64 the A1 bit could result in a change of ASID, so TLB
+     * flush -- but only when the value actually changes.  A TCR write
+     * does not invalidate the TLB on hardware, and stock firmware
+     * relies on that: Samsung/Qualcomm EDK2 (r8q ABL) calls
+     * ArmConfigureMmu a second time with the MMU already on, writes
+     * the identical TCR_EL1, then writes TTBR0_EL1 to a fresh,
+     * still-empty root table and only then zeroes/populates it.
+     * That sequence executes through TLB entries retained from the
+     * first identity map; flushing here makes the next instruction
+     * fetch (ZeroMem entry) take a level-0 translation fault into
+     * an unpopulated VBAR_EL1 vector.  An unchanged TCR cannot
+     * change the translation regime, so retaining the TLB is both
+     * architecturally sound and hardware-faithful.
+     */
+    if (raw_read(env, ri) != value) {
+        tlb_flush(CPU(cpu));
+        if (ri->fieldoffset == offsetof(CPUARMState, cp15.tcr_el[1])) {
+            env->cp15.retained_ttbr0_el1 = 0;
+        }
+    }
     raw_write(env, ri, value);
 }
 
 static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
                             uint64_t value)
 {
+    uint64_t old = raw_read(env, ri);
+    bool asid_change = cpreg_field_type(ri) == MO_64 &&
+        extract64(old ^ value, 48, 16) != 0;
+
     /* If the ASID changes (with a 64-bit write), we must flush the TLB.  */
-    if (cpreg_field_type(ri) == MO_64 &&
-        extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
+    if (asid_change) {
         ARMCPU *cpu = env_archcpu(env);
         tlb_flush(CPU(cpu));
+    }
+    if (ri->fieldoffset == offsetof(CPUARMState, cp15.ttbr0_ns) &&
+        cpreg_field_type(ri) == MO_64 && old != value) {
+        /*
+         * Retain the outgoing TTBR0_EL1 as the model of hardware
+         * TLB entries surviving a same-ASID table switch.  Stock
+         * EDK2 on r8q switches TTBR0_EL1 to a fresh empty root
+         * table with the MMU on and then zeroes/populates it,
+         * executing through 2 MiB block TLB entries retained from
+         * the first identity map (FD at 0x9fc00000, stack/heap at
+         * 0x9fe00000).  The TCG TLB only holds 4 KiB entries, so
+         * the not-yet-accessed root-table page would miss and walk
+         * the empty new table.  get_phys_addr() retries a
+         * translation fault against this retained table, which is
+         * exactly a retained block-entry hit.  Only retain when
+         * the MMU is on and the ASID is unchanged: otherwise no
+         * EL1 TLB entry can legitimately survive the switch.
+         */
+        if (!asid_change && old != 0 &&
+            (env->cp15.sctlr_el[1] & SCTLR_M)) {
+            env->cp15.retained_ttbr0_el1 = old;
+        } else {
+            env->cp15.retained_ttbr0_el1 = 0;
+        }
     }
     raw_write(env, ri, value);
 }
@@ -3339,6 +3385,11 @@ static void sctlr_write(CPUARMState *env, const ARMCPRegInfo *ri,
         return;
     }
 
+    if (ri->fieldoffset == offsetof(CPUARMState, cp15.sctlr_ns) &&
+        ((raw_read(env, ri) ^ value) & SCTLR_M)) {
+        /* MMU on/off transition: no retained EL1 TLB entry survives. */
+        env->cp15.retained_ttbr0_el1 = 0;
+    }
     raw_write(env, ri, value);
 
     /* This may enable/disable the MMU, so do a TLB flush.  */

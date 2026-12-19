@@ -317,6 +317,7 @@ static int vae2_tlbbits(CPUARMState *env, uint64_t addr)
 static void tlbi_aa64_vmalle1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
                                       uint64_t value)
 {
+    env->cp15.retained_ttbr0_el1 = 0;
     CPUState *cs = env_cpu(env);
     int mask = vae1_tlbmask(env);
 
@@ -326,6 +327,7 @@ static void tlbi_aa64_vmalle1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
 static void tlbi_aa64_vmalle1_write(CPUARMState *env, const ARMCPRegInfo *ri,
                                     uint64_t value)
 {
+    env->cp15.retained_ttbr0_el1 = 0;
     CPUState *cs = env_cpu(env);
     int mask = vae1_tlbmask(env);
 
@@ -350,6 +352,7 @@ static int e2_tlbmask(CPUARMState *env)
 static void tlbi_aa64_alle1_write(CPUARMState *env, const ARMCPRegInfo *ri,
                                   uint64_t value)
 {
+    env->cp15.retained_ttbr0_el1 = 0;
     CPUState *cs = env_cpu(env);
     int mask = alle1_tlbmask(env);
 
@@ -377,6 +380,7 @@ static void tlbi_aa64_alle3_write(CPUARMState *env, const ARMCPRegInfo *ri,
 static void tlbi_aa64_alle1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
                                     uint64_t value)
 {
+    env->cp15.retained_ttbr0_el1 = 0;
     CPUState *cs = env_cpu(env);
     int mask = alle1_tlbmask(env);
 
@@ -434,6 +438,7 @@ static void tlbi_aa64_vae3_write(CPUARMState *env, const ARMCPRegInfo *ri,
 static void tlbi_aa64_vae1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
                                    uint64_t value)
 {
+    env->cp15.retained_ttbr0_el1 = 0;
     CPUState *cs = env_cpu(env);
     int mask = vae1_tlbmask(env);
     uint64_t pageaddr = sextract64(value << 12, 0, 56);
@@ -445,6 +450,7 @@ static void tlbi_aa64_vae1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
 static void tlbi_aa64_vae1_write(CPUARMState *env, const ARMCPRegInfo *ri,
                                  uint64_t value)
 {
+    env->cp15.retained_ttbr0_el1 = 0;
     /*
      * Invalidate by VA, EL1&0 (AArch64 version).
      * Currently handles all of VAE1, VAAE1, VAALE1 and VALE1,
@@ -911,6 +917,7 @@ static void tlbi_aa64_rvae1_write(CPUARMState *env,
                                   const ARMCPRegInfo *ri,
                                   uint64_t value)
 {
+    env->cp15.retained_ttbr0_el1 = 0;
     /*
      * Invalidate by VA range, EL1&0.
      * Currently handles all of RVAE1, RVAAE1, RVAALE1 and RVALE1,
@@ -926,6 +933,7 @@ static void tlbi_aa64_rvae1is_write(CPUARMState *env,
                                     const ARMCPRegInfo *ri,
                                     uint64_t value)
 {
+    env->cp15.retained_ttbr0_el1 = 0;
     /*
      * Invalidate by VA range, Inner/Outer Shareable EL1&0.
      * Currently handles all of RVAE1IS, RVAE1OS, RVAAE1IS, RVAAE1OS,

@@ -4087,8 +4087,65 @@ bool get_phys_addr(CPUARMState *env, vaddr address,
         .in_prot_check = 1 << access_type,
     };
 
-    return get_phys_addr_gpc(env, &ptw, address, access_type,
-                             memop, result, fi);
+    if (get_phys_addr_gpc(env, &ptw, address, access_type,
+                          memop, result, fi)) {
+        return true;
+    }
+
+    /*
+     * Retained-TLB retry.  A same-ASID TTBR0_EL1 switch with the
+     * MMU on does not invalidate EL1 TLB entries on hardware, and
+     * a retained block-descriptor entry covers its whole block.
+     * The TCG TLB holds only TARGET_PAGE_SIZE entries, so a page
+     * inside a retained block that was never itself accessed
+     * misses here and walks the new (possibly still empty) table.
+     * Stock r8q EDK2 depends on the hardware behaviour: it
+     * switches TTBR0_EL1 to a fresh root table, then zeroes and
+     * populates it through retained 2 MiB identity-map entries.
+     * Model the retained block hit by retrying a stage-1
+     * translation fault against the outgoing table retained by
+     * vmsa_ttbr_write().  This is deliberately narrow: EL1&0
+     * regime only, TTBR0 VA range only, translation faults only
+     * (a permission/access-flag fault in the new table is real),
+     * and the retained table is dropped on TLBI EL1, SCTLR_EL1.M
+     * toggle, TCR_EL1 change or ASID change.  AT/debug
+     * translation (get_phys_addr_for_at) does not retry: it must
+     * report the architectural state of the current table.
+     */
+    if (env->cp15.retained_ttbr0_el1 != 0 &&
+        fi->type == ARMFault_Translation && !fi->stage2 &&
+        (mmu_idx == ARMMMUIdx_E10_0 || mmu_idx == ARMMMUIdx_E10_1 ||
+         mmu_idx == ARMMMUIdx_E10_1_PAN ||
+         mmu_idx == ARMMMUIdx_Stage1_E0 ||
+         mmu_idx == ARMMMUIdx_Stage1_E1 ||
+         mmu_idx == ARMMMUIdx_Stage1_E1_PAN)) {
+        uint64_t tcr = env->cp15.tcr_el[1];
+        unsigned va_bits = 64 - extract64(tcr, 0, 6);
+
+        /* EPD0 set, or VA in the TTBR1 range: not a TTBR0 access. */
+        if (!(tcr & (1ULL << 7)) && va_bits >= 1 && va_bits <= 64 &&
+            !(address >> (va_bits - 1))) {
+            uint64_t current = env->cp15.ttbr0_ns;
+            GetPhysAddrResult retry_result = {};
+            ARMMMUFaultInfo retry_fi = {};
+            S1Translate retry_ptw = {
+                .in_mmu_idx = mmu_idx,
+                .in_space = arm_mmu_idx_to_security_space(env, mmu_idx),
+                .in_prot_check = 1 << access_type,
+            };
+            bool ok;
+
+            env->cp15.ttbr0_ns = env->cp15.retained_ttbr0_el1;
+            ok = get_phys_addr_gpc(env, &retry_ptw, address, access_type,
+                                   memop, &retry_result, &retry_fi);
+            env->cp15.ttbr0_ns = current;
+            if (ok) {
+                *result = retry_result;
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 static bool arm_cpu_get_phys_addr(CPUARMState *env, vaddr addr,

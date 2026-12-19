@@ -343,6 +343,16 @@ typedef struct CPUArchState {
             };
             uint64_t ttbr1_el[4];
         };
+        /*
+         * Non-architectural TLB-retention model: previous TTBR0_EL1
+         * (non-secure) retained across a same-ASID TTBR0 switch with
+         * the MMU on, so a TCG TLB miss can be satisfied the way a
+         * hardware block-descriptor TLB entry retained from the old
+         * table would satisfy it.  Zero means none retained.  Cleared
+         * on TLBI EL1, SCTLR_EL1.M toggle, TCR_EL1 change and ASID
+         * change; not migrated (it is cache state, like the TLB).
+         */
+        uint64_t retained_ttbr0_el1;
         uint64_t vttbr_el2; /* Virtualization Translation Table Base.  */
         uint64_t vsttbr_el2; /* Secure Virtualization Translation Table. */
         /* MMU translation table base control. */

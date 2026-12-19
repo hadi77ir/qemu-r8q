@@ -1496,3 +1496,46 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     x0 0x9ff22000, x1 0x1000, x30 0x9fc1ac60.
     Kernel/Android not reached.  Next: diagnose EDK2
     loop at 0x9ff8c200 toward ABL/kernel.
+
+42. **EDK2 MMU loop fixed; UEFI Start, reset loop
+    (2026-12-19)**: stage-41 loop 0x9ff8c200 is
+    VBAR_EL1+0x200.  Evidence (probe87-90, gdb
+    sysregs + monitor physical dumps): first
+    ArmConfigureMmu (0x9fc1aa6c, MMU off) identity
+    maps FD 0x9fc00000 and stack/heap 0x9fe00000
+    as two 2 MiB L2 block descriptors (root
+    0x9ff18000), enables MMU; second call (region
+    list 0x9fc3b3d0 from HOBs, MMU on) writes
+    identical TCR_EL1 0x580803510, writes
+    TTBR0_EL1 to fresh empty root 0x9ff22000, and
+    only then ZeroMem/populates it, disabling the
+    MMU afterwards.  Stock executes that through
+    retained block TLB entries.  QEMU flushed the
+    TLB on every TCR write (fetch fault at ZeroMem
+    entry, ESR_EL1 0x86000004) and its TCG TLB
+    holds only 4 KiB entries (then data abort
+    ESR_EL1 0x96000044, ELR 0x9fc156e0, FAR
+    0x9ff22000).  Model, all in target/arm: TCR
+    write flushes only on value change; same-ASID
+    TTBR0_EL1 switch with MMU on retains outgoing
+    table (cp15.retained_ttbr0_el1, cache state,
+    not migrated); get_phys_addr retries an EL1&0
+    stage-1 translation fault in TTBR0 range
+    against the retained table (retained block
+    hit); retained dropped on TLBI EL1,
+    SCTLR_EL1.M toggle, TCR_EL1 change, ASID
+    change.  AT/debug translation does not retry.
+    qtest 34/34 (no new qtest: EL1 guest-sequence
+    behaviour, proved by stock run).  Verified
+    stock runs (smp1, 8G, snapshot LUNs, strict
+    warn, gdb, probe91-93): HYP 346 s, FD entry,
+    both ArmConfigureMmu calls complete
+    (disable/enable pairs), no fault-vector hit;
+    log "UEFI Start", "It is User Binary. Block
+    Uart log", then "ERROR: C90000002:V03000007
+    I0 CB29F4D1-7F37-4692-A416-93E82E219766" and
+    SoC reset via 0x0c264000 within ~2 s, cycle
+    repeats (probe92: 5 HYP entries).  ABL app
+    (LinuxLoader/Odin), kernel, Android not
+    reached.  Next: pin ERROR GUID/module and
+    the reset caller in EDK2 DXE dispatch.
