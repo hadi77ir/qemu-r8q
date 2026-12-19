@@ -1781,3 +1781,22 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     surface (secure-monitor SMC path?) or TZ app
     page-table sharing, then keymaster should load
     and DXE proceed to ABL app/LinuxLoader.
+49. **CE SMMU translation = app TTBR0_EL1 sharing; SHA-384
+    digests correct, auth advances to segment hashing
+    (2026-12-19)**: producer addresses are CPU VAs passed
+    unchanged to BAM (submit 0x1c11a8ec, CE cache hook
+    0x1c03d784); TZ SMMU HAL programs only global stream
+    regs, never a CB TTBR, in the whole trace.  Packed auth
+    buffer at VA base+0xa000 = [ELF hdr/phdrs 512 B][hash
+    segment], leaf cert (1165 B) at +0xe04.  Model walks
+    the submitting CPU's TTBR0_EL1 (secure bank first) for
+    low VAs: 0x2880ae04 -> PA 0x1c40ae04, ttbr 0x1c1a5000.
+    Also fixed inverted ce_state64 IV mask (stage 48):
+    digests now match offline exactly -- cert 477ccd50...,
+    ELF512 0d5e366c... (= stored seg0 hash), segment hashes
+    follow.  Auth proceeds past cert/ELF verification into
+    segment-data hashing (keymaster strings, 16214 B chunk);
+    exact stop still TzDxe assert QseeComDxe.c:234 after
+    two load-app attempts, result code to re-pin.  qtest
+    34/34.  Next: pin new rejection result/TZ log, then
+    ABL app/LinuxLoader.

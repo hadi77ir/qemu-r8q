@@ -34,6 +34,8 @@
 #include "system/physmem.h"
 #include "system/system.h"
 #include "target/arm/cpu-qom.h"
+#include "target/arm/cpu.h"
+#include "exec/cpu-common.h"
 
 /*
  * Unimplemented SM8250 blocks.  Base/size are DTB-verified
@@ -1455,6 +1457,97 @@ static hwaddr sm8250_bam_addr(uint64_t addr)
     return addr;
 }
 
+/*
+ * Descriptor addresses are CPU VAs passed unchanged to BAM
+ * (TZ submit 0x1c11a8ec; CE cache hook 0x1c03d784 on the same
+ * address).  SRAM VAs and identity DRAM are handled above;
+ * low VAs are secure-app buffers (keymaster auth packed
+ * buffer at a 2 MiB-aligned VA, stage 48) translated by the
+ * crypto SMMU context bank sharing the app TTBR0_EL1 -- TZ's
+ * SMMU HAL programs only global stream registers, never a CB
+ * TTBR, in the whole stock trace.  Model that sharing
+ * directly: walk the current CPU's TTBR0_EL1 (secure bank
+ * first, then non-secure) with 4 KiB granule.  The doorbell
+ * write runs on the submitting CPU, so its TTBR is the app's.
+ * Untranslated addresses fall through unchanged and fail the
+ * physical read loudly in the log, never silently.
+ */
+static hwaddr sm8250_bam_translate(uint64_t addr)
+{
+    CPUState *cs = current_cpu;
+    int bank;
+
+    addr = sm8250_bam_addr(addr);
+    if (addr >= 0x80000000ULL || !cs) {
+        return addr;
+    }
+    for (bank = 0; bank < 2; bank++) {
+        ARMCPU *cpu = ARM_CPU(cs);
+        CPUARMState *env = &cpu->env;
+        uint64_t ttbr = bank ? env->cp15.ttbr0_ns
+                             : env->cp15.ttbr0_s;
+        uint64_t tcr = env->cp15.tcr_el[1];
+        unsigned t0sz = tcr & 0x3f;
+        unsigned va_bits = 64 - t0sz;
+        int level;
+        hwaddr table = ttbr & 0xfffffffff000ULL;
+
+        if (!table || va_bits < 21 || va_bits > 48 ||
+            ((tcr >> 14) & 3) != 0) {
+            continue;
+        }
+        level = 4 - (int)((va_bits - 12 + 8) / 9);
+        if (level < 0) {
+            level = 0;
+        }
+        for (; level < 4; level++) {
+            unsigned shift = 39 - 9 * level;
+            unsigned idx = (addr >> shift) & 0x1ff;
+            uint64_t entry = 0;
+
+            if (address_space_read(&address_space_memory,
+                                   table + idx * 8,
+                                   MEMTXATTRS_UNSPECIFIED,
+                                   &entry, 8)) {
+                break;
+            }
+            entry = le64_to_cpu(entry);
+            if ((entry & 3) == 1 && level < 3) {
+                hwaddr pa = (entry & 0xfffffffff000ULL &
+                             ~((1ULL << shift) - 1)) |
+                            (addr & ((1ULL << shift) - 1));
+
+                qemu_log_mask(LOG_UNIMP,
+                              "cryptobam-xlate: va %#llx -> pa "
+                              "%#llx bank %d ttbr %#llx block L%d\n",
+                              (unsigned long long)addr,
+                              (unsigned long long)pa, bank,
+                              (unsigned long long)ttbr, level);
+                return pa;
+            }
+            if ((entry & 3) != 3) {
+                break;
+            }
+            table = entry & 0xfffffffff000ULL;
+            if (level == 3) {
+                hwaddr pa = table | (addr & 0xfff);
+
+                qemu_log_mask(LOG_UNIMP,
+                              "cryptobam-xlate: va %#llx -> pa "
+                              "%#llx bank %d ttbr %#llx page\n",
+                              (unsigned long long)addr,
+                              (unsigned long long)pa, bank,
+                              (unsigned long long)ttbr);
+                return pa;
+            }
+        }
+    }
+    qemu_log_mask(LOG_UNIMP,
+                  "cryptobam-xlate: va %#llx untranslated\n",
+                  (unsigned long long)addr);
+    return addr;
+}
+
 /* SHA-256 compression with guest-supplied IV (CE +0x310..). */
 static void sm8250_sha256_block(uint32_t st[8], const uint8_t *p)
 {
@@ -1613,7 +1706,7 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
         addr = desc[0] | ((uint64_t)((desc[1] >> 16) & 0xf) << 32);
         len = desc[1] & 0xffff;
         flags = desc[1] >> 24;
-        addr = sm8250_bam_addr(addr);
+        addr = sm8250_bam_translate(addr);
         qemu_log_mask(LOG_UNIMP,
                       "cryptobam-desc: pipe %u flags %#x len %u "
                       "addr %#llx config %#x raw %08x %08x\n",
@@ -1663,8 +1756,8 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                             }
                             s->ce_state64[iv / 2] =
                                 (s->ce_state64[iv / 2] &
-                                 (iv & 1 ? 0xffffffffULL
-                                         : 0xffffffff00000000ULL)) |
+                                 (iv & 1 ? 0xffffffff00000000ULL
+                                         : 0xffffffffULL)) |
                                 (iv & 1 ? bswap32(cmd[1])
                                         : (uint64_t)bswap32(cmd[1])
                                               << 32);
@@ -1699,6 +1792,17 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                 }
                 g_byte_array_append(s->ce_input, buf, len);
                 s->ce_total += len;
+                qemu_log_mask(LOG_UNIMP,
+                              "cryptobam-prod: addr %#llx len %u "
+                              "head %02x%02x%02x%02x%02x%02x%02x%02x\n",
+                              (unsigned long long)addr, len,
+                              buf[0], len > 1 ? buf[1] : 0,
+                              len > 2 ? buf[2] : 0,
+                              len > 3 ? buf[3] : 0,
+                              len > 4 ? buf[4] : 0,
+                              len > 5 ? buf[5] : 0,
+                              len > 6 ? buf[6] : 0,
+                              len > 7 ? buf[7] : 0);
             }
         } else {
             /*
@@ -1781,6 +1885,15 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                     for (i = 0; i < 6 && i * 8 < len; i++) {
                         stq_be_p(buf + i * 8, st64[i]);
                     }
+                    qemu_log_mask(LOG_UNIMP,
+                                  "cryptobam-sha384: %016llx%016llx"
+                                  "%016llx%016llx%016llx%016llx\n",
+                                  (unsigned long long)st64[0],
+                                  (unsigned long long)st64[1],
+                                  (unsigned long long)st64[2],
+                                  (unsigned long long)st64[3],
+                                  (unsigned long long)st64[4],
+                                  (unsigned long long)st64[5]);
                     if (s->ce_input) {
                         g_byte_array_set_size(s->ce_input, 0);
                     }
