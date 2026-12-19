@@ -1800,3 +1800,39 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     two load-app attempts, result code to re-pin.  qtest
     34/34.  Next: pin new rejection result/TZ log, then
     ABL app/LinuxLoader.
+50. **Keymaster loads; flags-0 producer chunks were
+    dropped as consumer (2026-12-19)**: stage-49 rejection
+    pinned by trace + offline hashes, no new run needed:
+    segment 2 (212630 B) is submitted as 3 x 65472 B
+    descriptors with flags 0x00, then 16192 B flags 0xd0,
+    then a 22 B tail after the not-last consumer.  The
+    model classified producer by descriptor flag bit4, so
+    the flags-0 chunks fell into the consumer branch --
+    dropped from the hash and overwritten in guest memory
+    with the digest buffer.  Only the 16214 B tail was
+    hashed: model digest 96e50c84... = offline SHA-384 of
+    the tail alone, vs stored segment-2 hash 14dc2142...;
+    TZ rejected load-app on that mismatch, before any
+    later segment.  Fix: direction from pipe ctrl bit3 as
+    TZ programs it (producer ctrl 0x22, consumer 0x2a;
+    command descriptors still flags bit3), honouring the
+    guest-programmed parameter for any pipe pair.  qtest
+    /r8q/cryptobam extended (flags-0 continuation chunk,
+    producer data not overwritten, pipe ctrl direction on
+    pipes 0/1 and 4/5), 34/34.  Verified stock run (smp1,
+    8G, snapshot LUNs, strict warn, gdb, probe160):
+    keymaster load-app SMC 0x72000101 at 349 s, all
+    segment digests match stored hashes offline (seg2
+    14dc2142..., seg4 ff5fb444..., seg5 4208b5f8...,
+    seg7 9a0c8ebc...), no TzDxe assert/reset; next
+    load-app (2 MiB buffer) is featenabler_a, which logs
+    "Failed to start featenabler_a TA, status = 14"
+    (non-fatal, cause unpinned), then app-command SMCs
+    0x72000103 and DXE dispatch continues past TzDxe.
+    New exact stop: none -- still dispatching at 591 s
+    probe timeout, sampled delay PCs 0x9b4858ec
+    (x1 0xf4240) / 0x9ad220cc, trace tail reaching
+    TLMM GPIO config + qupv3 init; ABL app/LinuxLoader/
+    kernel not yet reached.  Next: longer DXE run to the
+    next assert/stall past qupv3 (and featenabler status
+    14 only if it blocks), toward LinuxLoader.

@@ -1441,10 +1441,16 @@ static void sm8250_devcfg_counts_install(void)
  * (0x1c11a140).  Descriptor addresses are TZ VAs for SRAM
  * buffers (link delta 0x73a580000) and physical for DRAM.
  * Flags observed: 0x0c command-descriptor array, 0xd0
- * producer data, 0xc0 consumer data.  Command descriptors
+ * final producer data, 0x00 non-final producer chunk
+ * (keymaster segment 2: 3 x 65472-byte chunks, stage 50),
+ * 0xc0 consumer data.  Direction is the pipe ctrl bit3
+ * TZ programs at pipe init (producer pipe ctrl 0x22,
+ * consumer pipe ctrl 0x2a in the stock trace), not a
+ * descriptor flag: flags 0x00 chunks carry no flag bits.
+ * Command descriptors
  * are 16 bytes {CE reg addr, value, -1, 0}; a value of -1
- * is a read-back slot.  Only the SHA-256 path TZ boot
- * exercises is modelled: producer data is hashed, consumer
+ * is a read-back slot.  Only the SHA-256/384 paths TZ boot
+ * exercises are modelled: producer data is hashed, consumer
  * data receives the digest; other CE operations are
  * accept-and-complete with the digest buffer zeroed beyond
  * it.  Exact CE register semantics are unverified.
@@ -1776,11 +1782,17 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                     }
                 }
             }
-        } else if (flags & 0x10) {
+        } else if (!(regs[pipe_base / 4] & 0x08)) {
             /*
-             * Producer data (flags 0xd0; consumer is 0xc0):
-             * direction is the descriptor flag bit4, not the
-             * pipe number.
+             * Producer data: pipe ctrl bit3 clear (TZ sets
+             * producer ctrl 0x22, consumer ctrl 0x2a).
+             * Descriptor flags do not carry direction --
+             * non-final producer chunks have flags 0x00
+             * (stage 50: treating them as consumer dropped
+             * 3 x 65472 bytes of keymaster segment 2 and
+             * overwrote the segment buffer with the digest
+             * buffer, so only the 16214-byte tail was hashed
+             * and TZ rejected load-app on the mismatch).
              */
             g_autofree uint8_t *buf = g_malloc(len ? len : 1);
 

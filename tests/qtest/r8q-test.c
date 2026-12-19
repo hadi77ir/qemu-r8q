@@ -2023,15 +2023,26 @@ static void test_cryptobam(void)
         const uint64_t data = DRAM_BASE + 0x201000;
         const uint64_t out = DRAM_BASE + 0x202000;
 
+        /* Pipe direction: ctrl bit3 set = consumer (TZ: 0x22/0x2a). */
+        writel(bam + 0x13000, 0x22U);
+        writel(bam + 0x14000, 0x2aU);
         writel(bam + 0x1381c, fifo);
         writel(bam + 0x13820, 0x1000);
         writel(bam + 0x13800, 0);
-        /* "abc" producer descriptor, flags 0xd0. */
+        /*
+         * "abc" producer split as a non-final flags-0x00 chunk
+         * plus a final flags-0xd0 chunk (stage 50 keymaster
+         * segment 2 shape); direction comes from pipe ctrl,
+         * and producer data must not be overwritten.
+         */
         writel(data, 0x00636261U);
         writel(fifo, data);
-        writel(fifo + 4, 3U | (0xd0U << 24));
-        writel(bam + 0x13818, 8);
-        g_assert_cmphex(readl(bam + 0x13800) & 0xffff, ==, 8);
+        writel(fifo + 4, 2U);
+        writel(fifo + 8, data + 2);
+        writel(fifo + 12, 1U | (0xd0U << 24));
+        writel(bam + 0x13818, 16);
+        g_assert_cmphex(readl(bam + 0x13800) & 0xffff, ==, 16);
+        g_assert_cmphex(readl(data), ==, 0x00636261U);
         /* Consumer descriptor on pipe 1, flags 0xc0. */
         writel(bam + 0x1481c, fifo + 0x100);
         writel(bam + 0x14820, 0x1000);
@@ -2088,6 +2099,8 @@ static void test_cryptobam(void)
         writel(fifo + 0x284, 0x19cde05bU);
         writel(fifo + 0x288, 0xffffffffU);
         writel(fifo + 0x28c, 0);
+        writel(bam + 0x17000, 0x22U);
+        writel(bam + 0x18000, 0x2aU);
         writel(bam + 0x1781c, fifo + 0x300);
         writel(bam + 0x17820, 0x1000);
         writel(bam + 0x17800, 0);
