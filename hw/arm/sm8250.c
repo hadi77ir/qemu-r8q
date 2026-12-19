@@ -125,6 +125,7 @@ struct Sm8250AckState {
     uint32_t xpu_type;
     uint32_t xpu_mode;
     bool tz_smmu;
+    bool hyp_smmu;
     uint32_t numsmrg;
     bool is_timer;
     bool self_clear_bit0;
@@ -538,9 +539,18 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 
         val = (ctrl & 1U) ? 1U << ((ctrl >> 1) & 0x1fU) : 0;
     } else if (!strcmp(s->name, "sm8250-gpucc") &&
-               (offset == 0x100c || offset == 0x106c)) {
+               (offset == 0x100c || offset == 0x106c ||
+                offset == 0x2000 || offset == 0x2004)) {
         /*
-         * GPUCC branch CBCRs at +0x100c/+0x106c: bit0 is
+         * GPUCC branch CBCRs at +0x100c/+0x106c and the
+         * GPU SMMU clock CBCR/CMD at +0x2000/+0x2004
+         * (HYP clock table entry gpucc_gpu_smmu_clk
+         * 0x3d92000, parent 0x3d92004; HYP clock enable
+         * clears bit0 at +0x2004 and waits bit31 set
+         * 0x80063ef8, then sets bit0 at +0x2000 and waits
+         * bit31 clear 0x80063d58 -- regfile bit31 never
+         * set, so SMMU clock lock returned -1 and
+         * VMManagerInit panicked): bit0 is
          * CLK_ENABLE, bit31 is CLK_OFF, i.e. bit31 reads
          * as the inverse of bit0.  TZ GPU clock init
          * clears bit0 at +0x100c and polls bit31 set
@@ -760,6 +770,31 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         /* xPU group-enable bitmap, as in smmu-ack.  Aliases
          * SMR(64..); TZ configures at most stream 48. */
         val = offset == 0x900 ? 1U : 0;
+    } else if (s->hyp_smmu && offset == 0x20) {
+        /*
+         * Apps SMMU (0x15000000) IDR0/IDR1/IDR2, read by
+         * HYP SMMU driver (accessors 0x80058a04/18/2c).
+         * IDR1 low byte is NUMCB: VirtBuff init
+         * 0x8005cc7c mallocs NUMCB*4 for the VCBAR table
+         * and reading 0 made the pool return NULL for a
+         * zero-size request, failing SMMU init, then
+         * VMManagerInit (level-4 log, dead-loop
+         * 0x80045848).  IDR0 low byte NUMSMRG must cover
+         * the 87 reserved stream groups in HYP's
+         * APPS_TCU table (dev init err 4 at 0x8005dba4
+         * when 64) and CB indices are capped at 0x5f in
+         * HYP code, hence 128/96; IDR0 bit27 gates the
+         * free-stream-group scan in 0x8005d12c (clear,
+         * assignment decrements group 0 to -1, err 4).
+         * Exact silicon IDR values unverified.  No
+         * translation enforcement; SCR/SMR/S2CR/CBAR
+         * programming is regfile.
+         */
+        val = 128U | (6U << 9) | (1U << 27);
+    } else if (s->hyp_smmu && offset == 0x24) {
+        val = 96U; /* IDR1 NUMCB, see above */
+    } else if (s->hyp_smmu && (offset == 0x28 || offset == 0x34)) {
+        val = 0; /* IDR2/IDR7 */
     } else if (s->smmu_idr && offset == 0x9044) {
         /* LLCC status bit7 SBL1 polls at 0x88e7044. */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x80U;
@@ -2257,6 +2292,7 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_UINT32("xpu-type", Sm8250AckState, xpu_type, 0),
     DEFINE_PROP_UINT32("xpu-mode", Sm8250AckState, xpu_mode, 0),
     DEFINE_PROP_BOOL("tz-smmu", Sm8250AckState, tz_smmu, false),
+    DEFINE_PROP_BOOL("hyp-smmu", Sm8250AckState, hyp_smmu, false),
     DEFINE_PROP_UINT32("numsmrg", Sm8250AckState, numsmrg, 0),
     DEFINE_PROP_BOOL("timer", Sm8250AckState, is_timer, false),
     DEFINE_PROP_BOOL("self-clear-bit0", Sm8250AckState,
@@ -3011,6 +3047,36 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
             sysbus_mmio_map_overlap(SYS_BUS_DEVICE(smmu_dev), 0,
                                     tz_smmu[j].base, 1);
         }
+    }
+
+    /* Apps SMMU global window for HYP (see ack_read
+     * hyp_smmu): priority 1 over the 64 KiB smmu-ack
+     * window at the same base. */
+    {
+        DeviceState *smmu_dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(smmu_dev, "size", 0x10000);
+        qdev_prop_set_bit(smmu_dev, "smmu-idr", true);
+        qdev_prop_set_bit(smmu_dev, "hyp-smmu", true);
+        object_property_set_str(OBJECT(smmu_dev), "ack-name",
+                                "sm8250-hyp-smmu", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(smmu_dev), &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(smmu_dev), 0,
+                                0x15000000, 1);
+    }
+    /* GPU SMMU (HYP dev table entry 1, base 0x3da0000):
+     * same IDR surface; NUMCB exact value unverified. */
+    {
+        DeviceState *smmu_dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(smmu_dev, "size", 0x10000);
+        qdev_prop_set_bit(smmu_dev, "smmu-idr", true);
+        qdev_prop_set_bit(smmu_dev, "hyp-smmu", true);
+        object_property_set_str(OBJECT(smmu_dev), "ack-name",
+                                "sm8250-hyp-gpu-smmu", &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(smmu_dev), &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(smmu_dev), 0,
+                                0x03da0000, 1);
     }
 
     /* Everything else on the SoC: log, don't abort. */

@@ -1055,6 +1055,19 @@ static void test_tz_smmu_idr(void)
     writel(0x01e30804, 0x80000001); /* SMR(1) */
     g_assert_cmphex(readl(0x01e30804), ==, 0x80000001);
     g_assert_cmphex(readl(0x01dc0020) & 0xff, ==, 17);
+    /* Apps SMMU IDR for HYP: IDR1 NUMCB must be nonzero
+     * or HYP VirtBuff VCBAR malloc is zero-size and
+     * VMManagerInit panics (dead-loop 0x80045848). */
+    g_assert_cmphex(readl(0x15000024) & 0xff, ==, 96);
+    g_assert_cmphex(readl(0x15000020) & 0xff, ==, 128);
+    writel(0x15000024, 0);
+    g_assert_cmphex(readl(0x15000024) & 0xff, ==, 96);
+    g_assert_cmphex(readl(0x03da0024) & 0xff, ==, 96);
+    /* GPUCC GPU SMMU clock CBCR/CMD: bit31 = !bit0. */
+    writel(0x03d92004, 0);
+    g_assert_cmphex(readl(0x03d92004) >> 31, ==, 1);
+    writel(0x03d92000, 1);
+    g_assert_cmphex(readl(0x03d92000) >> 31, ==, 0);
     g_assert_cmphex(readl(0x01dc0900), ==, 1);
     /* TZ xPU id 1 at 0x1dc1000, reached through the
      * overlapping 0x1dc0000 ACK window: IDR/bitmap decode

@@ -1469,3 +1469,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (0x9fa00000)/kernel/Android not reached.  Next:
     diagnose HYP loop at 0x80045848 (hyp.mbn
     disassembly, error -2 path) toward ABL.
+
+41. **HYP SMMU init, EDK2/ABL reached (2026-12-19)**:
+    stage-40 dead-loop 0x80045848 is the level-4 log
+    path (0x800457e4); x0 -2 was leftover.  Log capture
+    (probe77, hyp.mbn disassembly): VMManagerInit
+    failed <- SMMU VirtBuff malloc dev APPS_TCU VCBAR
+    failed -- IDR1 NUMCB at 0x15000024 read 0, pool
+    returned NULL for zero-size.  Modelled priority-1
+    hyp-smmu windows at 0x15000000 (APPS_TCU) and
+    0x03da0000 (GPU) with IDR0 128|(6<<9)|(1<<27),
+    IDR1 NUMCB 96, IDR2/7 0 (exact silicon IDR
+    unverified, labelled in code; NUMSMRG must cover
+    87 reserved groups in HYP's table, CB index capped
+    0x5f, IDR0 bit27 gates free-group scan 0x8005d12c).
+    GPU SMMU clock lock then returned -1: GPUCC CBCR
+    semantics extended to +0x2000/+0x2004
+    (gpucc_gpu_smmu_clk 0x3d92000/parent 0x3d92004).
+    qtest /r8q/tz-smmu-idr extended, 34/34.  Verified
+    stock run (smp1, 8G, snapshot LUNs, strict warn,
+    gdb, probe84): HYP entry 346 s, SMMU/HYPX
+    registration success, Mapped HLOS Context Bank
+    Aperture, SMEM mapped; no panic.  Execution in
+    EDK2 FD (0x9fc00000) by 377 s.  New exact stop:
+    PC 0x9ff8c200 sampled repeatedly to 704 s,
+    x0 0x9ff22000, x1 0x1000, x30 0x9fc1ac60.
+    Kernel/Android not reached.  Next: diagnose EDK2
+    loop at 0x9ff8c200 toward ABL/kernel.
