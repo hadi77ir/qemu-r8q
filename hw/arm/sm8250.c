@@ -1803,7 +1803,8 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         }
     }
     if (size == 4 && !strcmp(s->name, "sm8250-pimem") &&
-        offset == 0x78 && (val & 2) && s->regs) {
+        offset >= 0x78 && offset <= 0x80 && !(offset & 3) &&
+        s->regs) {
         /*
          * Pimem init command completion: XBL_SEC (SMC from
          * SBL1 "Pimem init cmd, entry", handler 0x146a0b1c)
@@ -1819,8 +1820,24 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
          * bit1 command write, clear before it, and the
          * error field (+0x98 & 0x1fff, checked on entry)
          * stays clear apart from the done bit.
+         *
+         * Regions 1/2 (ctrl +0x7c/+0x80, status +0x9c/+0xa0):
+         * TZ 0x1c061b40 (region argument 1 or 2) raises ctrl
+         * bit1 at 0x1c062084 and polls status bit0 set at
+         * 0x1c0620ac (stage-45 stop: region 1, 1 MiB, polled
+         * +0x9c forever).  Edge semantics: bit0 rising clears
+         * status (XBL_SEC busy poll), bit1 rising sets it;
+         * both rising in one write is unobserved, bit1 wins.
          */
-        s->regs[0x98 / 4] |= 1U;
+        uint32_t prev = s->regs[offset / 4];
+        uint32_t *status = &s->regs[(offset + 0x20) / 4];
+
+        if ((val & 1U) && !(prev & 1U)) {
+            *status &= ~1U;
+        }
+        if ((val & 2U) && !(prev & 2U)) {
+            *status |= 1U;
+        }
     }
     if (!strcmp(s->name, "sm8250-reset") && offset == 0) {
         /*

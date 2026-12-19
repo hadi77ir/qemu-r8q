@@ -1017,6 +1017,19 @@ static void test_pimem_cmd(void)
     g_assert_cmphex(readl(0x00610098) & 1, ==, 0);
     writel(0x00610078, 3); /* ctrl bit1: command completes */
     g_assert_cmphex(readl(0x00610098) & 1, ==, 1);
+    /*
+     * Regions 1/2: TZ 0x1c061b40 raises ctrl +0x7c/+0x80
+     * bit1 and polls status +0x9c/+0xa0 bit0 set.  Clear
+     * before, set after; a non-ctrl write sets nothing.
+     */
+    g_assert_cmphex(readl(0x0061009c) & 1, ==, 0);
+    g_assert_cmphex(readl(0x006100a0) & 1, ==, 0);
+    writel(0x00610084, 2);
+    g_assert_cmphex(readl(0x006100a0) & 1, ==, 0);
+    writel(0x0061007c, 2);
+    g_assert_cmphex(readl(0x0061009c) & 1, ==, 1);
+    writel(0x00610080, 2);
+    g_assert_cmphex(readl(0x006100a0) & 1, ==, 1);
     qtest_end();
 }
 

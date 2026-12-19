@@ -1667,3 +1667,31 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     periodic PC sampling past PmicDxe to identify
     the 0x7565e20ac loop (SMC/idle/poll) and the
     next DXE module/stop.
+
+46. **PIMEM regions 1/2 completion; DXE advances past
+    PmicDxe to next assert (2026-12-19)**: stage-45 loop
+    PC 0x7565e20ac = TZ link 0x1c0620ac (delta
+    0x73a580000), function 0x1c061b40 servicing a PIMEM
+    region-1 (1 MiB) protect request: raises ctrl
+    +0x7c bit1 at 0x1c062084, polls status +0x9c bit0
+    set at 0x1c0620ac, unbounded.  Our model completed
+    only region 0 (ctrl +0x78 -> status +0x98, XBL_SEC
+    init).  Fix: ctrl +0x78/+0x7c/+0x80 all complete to
+    status ctrl+0x20 with edge semantics (bit0 rising
+    clears status for the XBL_SEC busy poll, bit1
+    rising sets it; both rising unobserved, bit1 wins).
+    qtest /r8q/pimem-cmd extended (regions 1/2 clear
+    before/set after, non-ctrl +0x84 negative case),
+    34/34.  Verified stock run (smp1, 8G, snapshot
+    LUNs, strict warn, probe109): PIMEM fn entry
+    0x7565e1b40 (x0=1, x1=0x100000) and loop exit
+    0x7565e20b0 both hit, UEFI Start, DXE dispatch
+    proceeds past PmicDxe.  New exact stop: next DXE
+    module DebugAssert ERROR C90000002:V03000007 I0
+    6925FAD3-E243-4B69-AD61-3F978C8ABC60, reset write
+    0x0c264000 from pc 0x9af4eb00 (x30 0x9af4eab0,
+    module base ~0x9af4e000, x19/x21/x22 in
+    0x9af50xxx/0x9af54000), boot cycle repeats.  ABL
+    app (LinuxLoader/Odin), kernel, Android not
+    reached.  Next: identify GUID module/assert text
+    (stack dump at reset watch) and its surface.
