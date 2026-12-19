@@ -1883,6 +1883,66 @@ static void test_cryptobam(void)
         g_assert_cmphex(readl(out), ==, 0xbf1678baU);
         g_assert_cmphex(readl(ce + 0x100) & (1U << 19),
                         ==, 1U << 19);
+        /* TZ 0x1c043718 success decode: (status & 0x302) == 2. */
+        g_assert_cmphex(readl(ce + 0x100) & 0x302U, ==, 2U);
+        /*
+         * Later HWCE objects allocate fresh pipe pairs:
+         * producer on pipe 4 (flags 0xd0) must hash, not
+         * receive a digest over its input; consumer pipe 5.
+         * IV-reset command descriptor first (flags 0x0c).
+         */
+        writel(fifo + 0x200, 0x00dfa300U);
+        writel(fifo + 0x204, 0x00014201U);
+        writel(fifo + 0x208, 0xffffffffU);
+        writel(fifo + 0x20c, 0);
+        writel(fifo + 0x210, 0x00dfa310U);
+        writel(fifo + 0x214, 0x67e6096aU);
+        writel(fifo + 0x218, 0xffffffffU);
+        writel(fifo + 0x21c, 0);
+        writel(fifo + 0x220, 0x00dfa314U);
+        writel(fifo + 0x224, 0x85ae67bbU);
+        writel(fifo + 0x228, 0xffffffffU);
+        writel(fifo + 0x22c, 0);
+        writel(fifo + 0x230, 0x00dfa318U);
+        writel(fifo + 0x234, 0x72f36e3cU);
+        writel(fifo + 0x238, 0xffffffffU);
+        writel(fifo + 0x23c, 0);
+        writel(fifo + 0x240, 0x00dfa31cU);
+        writel(fifo + 0x244, 0x3af54fa5U);
+        writel(fifo + 0x248, 0xffffffffU);
+        writel(fifo + 0x24c, 0);
+        writel(fifo + 0x250, 0x00dfa320U);
+        writel(fifo + 0x254, 0x7f520e51U);
+        writel(fifo + 0x258, 0xffffffffU);
+        writel(fifo + 0x25c, 0);
+        writel(fifo + 0x260, 0x00dfa324U);
+        writel(fifo + 0x264, 0x8c68059bU);
+        writel(fifo + 0x268, 0xffffffffU);
+        writel(fifo + 0x26c, 0);
+        writel(fifo + 0x270, 0x00dfa328U);
+        writel(fifo + 0x274, 0xabd9831fU);
+        writel(fifo + 0x278, 0xffffffffU);
+        writel(fifo + 0x27c, 0);
+        writel(fifo + 0x280, 0x00dfa32cU);
+        writel(fifo + 0x284, 0x19cde05bU);
+        writel(fifo + 0x288, 0xffffffffU);
+        writel(fifo + 0x28c, 0);
+        writel(bam + 0x1781c, fifo + 0x300);
+        writel(bam + 0x17820, 0x1000);
+        writel(bam + 0x17800, 0);
+        writel(fifo + 0x300, fifo + 0x200);
+        writel(fifo + 0x304, 144U | (0x0cU << 24));
+        writel(fifo + 0x308, data);
+        writel(fifo + 0x30c, 3U | (0xd0U << 24));
+        writel(bam + 0x17818, 16);
+        g_assert_cmphex(readl(data), ==, 0x00636261U);
+        writel(bam + 0x1881c, fifo + 0x400);
+        writel(bam + 0x18820, 0x1000);
+        writel(bam + 0x18800, 0);
+        writel(fifo + 0x400, out);
+        writel(fifo + 0x404, 32U | (0xc0U << 24));
+        writel(bam + 0x18818, 8);
+        g_assert_cmphex(readl(out), ==, 0xbf1678baU);
     }
     /* xPU id 1 type 1 for BAM pipe AC assignment. */
     g_assert_cmphex(readl(0x01dc13f8) & 3, ==, 1);

@@ -1150,3 +1150,38 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     then remaining TZ init toward HYP/ABL.  Note:
     unimp logging of the BAM poll filled /tmp;
     run without -d unimp for long runs.
+
+33. **CE SHA-256 chunked state, sec-data verified,
+    TZ fatal next (2026-12-19)**: stage-32 model
+    hashed accumulated producer data with the
+    standard IV and set only CE status bit19.
+    TZ status decode 0x1c043718 returns 0 only
+    when (status & 0x302) == 2, so finalize wait
+    0x1c0459bc polled forever (sampled PC
+    0x1c043760, x22 = 0x20000b).  Command
+    descriptor addresses drop the 0x100000 bit
+    (0x00dfa310 = CE +0x310), so IV/config were
+    never applied.  Model now: CE status done
+    bit1+bit19, error bits clear; producer/
+    consumer by descriptor flag bit4 (0xd0/0xc0),
+    not pipe number; IV words at CE +0x310 are
+    byte-swapped SHA-256 state; config CE +0x300
+    bit17 = not-last chunk (0x24201) emitting
+    intermediate state, last chunk (0x14201)
+    pads with total producer length.  Proper
+    SHA-256 compression with guest IV.
+    qtest /r8q/cryptobam extended (status decode,
+    pipes 4/5, IV+config command array), 32/32.
+    Verified stock run: sec-data hash compare at
+    0x1c0f726c stored == computed
+    5347194b...cad3fc (512+32 byte chunks),
+    dead-loop 0x1c0f7a44 / error 0x600037 gone.
+    New exact stop: TZ fatal handler 0x1c0627b8
+    (dead-loop 0x1c0627f0) entered from
+    0x1c1115e0 with x0 = 0, ~175 s, stack through
+    sec-data 0x1c0f7968/0x1c0f79c4; sampled PC
+    0x14691200 in its log-flush call.  HYP
+    (0x80040000) / ABL (0x9fa00000) breakpoints
+    not hit; kernel/Android not reached.  Next:
+    identify 0x1c1115e0 caller/assert and the
+    sec-data step after hash verification.

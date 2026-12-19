@@ -134,6 +134,9 @@ struct Sm8250AckState {
     bool is_spmi_arbiter;
     char *name;
     GByteArray *ce_input; /* cryptobam producer data (hash) */
+    uint32_t ce_state[8]; /* SHA-256 state from IV cmd regs */
+    uint32_t ce_config;   /* CE +0x300 config (bit17: not last) */
+    uint64_t ce_total;    /* producer bytes this hash */
 };
 
 /*
@@ -1261,6 +1264,54 @@ static hwaddr sm8250_bam_addr(uint64_t addr)
     return addr;
 }
 
+/* SHA-256 compression with guest-supplied IV (CE +0x310..). */
+static void sm8250_sha256_block(uint32_t st[8], const uint8_t *p)
+{
+    static const uint32_t k[64] = {
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,
+        0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,
+        0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,
+        0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,
+        0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,
+        0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,
+        0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,
+        0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,
+        0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    };
+    uint32_t w[64], a,b,c,d,e,f,g,h;
+    int i;
+    for (i = 0; i < 16; i++) {
+        w[i] = (p[i*4] << 24) | (p[i*4+1] << 16) |
+               (p[i*4+2] << 8) | p[i*4+3];
+    }
+    for (i = 16; i < 64; i++) {
+        uint32_t s0 = ((w[i-15] >> 7) | (w[i-15] << 25)) ^
+                      ((w[i-15] >> 18) | (w[i-15] << 14)) ^
+                      (w[i-15] >> 3);
+        uint32_t s1 = ((w[i-2] >> 17) | (w[i-2] << 15)) ^
+                      ((w[i-2] >> 19) | (w[i-2] << 13)) ^
+                      (w[i-2] >> 10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    a=st[0]; b=st[1]; c=st[2]; d=st[3];
+    e=st[4]; f=st[5]; g=st[6]; h=st[7];
+    for (i = 0; i < 64; i++) {
+        uint32_t s1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^
+                      ((e >> 25) | (e << 7));
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = h + s1 + ch + k[i] + w[i];
+        uint32_t s0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^
+                      ((a >> 22) | (a << 10));
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = s0 + maj;
+        h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+    }
+    st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d;
+    st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;
+}
+
 static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                                       unsigned pipe, uint32_t target)
 {
@@ -1310,8 +1361,16 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                                        sizeof(cmd))) {
                     break;
                 }
-                if (cmd[0] >= 0x01dfa000 && cmd[0] < 0x01e04000) {
-                    hwaddr ce_off = 0x36000 + (cmd[0] - 0x01dfa000);
+                /*
+                 * Command addresses are CE-relative with the
+                 * 0x100000 bit dropped (0x00dfa310 for CE
+                 * +0x310; TZ trace), some at 0x00dfe100.
+                 */
+                if ((cmd[0] >= 0x00dfa000 && cmd[0] < 0x00e04000) ||
+                    (cmd[0] >= 0x01dfa000 && cmd[0] < 0x01e04000)) {
+                    hwaddr rel = cmd[0] - (cmd[0] >= 0x01dfa000 ?
+                                           0x01dfa000 : 0x00dfa000);
+                    hwaddr ce_off = 0x36000 + rel;
 
                     if (cmd[1] == 0xffffffffU) {
                         cmd[1] = regs[ce_off / 4];
@@ -1321,14 +1380,31 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                                             &cmd[1], 4);
                     } else {
                         regs[ce_off / 4] = cmd[1];
-                        /* IV/config write starts a new hash. */
-                        if (cmd[0] == 0x01dfa310 && s->ce_input) {
-                            g_byte_array_set_size(s->ce_input, 0);
+                        if (rel == 0x300) {
+                            s->ce_config = cmd[1];
+                        }
+                        if (rel >= 0x310 && rel < 0x330) {
+                            unsigned iv = (rel - 0x310) / 4;
+
+                            /* IV words are byte-swapped state. */
+                            s->ce_state[iv] = bswap32(cmd[1]);
+                            if (iv == 0 &&
+                                s->ce_state[0] == 0x6a09e667U) {
+                                s->ce_total = 0;
+                                if (s->ce_input) {
+                                    g_byte_array_set_size(s->ce_input, 0);
+                                }
+                            }
                         }
                     }
                 }
             }
-        } else if (pipe == 0) {
+        } else if (flags & 0x10) {
+            /*
+             * Producer data (flags 0xd0; consumer is 0xc0):
+             * direction is the descriptor flag bit4, not the
+             * pipe number.
+             */
             g_autofree uint8_t *buf = g_malloc(len ? len : 1);
 
             if (!address_space_read(&address_space_memory, addr,
@@ -1338,20 +1414,77 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                     s->ce_input = g_byte_array_new();
                 }
                 g_byte_array_append(s->ce_input, buf, len);
+                s->ce_total += len;
             }
         } else {
+            /*
+             * Consumer: compress producer data from the IV
+             * state.  Not-last chunks (config bit17, e.g.
+             * 0x24201) emit the intermediate state as
+             * byte-swapped words, which TZ feeds back as the
+             * next IV; the last chunk (0x14201) pads with
+             * the total length and emits the digest.
+             */
             g_autofree uint8_t *buf = g_new0(uint8_t, len ? len : 1);
-            g_autofree uint8_t *digest = NULL;
-            size_t digest_len = 0;
+            uint32_t st[8];
+            unsigned i, full;
 
-            if (s->ce_input &&
-                !qcrypto_hash_bytes(QCRYPTO_HASH_ALGO_SHA256,
-                                    (const char *)s->ce_input->data,
-                                    s->ce_input->len, &digest,
-                                    &digest_len, NULL)) {
-                memcpy(buf, digest, MIN(len, digest_len));
-                memcpy(&regs[(0x36000 + 0x3000) / 4], digest,
-                       MIN(32, digest_len));
+            memcpy(st, s->ce_state, sizeof(st));
+            if (!st[0] && !st[1] && !st[2] && !st[3]) {
+                /* Reset IV if TZ has not programmed one. */
+                static const uint32_t iv[8] = {
+                    0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                    0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
+                };
+
+                memcpy(st, iv, sizeof(st));
+            }
+            full = s->ce_input ? s->ce_input->len / 64 : 0;
+            for (i = 0; i < full; i++) {
+                sm8250_sha256_block(st, s->ce_input->data + i * 64);
+            }
+            if (s->ce_config & (1U << 17)) {
+                uint32_t out[8];
+
+                for (i = 0; i < 8; i++) {
+                    out[i] = bswap32(st[i]);
+                }
+                memcpy(buf, out, MIN(len, 32U));
+                memcpy(s->ce_state, st, sizeof(st));
+                if (s->ce_input) {
+                    g_byte_array_remove_range(s->ce_input, 0, full * 64);
+                }
+            } else {
+                uint8_t tail[128];
+                unsigned rem = s->ce_input ?
+                    s->ce_input->len - full * 64 : 0;
+                unsigned pad = rem < 56 ? 56 - rem : 120 - rem;
+                uint64_t bits = s->ce_total * 8;
+
+                memset(tail, 0, sizeof(tail));
+                if (rem) {
+                    memcpy(tail, s->ce_input->data + full * 64, rem);
+                }
+                tail[rem] = 0x80;
+                for (i = 0; i < 8; i++) {
+                    tail[rem + pad + i] = bits >> (56 - i * 8);
+                }
+                sm8250_sha256_block(st, tail);
+                if (rem + pad > 56) {
+                    sm8250_sha256_block(st, tail + 64);
+                }
+                for (i = 0; i < 8 && i * 4 < len; i++) {
+                    buf[i*4] = st[i] >> 24;
+                    buf[i*4+1] = st[i] >> 16;
+                    buf[i*4+2] = st[i] >> 8;
+                    buf[i*4+3] = st[i];
+                }
+                memcpy(&regs[(0x36000 + 0x3000) / 4], buf,
+                       MIN(len, 32U));
+                if (s->ce_input) {
+                    g_byte_array_set_size(s->ce_input, 0);
+                }
+                s->ce_total = 0;
             }
             address_space_write(&address_space_memory, addr,
                                 MEMTXATTRS_UNSPECIFIED, buf, len);
@@ -1370,11 +1503,20 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
      */
     regs[(pipe_base + 0x28) / 4] =
         (regs[(pipe_base + 0x28) / 4] & ~(1U << 17)) | (1U << 20);
-    /* CE status at +0x100: bit19 is operation-complete
-     * (TZ 0x1c043718 returns 0 only then; reading 0
-     * returns 0x20000b and the wait loop at 0x1c0459bc
-     * polls forever). */
-    regs[(0x36000 + 0x100) / 4] |= 1U << 19;
+    /*
+     * CE status at +0x100: TZ status decode 0x1c043718
+     * returns 0 only when (status & 0x302) == 2 (bit1
+     * operation-done, error bits 8/9 clear); bit19 alone
+     * takes the (status & 0x11) == 0 path and returns
+     * 0x20000b, which the finalize wait loop at
+     * 0x1c0459bc polls forever (sampled PC 0x1c043760,
+     * x22 = 0x20000b, in the first SHA-256 chunk).
+     * Synchronous DMA is complete at the doorbell, so
+     * report done (bit1 + bit19) with error bits clear.
+     */
+    regs[(0x36000 + 0x100) / 4] =
+        (regs[(0x36000 + 0x100) / 4] & ~0x300U) |
+        (1U << 1) | (1U << 19);
 }
 
 static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
