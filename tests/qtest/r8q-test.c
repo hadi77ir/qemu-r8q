@@ -783,6 +783,7 @@ static void test_sysbus_ufs_sync_completion(void)
 #define GCC_BASE         0x00100000ULL
 #define GCC_CBCR         (GCC_BASE + 0x71004) /* branch CBCR example */
 #define GCC_PLL_LOCK     (GCC_BASE + 0x89004) /* bit31 = PLL locked */
+#define GCC_UFS_PHY_GDSCR (GCC_BASE + 0x77004) /* stock DTB 0x177004 */
 #define SPMI_ARBITER     0x0c440000ULL
 #define SPMI_APID        0x0c600000ULL
 #define SPMI_EE          0x0e600000ULL
@@ -1242,6 +1243,18 @@ static void test_strict_gcc_uart_tlmm_conformance(void)
     g_assert_false(strict_poll_clear(GCC_CBCR, 1u << 31));
     writel(GCC_CBCR, 1);
     g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
+
+    /*
+     * GCC GDSCR (stage 59, probe203 ufshcd -110): bit0
+     * SW_COLLAPSE sticks (not self-cleared), bit31 PWR_ON
+     * is its inverse, ones mask does not pollute status.
+     */
+    writel(GCC_UFS_PHY_GDSCR, 0);
+    g_assert_cmphex(readl(GCC_UFS_PHY_GDSCR), ==, 0x80000000u);
+    writel(GCC_UFS_PHY_GDSCR, 1);
+    g_assert_cmphex(readl(GCC_UFS_PHY_GDSCR), ==, 1u);
+    writel(GCC_UFS_PHY_GDSCR, 0);
+    g_assert_cmphex(readl(GCC_UFS_PHY_GDSCR), ==, 0x80000000u);
 
     /* PL011: FR is RO, ICR reserved ack is a no-op, TX still ready. */
     fr = readl(PL011_BASE + 0x18);

@@ -402,6 +402,41 @@ static bool r8q_aop_dalcfg_build(void)
                                 blob, sizeof(blob));
 }
 
+/*
+ * GCC GDSCRs (stock DTB qcom,gdsc nodes, reg - GCC base
+ * 0x00100000): pcie_2 0x6004, usb30_prim 0xf004,
+ * usb30_sec 0x10004, pcie_0 0x6b004, ufs_phy 0x77004,
+ * mmnoc tbu hf0/hf1/sf0/sf1 0x7d050/0x7d058/0x7d054/
+ * 0x7d06c, pcie_1 0x8d004.  GDSCR bit0 is SW_COLLAPSE
+ * (1 = collapsed), bit31 is PWR_ON status; the kernel
+ * gdsc regulator clears bit0 and polls bit31 set
+ * (probe203: ufs_phy_gdsc read back the GCC ones mask
+ * 0x40000000, ufshcd probe timed out -110).  Other CC
+ * GDSCRs (CAMCC/DISPCC/GPUCC/NPUCC/VIDEOCC, stock DTB)
+ * already read correctly through the branch-CBCR rule
+ * below, whose bit31 = !bit0 coincides with PWR_ON =
+ * !SW_COLLAPSE.  Power effects nullified in QEMU; the
+ * status follows SW_COLLAPSE synchronously.
+ */
+static bool sm8250_gcc_gdscr(hwaddr offset)
+{
+    switch (offset) {
+    case 0x6004:
+    case 0xf004:
+    case 0x10004:
+    case 0x6b004:
+    case 0x77004:
+    case 0x7d050:
+    case 0x7d054:
+    case 0x7d058:
+    case 0x7d06c:
+    case 0x8d004:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static void sm8250_snapshot_retained(void);
 /* Sec-data warm reset: TCSR scratch bit4 pending re-present
  * after SBL1 consumption (see ack reset/write). */
@@ -437,6 +472,13 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = x;
     } else if (s->is_prng && offset == 4) {
         val = 1; /* data ready */
+    } else if (s->is_gcc && sm8250_gcc_gdscr(offset)) {
+        /* GDSCR: PWR_ON (bit31) = !SW_COLLAPSE (bit0); the
+         * GCC ones mask must not pollute the status word
+         * the gdsc driver prints on timeout. */
+        val = s->regs ? s->regs[offset / 4] : 0;
+        val = (val & ~0x80000000U) |
+              ((val & 1U) ? 0 : 0x80000000U);
     } else if (s->is_gcc && offset == 0x89004) {
         val = (s->regs[offset / 4] | s->ones | 0x80000000U);
     } else if (!strcmp(s->name, "sm8250-apcs-clk") &&
@@ -2441,8 +2483,10 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
             }
         } else if (size == 4) {
             s->regs[offset / 4] = val;
-            if (s->self_clear_bit0) {
-                /* GCC PLL update trigger bit0 self-clears. */
+            if (s->self_clear_bit0 &&
+                !(s->is_gcc && sm8250_gcc_gdscr(offset))) {
+                /* GCC PLL update trigger bit0 self-clears;
+                 * GDSCR SW_COLLAPSE bit0 must stick. */
                 s->regs[offset / 4] &= ~1U;
             }
             if (!strcmp(s->name, "sm8250-npucc") &&

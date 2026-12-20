@@ -2101,3 +2101,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     userspace boundary from __log_buf (secdbg ring
     wraps), then TSENS first-round/watchdog surfaces
     only if they block init.
+59. **GCC GDSCR PWR_ON; probe203 exact stop pinned
+    (2026-12-20)**: probe203 (smp1, 8G, snapshot
+    luns-samsung, strict warn, -icount shift=8, 3600 s
+    cap) ran kernel initcalls through initramfs unpack,
+    dwc3 and USB PHY drivers; no init/userspace (comms
+    kernel-only), exact end PC 0x80040f98 (HYP) with
+    repeated SPMI pmic_arb_wait_for_done timeouts
+    (status 0x0, irqchip transaction 34).  Blocking
+    defect found earlier in the same log: ufshcd probe
+    failed -110 because ufs_phy_gdsc enable timed out
+    reading 0x40000000 -- the GCC ACK ones mask; GDSCR
+    bit31 PWR_ON was never modelled and GCC bit0
+    self-clear would have eaten SW_COLLAPSE.  Fix:
+    GCC GDSCRs from stock DTB qcom,gdsc nodes (pcie_2
+    0x6004, usb30_prim 0xf004, usb30_sec 0x10004,
+    pcie_0 0x6b004, ufs_phy 0x77004, mmnoc tbu
+    0x7d050/54/58/6c, pcie_1 0x8d004; reg = GCC base
+    0x00100000 + offset, ufs_phy reg 0x177004) read
+    PWR_ON = !SW_COLLAPSE with no ones pollution, and
+    SW_COLLAPSE sticks.  Other CC GDSCRs already read
+    correctly via the branch-CBCR bit31 = !bit0 rule.
+    qtest strict-gcc extended (collapse on/off exact
+    words), 34/34.  Stock re-run probe204 (shift=10,
+    stop at ufshcd marker) launched; ufshcd success and
+    the SPMI irqchip timeout surface are next.
