@@ -1937,3 +1937,24 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     or a driver disconnecting it before PILDxe),
     then PAS SMC 0x42000205/06 SubsysID 21 toward
     LinuxLoader.
+54. **Correction to 53: abl child present, mount succeeds;
+    PAS auth SMC 0x42000205 returns 7 (2026-12-20)**:
+    probe181 (luns-samsung) GUID compares include the
+    Samsung abl type GUID match; probe183/184 (smp1, 8G,
+    snapshot LUNs, strict warn, hw breakpoints at PILDxe
+    stage returns): mount (img+0x25ac) returns 0, ELF
+    parse (0x27fc) 0, PAS init SMC 0x42000201 (metadata,
+    SubsysID 21) 0, PAS mem-setup SMC 0x42000202 0, then
+    PAS auth+reset SMC 0x42000205 returns
+    0x8000000000000007, PIL load returns 7 ("Failed to
+    bring proc out of reset" path, img+0x1a24), auto
+    processing fails, SoC reset 0x9ac8c564, cycle repeats.
+    Stage 53's "abl BlockIo child absent" was wrong:
+    probe180's compare count missed the match; PartitionDxe
+    does create the abl child with the Samsung type GUID.
+    abl ELF: hash seg paddr 0x9fc20000, FV seg paddr
+    0x9fa00000 size 0x220000 (already resident from SBL1).
+    qtest 34/34. ABL app/LinuxLoader/kernel/Android not
+    reached. Next: TZ PAS auth failure for SubsysID 21
+    (segment contents/hash via cryptobam, memory range
+    from SMC 202, or PAS state), toward LinuxLoader.
