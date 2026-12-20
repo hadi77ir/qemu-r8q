@@ -2382,8 +2382,12 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         offset < 0x900 + 512 * 4 && (offset & 3) == 0) {
         sm8250_spmi_map[(offset - 0x900) / 4] = val;
     }
-    if (size == 4 && s->is_spmi_ee && (val & (1U << 27)) &&
+    if (size == 4 && s->is_spmi_ee &&
+        ((val >> 27) == 1 || (val >> 27) == 13 ||
+         (val >> 27) == 15) &&
         (offset & 0x7f) == 0 && offset / 0x80 < 512) {
+        /* Observer read: EXT_READL(1)/EXT_READ(13)/READ(15)
+         * opcodes (kernel fmt_cmd_v2); SBL1 uses 1. */
         unsigned ch = offset / 0x80;
         unsigned addr = (val >> 4) & 0xff;
         unsigned len = (val & 0xf) + 1;
@@ -2429,8 +2433,13 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 r[0], r[1], r[4], r[5]);
         }
     }
-    if (size == 4 && s->is_spmi_apid && (val & (1U << 26)) &&
+    if (size == 4 && s->is_spmi_apid &&
+        ((val & (1U << 26)) || (val >> 27) == 0 ||
+         (val >> 27) == 2 || (val >> 27) == 14) &&
         (offset & 0xffff) == 0 && offset / 0x10000 < 512) {
+        /* RW write: EXT_WRITEL(0)/EXT_WRITE(2)/WRITE(14)
+         * opcodes (kernel fmt_cmd_v2); SBL1 sets bit26
+         * with opcode 0.  Read opcodes never write. */
         unsigned ch = offset / 0x10000;
         unsigned addr = (val >> 4) & 0xff;
         unsigned len = (val & 0xf) + 1;
@@ -2689,6 +2698,24 @@ static void sm8250_snapshot_retained(void)
 static void sm8250_ack_apply_presets(Sm8250AckState *s)
 {
     s->prng_state = 0x9e3779b9;
+    if (s->regs && s->is_spmi_arbiter) {
+        /*
+         * PMIC arbiter version at cnfg+0: SM8250 is a v5
+         * arbiter (APID map at +0x900, RW channels at
+         * APID*0x10000, observer reads at APID*0x80 --
+         * the layout SBL1 already uses).  Reading 0 made
+         * the stock kernel log "PMIC arbiter version v1
+         * (0x0)" and take the v1 path (single channel at
+         * cnfg+0x800, sid in cmd word), so every kernel
+         * SPMI transaction timed out status 0x0
+         * (probe203: rtc/power-on/gpio/pwm probes -110,
+         * irqchip transaction 34 failing).  Minimal v5
+         * value the kernel decode accepts
+         * (VERSION_V5_MIN); exact silicon minor bits
+         * unverified.  Guest writes replace it.
+         */
+        s->regs[0] = 0x50000000U;
+    }
     if (s->regs && s->name && !strcmp(s->name, "sm8250-pimem")) {
         /*
          * Pimem protected-range end, PBL-configured on

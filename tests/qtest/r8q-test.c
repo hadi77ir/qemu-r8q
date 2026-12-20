@@ -855,12 +855,31 @@ static void test_strict_stock_good_zero_violations(void)
 {
     r8q_start(NULL);
 
+    /* Arbiter version must read v5: 0 sent the stock kernel
+     * down the v1 channel path and every SPMI txn timed out. */
+    g_assert_cmphex(readl(SPMI_ARBITER), ==, 0x50000000);
+
     /* SPMI stock-good: map, write, read back exact, status done. */
     spmi_map(2, 0x42);
     spmi_write(0x20, 0xa5, 1);
     g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0xa5);
     g_assert_cmpuint(readl(SPMI_EE + SPMI_CH * 0x80 + 8) & 0xe, ==, 0);
     g_assert_true(readl(SPMI_EE + SPMI_CH * 0x80 + 8) & 1);
+
+    /* Kernel fmt_cmd_v2 forms: EXT_WRITEL(0) write via RW
+     * channel, READ(15) via observer channel; a read opcode
+     * on the RW channel must not write. */
+    writel(SPMI_APID + SPMI_CH * 0x10000 + 0x10, 0x3c);
+    writel(SPMI_APID + SPMI_CH * 0x10000, (0x21 << 4) | 0);
+    writel(SPMI_EE + SPMI_CH * 0x80, (15u << 27) | (0x21 << 4) | 0);
+    g_assert_cmphex(readl(SPMI_EE + SPMI_CH * 0x80 + 0x18) & 0xff,
+                    ==, 0x3c);
+    writel(SPMI_APID + SPMI_CH * 0x10000 + 0x10, 0x99);
+    writel(SPMI_APID + SPMI_CH * 0x10000,
+           (15u << 27) | (0x21 << 4) | 0);
+    writel(SPMI_EE + SPMI_CH * 0x80, (15u << 27) | (0x21 << 4) | 0);
+    g_assert_cmphex(readl(SPMI_EE + SPMI_CH * 0x80 + 0x18) & 0xff,
+                    ==, 0x3c);
 
     /*
      * SPMI EE PIC pending bitmap (EE0 at 0x0e700000, 16 words
@@ -915,22 +934,24 @@ static void test_strict_spmi_conformance(void)
     g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0x5a);
 
     /*
-     * Reserved opcode (neither read nor write bit) in either window,
-     * and wrong-window opcode (read bit in APID, write bit in EE):
-     * no PMIC mutation, bounded done status.  GAP(S7): no NAK error
-     * bit is designed yet, so error bits are not asserted here.
+     * Reserved opcode (17: neither read nor write) in either
+     * window, and wrong-window opcode (READ in APID,
+     * EXT_WRITEL in EE): no PMIC mutation, bounded done
+     * status.  GAP(S7): no NAK error bit is designed yet,
+     * so error bits are not asserted here.  Note opcode 0
+     * is EXT_WRITEL, a valid kernel write, not "no opcode".
      */
     writel(apid + 0x10, 0xff);
-    writel(apid, 0x20 << 4);                 /* no opcode */
-    writel(apid, (1u << 27) | (0x20 << 4));  /* read in write window */
-    writel(ee, 0x20 << 4);                   /* no opcode */
-    writel(ee, (1u << 26) | (0x20 << 4));    /* write in read window */
+    writel(apid, (17u << 27) | (0x20 << 4)); /* reserved */
+    writel(apid, (15u << 27) | (0x20 << 4)); /* read in write window */
+    writel(ee, (17u << 27) | (0x20 << 4));   /* reserved */
+    writel(ee, 0x20 << 4);                   /* write in read window */
     g_assert_cmphex(spmi_read(0x20, 1) & 0xff, ==, 0x5a);
     g_assert_true(readl(apid + 8) & 1);
     g_assert_true(readl(ee + 8) & 1);
 
-    /* Reserved command bits above the opcode are ignored (S3). */
-    writel(ee, 0xf0000000u | (1u << 27) | (0x20 << 4));
+    /* Reserved bit26 beside a READ opcode is ignored (S3). */
+    writel(ee, (1u << 26) | (15u << 27) | (0x20 << 4));
     g_assert_cmphex(readl(ee + 0x18) & 0xff, ==, 0x5a);
 
     /* Status ack: writing reserved/zero bits cannot clear done. */

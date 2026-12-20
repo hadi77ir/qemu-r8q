@@ -2126,3 +2126,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     words), 34/34.  Stock re-run probe204 (shift=10,
     stop at ufshcd marker) launched; ufshcd success and
     the SPMI irqchip timeout surface are next.
+60. **SPMI arbiter v5 version + kernel opcode decode
+    (2026-12-20)**: probe203 kernel SPMI timeouts root
+    cause was ours: arbiter cnfg+0 version read 0, so
+    stock kernel logged "PMIC arbiter version v1 (0x0)"
+    and took the v1 path (single channel cnfg+0x800,
+    sid in cmd word) instead of v5 (APID map +0x900,
+    RW APID*0x10000, observer APID*0x80 -- SBL1's
+    layout); every transaction timed out status 0x0
+    (rtc/power-on/gpio/pwm -110, irqchip txn 34).
+    Fix: version preset 0x50000000 (minimal v5 decode
+    value, exact silicon minor bits unverified) and
+    kernel fmt_cmd_v2 opcode decode -- writes
+    EXT_WRITEL(0)/EXT_WRITE(2)/WRITE(14) on RW channel
+    (SBL1 bit26+opc0 kept), reads
+    EXT_READL(1)/EXT_READ(13)/READ(15) on observer;
+    read opcode on RW channel does not write.
+    qtest strict-stock-good extended (version exact,
+    kernel write/read forms, read-opcode negative)
+    and strict-spmi-conformance updated (opcode 0 is
+    a valid write, reserved is 17), 34/34.
+    Stock verification pending: probe204 (GDSCR-only
+    binary) superseded by probe205/206 (GDSCR+SPMI,
+    smp1/8G/snapshot/strict warn/icount shift=10);
+    both reached kernel-VA initcalls but hit wall caps
+    (205 interrupted ~1803 s, 206 cap 2405 s) before
+    sec_log printk flush, so ufshcd probe result and
+    SPMI timeout absence are NOT yet stock-verified,
+    and init/userspace not reached.  Next: longer
+    stock run (or vmstate snapshot at kernel entry to
+    skip the ~850 s ABL wall) to ufshcd + SPMI lines,
+    then init boundary.
