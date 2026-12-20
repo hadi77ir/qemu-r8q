@@ -41,10 +41,19 @@ TYPE_GUID = uuid.UUID("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")
 # partition-label -> type-UUID mapping (Dragonwing partition-table
 # doc); the _a variants are the ones SBL1's table carries.  Samsung
 # partitions with no Qualcomm GUID keep Basic Data for now.
+# abl is the exception: PILDxe in the abl FV auto-loads ABL by
+# the PartiGuid in uefipil.cfg, compared against the GPT *type*
+# GUID via PartitionDxe's type-GUID protocol (6848de61-...), and
+# that GUID is Samsung's BD6928A1-..., not Qualcomm's
+# 400FFDCD-... in SBL1's table.  SBL1 still finds/loads abl
+# with the Samsung type (verified stock run to PILDxe), so it
+# must fall back to name/PIT.  A second alias entry over the
+# same LBAs does not work: PartitionDxe's GPT validation flags
+# overlapping entries and creates no child for either.
 TYPE_GUIDS = {k: uuid.UUID(v) for k, v in {
     "xbl": "DEA0BA2C-CBDD-4805-B4F9-F428251C3E98",
     "xbl_config": "5A325AE4-4276-B66D-0ADD-3494DF27706A",
-    "abl": "400FFDCD-22E0-47E7-9A23-F16ED9382388",
+    "abl": "BD6928A1-4CE0-A038-4F3A-1495E3EDDFFB",  # Samsung, see above
     "tz": "A053AA7F-40B8-4B1C-BA08-2F68AC71A4F4",
     "hyp": "E1A6A689-0C8D-4CC6-B4E8-55A4320FBD8A",
     "ddr": "20A0C19C-286A-42FA-9CE7-F64C3226A794",

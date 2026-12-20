@@ -1896,3 +1896,44 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     probe168 dump) and its assert/reset surface,
     toward LinuxLoader.  CAMCC PLLs share the HAL;
     model when a stage blocks there.
+53. **Stage52 reset = PILDxe auto-load ABL mount fail;
+    abl GPT type GUID is Samsung's, abl BlockIo child
+    missing (2026-12-20)**: reset pc 0x9ac8c564 =
+    PILDxe (base 0x9ac88000) +0x4564, target-panic
+    MmioWrite32(0x0c264000, 0) after "Auto processing
+    of uefipil.cfg failed".  uefipil.cfg [AUTO] ABL
+    only, Type=elf_fv (enum 1; elf_split=2,
+    elf_single=3), PartiGuid BD6928A1-4CE0-A038-4F3A-
+    1495E3EDDFFB, SubsysID 21, Unlock=Yes.  Breakpoints
+    (probe172-175): mount (vtable+8, img+0x25ac)
+    returns 3, PIL load returns 3; cfg dump confirms
+    type 1, name "abl", PartiGuid bytes a12869bd
+    e04c38a0...  Mount elf_fv reads the partition via
+    filter 0x5d00: LocateHandle(BlockIo), HardDrive
+    device-path node, then CompareGuid against
+    PartitionDxe's type-GUID protocol (6848de61-...)
+    interface, which is the GPT *type* GUID.  Our abl
+    type GUID was Qualcomm 400FFDCD-... (SBL1 table),
+    so no match, count 0, mount fails.  Ruled out:
+    alias second GPT entry over same LBAs with Samsung
+    type (probe171/176-178: PartitionDxe GPT
+    validation flags overlapping entries, no child
+    for either; 77 GUID compares, abl+alias absent,
+    LUN3 HardDrive partition numbers skip 8).
+    Fix in make-stock-luns.py: abl type GUID =
+    Samsung BD6928A1-...; SBL1 still finds/loads abl
+    (probe179, smp1, 8G, snapshot LUNs, strict warn:
+    sec-data reset 174 s, PILDxe reset 794 s, same
+    pc/x19), so SBL1 falls back to name/PIT.
+    Remaining exact stop unchanged: PILDxe mount
+    returns 3 because the abl BlockIo child itself is
+    absent from LocateHandle(BlockIo) at PILDxe time
+    (probe180: 77 compares, every GPT entry except
+    abl; LUN3 partition 8 missing), regardless of
+    type GUID.  qtest 34/34.  ABL app/LinuxLoader/
+    kernel/Android not reached.  Next: why
+    PartitionDxe creates/stops no abl child (child-
+    install return / validation flags for entry 7,
+    or a driver disconnecting it before PILDxe),
+    then PAS SMC 0x42000205/06 SubsysID 21 toward
+    LinuxLoader.
