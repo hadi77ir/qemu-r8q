@@ -233,7 +233,21 @@ static bool r8q_aop_dalcfg_build(void)
          */
         { 3, 0x16, 0x808005e0U, 0x808004a0U, 0x140, 0x1000 },
         { 3, 0x0a, 0x80800808U, 0x808007f0U, 0x014, 0x1000 },
-        { 5, 0x25, 0x80800128U, 0x80800128U, 0x128, 0x1000 },
+        /*
+         * Type 5 (BCM) aux tail is at the DRAM segment
+         * base 0x80800000, immediately before the entries
+         * (stock AOP descriptors {count, tail_size, tail,
+         * entries} in SRAM: {37, 0x128, 0x80800000,
+         * 0x80800128}, {22, 0x140, 0x808004a0,
+         * 0x808005e0}, {10, 0x14, 0x808007f0,
+         * 0x80800808}).  Copying the entries as their own
+         * aux data (stages 25-57) gave every BCM resource
+         * garbage aux words (name/priority instead of
+         * max-freq/width); kernel msm_bus commit then
+         * faulted writing read-only memory at 272 s in
+         * arm_smmu_power_on (probe200).
+         */
+        { 5, 0x25, 0x80800128U, 0x80800000U, 0x128, 0x1000 },
     };
     uint8_t blob[0x2000];
     uint8_t name[8];

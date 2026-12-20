@@ -2073,3 +2073,31 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     wait.  Android userspace not reached.  Next:
     msm_bus/BCM cmd-db data (aux len/offset) or
     arm_smmu bus-scaling client data.
+58. **BCM aux tail was entries copy; msm_bus panic gone,
+    kernel alive past 272 s (2026-12-20)**: stage-57 stop
+    (write to read-only memory in msm_bus_commit_data <-
+    arm_smmu_power_on, panic at 272.4 s) root cause was
+    ours: the type-5 (BCM) DALCFG/cmd-db table copied
+    its entries as their own aux tail.  Stock AOP
+    descriptors {count, tail_size, tail, entries} in
+    SRAM are {37, 0x128, 0x80800000, 0x80800128},
+    {22, 0x140, 0x808004a0, 0x808005e0}, {10, 0x14,
+    0x808007f0, 0x80800808} -- aux immediately precedes
+    entries in the DRAM segment (MC0 aux {0x2932e0,
+    0x10}); our tail pointer was 0x80800128, so every
+    BCM resource carried name/priority as aux
+    max-freq/width.  Fix: tail = 0x80800000.  qtest
+    /r8q/aop-dalcfg extended (BCM aux sentinel distinct
+    from entry word), 34/34.  Verified stock run
+    (smp1, 8G, snapshot luns-samsung, strict warn,
+    -icount shift=8,sleep=off): no msm_bus/arm_smmu
+    panic; kernel alive with secdbg printk ring at
+    guest t=18946..19254 s (icount-inflated virtual
+    time, not comparable to wall), kworker TSENS dump/
+    notify errors (-11, first round not complete) and
+    msm_watchdog pet (count 0) in the ring, PC samples
+    in kernel delay/TZ, no panic.  Android userspace
+    not verified reached.  Next: pin init progress /
+    userspace boundary from __log_buf (secdbg ring
+    wraps), then TSENS first-round/watchdog surfaces
+    only if they block init.

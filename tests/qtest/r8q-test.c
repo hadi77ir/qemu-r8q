@@ -1966,6 +1966,15 @@ static void test_aop_dalcfg(void)
                i == 0 ? 0x6c2e786dU : 0x00006c76U);
     }
     writel(0x808005e0ULL + 2 * 24 + 8, 0x12345678U);
+    /*
+     * Type 5 (BCM) aux tail precedes its entries in the
+     * stock AOP DRAM segment (tail 0x80800000, entries
+     * 0x80800128): seed MC0 aux {max-freq, width} and a
+     * distinct entry word so a tail==entries copy fails.
+     */
+    writel(0x80800000ULL, 0x002932e0U);
+    writel(0x80800004ULL, 0x10U);
+    writel(0x80800128ULL, 0x0030434dU); /* "MC0" */
     g_assert_cmphex(readl(mailbox), ==, blob);
     g_assert_cmphex(readl(blob), ==, 1);
     g_assert_cmphex(readl(blob + 4), ==, 0x0c0330dbU);
@@ -1975,6 +1984,16 @@ static void test_aop_dalcfg(void)
     /* mx.lvl entry copied to blob + 0x90 + 2 * 24. */
     g_assert_cmphex(readl(blob + 0x90 + 2 * 24), ==, 0x6c2e786dU);
     g_assert_cmphex(readl(blob + 0x90 + 2 * 24 + 8), ==, 0x12345678U);
+    /* Slot 2: type 5 BCM, aux copied from 0x80800000. */
+    g_assert_cmphex(readl(blob + 2 * 16 + 8) & 0xffffU, ==, 5);
+    {
+        uint32_t off = (readl(blob + 2 * 16 + 8) >> 16) + 0x90;
+        uint64_t aux = blob + off + 0x25 * 24;
+
+        g_assert_cmphex(readl(blob + off), ==, 0x0030434dU);
+        g_assert_cmphex(readl(aux), ==, 0x002932e0U);
+        g_assert_cmphex(readl(aux + 4), ==, 0x10U);
+    }
     /*
      * Slot 3: type 4 VRM table, 77 entries (74 static
      * AOP names + dynamically registered ldoa9 stage
