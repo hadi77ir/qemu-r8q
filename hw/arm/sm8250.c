@@ -36,6 +36,8 @@
 #include "target/arm/cpu-qom.h"
 #include "target/arm/cpu.h"
 #include "exec/cpu-common.h"
+#include "migration/qemu-file-types.h"
+#include "migration/vmstate.h"
 
 /*
  * Unimplemented SM8250 blocks.  Base/size are DTB-verified
@@ -145,6 +147,8 @@ struct Sm8250AckState {
     uint64_t ce_state64[8]; /* SHA-384/512 state, IV +0x310.. */
     uint32_t ce_config;   /* CE +0x300 config (bit17 first, bit16 last) */
     uint64_t ce_total;    /* producer bytes this hash */
+    uint32_t vm_nregs;    /* vmstate: regs[] length (0 = sparse) */
+    uint32_t vm_custom;   /* vmstate: sparse + SPMI globals anchor */
 };
 
 /*
@@ -2983,6 +2987,145 @@ static void sm8250_ack_realize(DeviceState *dev, Error **errp)
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
 }
 
+/*
+ * ACK vmstate (stage 63).  Samsung kernel source is the spec
+ * for why this state must survive a kernel-entry snapshot:
+ * drivers/spmi/spmi-pmic-arb.c pmic_arb_read_apid_map_v5()
+ * reads the APID->PPID map at core+0x900 and ownership at
+ * cnfg+0x700 (kona.dtsi spmi@c440000: core 0xc440000,
+ * cnfg 0xc40a000) once at probe; SBL1/TZ programmed that map
+ * long before kernel entry, so a resume that resets ack
+ * models to presets gives the kernel an empty map and every
+ * SPMI transaction fails -ENODEV in
+ * pmic_arb_ppid_to_apid_v5().  Same for GDSCR SW_COLLAPSE
+ * state (drivers/clk/qcom/gdsc-regulator.c polls PWR_ON
+ * BIT(31) after clearing SW_COLLAPSE BIT(0); ufs_phy_gdsc
+ * reg 0x177004 in kona.dtsi) and the PMIC register file.
+ * Serialize regs/sparse verbatim; the arbiter instance also
+ * carries the global SPMI map + PMIC/PBS state.
+ */
+static int sm8250_ack_vm_custom_put(QEMUFile *f, void *pv, size_t size,
+                                    const VMStateField *field,
+                                    JSONWriter *vmdesc)
+{
+    Sm8250AckState *s = (Sm8250AckState *)((char *)pv - field->offset);
+    GHashTableIter iter;
+    gpointer key, val;
+    uint32_t n = s->sparse ? g_hash_table_size(s->sparse) : 0;
+
+    qemu_put_be32(f, n);
+    if (s->sparse) {
+        g_hash_table_iter_init(&iter, s->sparse);
+        while (g_hash_table_iter_next(&iter, &key, &val)) {
+            qemu_put_be32(f, GPOINTER_TO_UINT(key));
+            qemu_put_be32(f, GPOINTER_TO_UINT(val));
+        }
+    }
+    qemu_put_be32(f, s->is_spmi_arbiter ? 1 : 0);
+    if (s->is_spmi_arbiter) {
+        qemu_put_buffer(f, (const uint8_t *)sm8250_spmi_map,
+                        sizeof(sm8250_spmi_map));
+        qemu_put_buffer(f, (const uint8_t *)sm8250_pmic_regs,
+                        sizeof(sm8250_pmic_regs));
+        qemu_put_buffer(f, (const uint8_t *)sm8250_pbs_ram,
+                        sizeof(sm8250_pbs_ram));
+        qemu_put_buffer(f, (const uint8_t *)sm8250_pbs_ptr,
+                        sizeof(sm8250_pbs_ptr));
+        qemu_put_be32(f, sm8250_pmic_init_done ? 1 : 0);
+    }
+    return 0;
+}
+
+static int sm8250_ack_vm_custom_get(QEMUFile *f, void *pv, size_t size,
+                                    const VMStateField *field)
+{
+    Sm8250AckState *s = (Sm8250AckState *)((char *)pv - field->offset);
+    uint32_t n = qemu_get_be32(f);
+    uint32_t i;
+
+    if (s->sparse) {
+        g_hash_table_remove_all(s->sparse);
+    }
+    for (i = 0; i < n; i++) {
+        uint32_t k = qemu_get_be32(f);
+        uint32_t v = qemu_get_be32(f);
+
+        if (!s->sparse) {
+            return -EINVAL;
+        }
+        g_hash_table_insert(s->sparse, GUINT_TO_POINTER(k),
+                            GUINT_TO_POINTER(v));
+    }
+    if (qemu_get_be32(f)) {
+        if (!s->is_spmi_arbiter) {
+            return -EINVAL;
+        }
+        qemu_get_buffer(f, (uint8_t *)sm8250_spmi_map,
+                        sizeof(sm8250_spmi_map));
+        qemu_get_buffer(f, (uint8_t *)sm8250_pmic_regs,
+                        sizeof(sm8250_pmic_regs));
+        qemu_get_buffer(f, (uint8_t *)sm8250_pbs_ram,
+                        sizeof(sm8250_pbs_ram));
+        qemu_get_buffer(f, (uint8_t *)sm8250_pbs_ptr,
+                        sizeof(sm8250_pbs_ptr));
+        sm8250_pmic_init_done = qemu_get_be32(f) != 0;
+    }
+    return 0;
+}
+
+static const VMStateInfo vmstate_info_sm8250_ack_custom = {
+    .name = "sm8250-ack-custom",
+    .get = sm8250_ack_vm_custom_get,
+    .put = sm8250_ack_vm_custom_put,
+};
+
+static int sm8250_ack_pre_save(void *opaque)
+{
+    Sm8250AckState *s = opaque;
+
+    s->vm_nregs = s->regs ? s->size / 4 : 0;
+    return 0;
+}
+
+static int sm8250_ack_post_load(void *opaque, int version_id)
+{
+    Sm8250AckState *s = opaque;
+
+    if (s->vm_nregs != (s->regs ? s->size / 4 : 0)) {
+        return -EINVAL;
+    }
+    return 0;
+}
+
+static const VMStateDescription vmstate_sm8250_ack = {
+    .name = TYPE_SM8250_ACK,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .pre_save = sm8250_ack_pre_save,
+    .post_load = sm8250_ack_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(size, Sm8250AckState),
+        VMSTATE_UINT32(prng_state, Sm8250AckState),
+        VMSTATE_UINT32_ARRAY(rpmh_addr, Sm8250AckState, 1024),
+        VMSTATE_UINT32_ARRAY(rpmh_data, Sm8250AckState, 1024),
+        VMSTATE_UINT32_ARRAY(ce_state, Sm8250AckState, 8),
+        VMSTATE_UINT32(ce_config, Sm8250AckState),
+        VMSTATE_UINT32(vm_nregs, Sm8250AckState),
+        VMSTATE_VARRAY_UINT32(regs, Sm8250AckState, vm_nregs, 1,
+                              vmstate_info_uint32, uint32_t),
+        {
+            .name = "custom",
+            .version_id = 1,
+            .field_exists = NULL,
+            .size = sizeof(uint32_t),
+            .info = &vmstate_info_sm8250_ack_custom,
+            .flags = VMS_SINGLE,
+            .offset = offsetof(Sm8250AckState, vm_custom),
+        },
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_UINT32("size", Sm8250AckState, size, 0x1000),
     DEFINE_PROP_UINT32("ones", Sm8250AckState, ones, 0),
@@ -3014,6 +3157,7 @@ static void sm8250_ack_class_init(ObjectClass *oc, const void *data)
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     dc->realize = sm8250_ack_realize;
+    dc->vmsd = &vmstate_sm8250_ack;
     device_class_set_legacy_reset(dc, sm8250_ack_reset);
     dc->desc = "SM8250 ACK register-file stub";
     dc->user_creatable = false;

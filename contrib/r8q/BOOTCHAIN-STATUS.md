@@ -2218,3 +2218,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     init boundary not yet verified.  Next: that flush,
     then init; new binary must re-prove SBL1 PHY start
     sequence on next cold/resume run.
+63. **Samsung kernel source as spec; ack vmstate
+    (2026-12-20)**: Augustus: proprietary RE is last
+    resort; kernel is open source, Samsung publishes it.
+    Fetched sparse/blobless/depth-1 (72 MB) LineageOS
+    android_kernel_samsung_sm8250 lineage-22.2
+    94ec7aff to ~/workspace/ingredients/
+    samsung-sm8250-kernel; Samsung Open Source lists
+    exact SM-G781B G781BXXSIHYJ1 zip. Spec + citations in
+    contrib/r8q/SAMSUNG-KERNEL-SPEC.md. Settled: SPMI v5
+    kernel reads APID map core+0x900 + ownership
+    cnfg+0x700 once at probe (spmi-pmic-arb.c
+    pmic_arb_read_apid_map_v5; kona.dtsi cnfg
+    0xc40a000, ours catch-all reads 0 = write_ee 0,
+    correct by accident); 0xb00 tree is v1 only. Hence
+    stage-61 snapshot resume was SPMI-broken by
+    construction: ack models had no vmstate, APID map
+    (SBL1/TZ-programmed pre-kernel) resumed empty, every
+    kernel SPMI txn would -ENODEV. Fix: vmstate for all
+    ack models (regs varray / sparse pairs, rpmh/ce/prng;
+    arbiter also carries spmi_map + PMIC/PBS globals).
+    GDSC stock driver is gdsc-regulator.c (PWR_ON
+    BIT(31) poll, ufs_phy_gdsc 0x177004 timeout 500);
+    UFS probe sequence in ufs-qcom.c (vdd-hba, clocks,
+    phy_power_on, reset, power_up_sequence). qtest
+    34/34; snapshot verify round-trip PASS. Honest
+    damage: verify's default path clobbered the 74 MB
+    kernel-entry capture with reset state (old capture
+    was unloadable on the new binary anyway -- new
+    vmstate sections); verify now redirects away from
+    kernel-entry.vmstate.gz. snap-resume8 (old binary)
+    still running, secdbg unflushed. Next: recapture
+    kernel entry on stage-63 binary (~1119 s), resume
+    to secdbg flush -- ufshcd/SPMI lines + init
+    boundary, now with SPMI map intact.

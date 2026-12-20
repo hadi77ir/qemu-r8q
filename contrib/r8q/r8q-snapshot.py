@@ -179,6 +179,12 @@ def migrate_out(qmp, path):
 
 
 def cmd_verify(args):
+    # Verify writes a reset-state snapshot; never let it
+    # clobber the kernel-entry capture (stage 63: it did).
+    if os.path.basename(args.snapshot) == "kernel-entry.vmstate.gz":
+        args.snapshot = os.path.join(args.scratch,
+                                     "snap-verify.vmstate.gz")
+        print(f"verify snapshot redirected to {args.snapshot}")
     proc, qmp = launch(args, "snap-verify-src", [])
     try:
         st = migrate_out(qmp, args.snapshot)
