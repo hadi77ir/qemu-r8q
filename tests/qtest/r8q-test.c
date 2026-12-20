@@ -2023,6 +2023,21 @@ static void test_gpucc_pll(void)
     /* Negative: PLL +0x38 opmode is plain regfile. */
     writel(0x0af00038ULL, 1U);
     g_assert_cmphex(readl(0x0af00038ULL), ==, 1U);
+    /* NPUCC/VIDEOCC/CAMCC CBCRs: LMH disable poll (stage 55). */
+    g_assert_cmphex(readl(0x09981004ULL), ==, 0x80000000U);
+    writel(0x09981004ULL, 1U);
+    g_assert_cmphex(readl(0x09981004ULL), ==, 1U);
+    writel(0x09981004ULL, 0U);
+    g_assert_cmphex(readl(0x09981004ULL), ==, 0x80000000U);
+    g_assert_cmphex(readl(0x0abf0d18ULL), ==, 0x80000000U);
+    writel(0x0abf0bf8ULL, 1U);
+    g_assert_cmphex(readl(0x0abf0bf8ULL), ==, 1U);
+    g_assert_cmphex(readl(0x0ad01004ULL), ==, 0x80000000U);
+    /* NPUCC RCG CMD update bit0 self-clears, no CLK_OFF. */
+    writel(0x09981060ULL, 1U);
+    g_assert_cmphex(readl(0x09981060ULL), ==, 0U);
+    writel(0x09981400ULL, 3U);
+    g_assert_cmphex(readl(0x09981400ULL), ==, 2U);
     qtest_end();
 }
 
@@ -2065,12 +2080,19 @@ static void test_cryptobam(void)
          * and producer data must not be overwritten.
          */
         writel(data, 0x00636261U);
-        writel(fifo, data);
-        writel(fifo + 4, 2U);
-        writel(fifo + 8, data + 2);
-        writel(fifo + 12, 1U | (0xd0U << 24));
-        writel(bam + 0x13818, 16);
-        g_assert_cmphex(readl(bam + 0x13800) & 0xffff, ==, 16);
+        /* Config command: single chunk (first+last, 0x34201). */
+        writel(fifo + 0x80, 0x00dfa300U);
+        writel(fifo + 0x84, 0x00034201U);
+        writel(fifo + 0x88, 0xffffffffU);
+        writel(fifo + 0x8c, 0);
+        writel(fifo, fifo + 0x80);
+        writel(fifo + 4, 16U | (0x0cU << 24));
+        writel(fifo + 8, data);
+        writel(fifo + 12, 2U);
+        writel(fifo + 16, data + 2);
+        writel(fifo + 20, 1U | (0xd0U << 24));
+        writel(bam + 0x13818, 24);
+        g_assert_cmphex(readl(bam + 0x13800) & 0xffff, ==, 24);
         g_assert_cmphex(readl(data), ==, 0x00636261U);
         /* Consumer descriptor on pipe 1, flags 0xc0. */
         writel(bam + 0x1481c, fifo + 0x100);
@@ -2146,6 +2168,35 @@ static void test_cryptobam(void)
         writel(fifo + 0x404, 32U | (0xc0U << 24));
         writel(bam + 0x18818, 8);
         g_assert_cmphex(readl(out), ==, 0xbf1678baU);
+        /*
+         * First/middle/last chunking (stage 55 abl FV hash):
+         * config bits 17/16 are first/last, so a middle chunk
+         * (0x4201) must accumulate, not pad and reset.  Three
+         * 64-byte chunks of 'a' hash to SHA-256(192 x 'a').
+         */
+        {
+            static const uint32_t cfgs[3] = {
+                0x00024201U, 0x00004201U, 0x00014201U
+            };
+            int i, j;
+
+            for (j = 0; j < 16; j++) {
+                writel(data + 0x100 + j * 4, 0x61616161U);
+            }
+            for (i = 0; i < 3; i++) {
+                /* IV words only on the first chunk. */
+                writel(fifo + 0x304,
+                       (i ? 16U : 144U) | (0x0cU << 24));
+                writel(fifo + 0x204, cfgs[i]);
+                writel(fifo + 0x308, data + 0x100);
+                writel(fifo + 0x30c, 64U | (0xd0U << 24));
+                writel(bam + 0x17800, 0);
+                writel(bam + 0x17818, 16);
+                writel(bam + 0x18800, 0);
+                writel(bam + 0x18818, 8);
+            }
+            g_assert_cmphex(readl(out), ==, 0x6224ee7cU);
+        }
     }
     /* xPU id 1 type 1 for BAM pipe AC assignment. */
     g_assert_cmphex(readl(0x01dc13f8) & 3, ==, 1);

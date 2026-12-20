@@ -1958,3 +1958,44 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     reached. Next: TZ PAS auth failure for SubsysID 21
     (segment contents/hash via cryptobam, memory range
     from SMC 202, or PAS state), toward LinuxLoader.
+55. **PAS auth root cause: CE config first/last bits;
+    LMH NPU clocks; kernel-VA execution reached
+    (2026-12-20)**: PAS SMC args (probe185): 201
+    metadata buffer 0x9b099000 (ELF hdr+phdrs+hash
+    seg), 202 mem 0x9a703000 size 0x220000, 205
+    SubsysID 21 only.  FV copy byte-exact vs abl.elf
+    and SHA-384 matches stored hash (probe186 dump),
+    so data was not corrupt.  CE trace (probe187):
+    TZ hashes the FV first/middle/middle/last with
+    configs 0x24401/0x4401/0x4401/0x14401; config
+    bits 17/16 are first/last (0x34201 single,
+    0x4201 middle), but the model treated bit17 as
+    not-last, padding+resetting at every middle
+    chunk, so the final digest was wrong and PAS
+    returned 7.  Fix: not-last = bit16 clear, both
+    SHA-256/384 paths; qtest first/middle/last +
+    single-chunk config.  Correct single-chunk
+    hashes also enabled LMH isense in DXE (absent in
+    probe181-187 logs): NPU branch disable poll
+    ClockDxe 0x9b376164 at NPUCC +0x1004 (probe190
+    descriptor 0x9b38d078, table lists VIDEOCC
+    +0xd18/+0xbf8/+0xd98), then RCG update poll
+    0x9b375fb0 at NPUCC +0x1060 (probe192 descriptor
+    0x9b3913c8, table lists +0x1400 same vtable).
+    CAMCC/VIDEOCC/NPUCC promoted to ACK models with
+    branch CBCR CLK_OFF semantics (PLL MODE offsets
+    +0/+0x1000 exempt, exact CBCR/RCG classification
+    otherwise unverified); NPUCC RCG CMDs +0x1060/
+    +0x1400 self-clear and are CBCR-exempt.  qtest
+    34/34.  Verified stock run (probe194, smp1, 8G,
+    snapshot LUNs, strict warn, PC sampling): LMH
+    ISENSE TOTAL, AST_POWERON, then execution at
+    kernel-VA PCs 0xffffff8009e0d194 /
+    0xffffff8009391f44 with timer advancing -- PAS
+    auth passed and LinuxLoader/kernel boundary was
+    crossed (PILDxe breakpoints not hit, likely
+    overwritten by the ABL FV load; exact boundary
+    unpinned).  New exact stop: delay loop at
+    0xffffff8009391f44, x2 -0x29b, no kernel log
+    yet.  Next: pin that loop (kernel symbol/ABL
+    phase), UART/log surface, then Android.

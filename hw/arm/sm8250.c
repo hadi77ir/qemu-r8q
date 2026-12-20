@@ -54,9 +54,7 @@ static const struct {
      * ACK model below. */
     /* LLCC 0x09200000 is an ACK model below. */
     /* LLCC broadcast 0x09600000 is an ACK model below. */
-    { 0x0ad00000, 0x10000, "sm8250-camcc" },
-    { 0x0abf0000, 0x10000, "sm8250-videocc" },
-    { 0x09980000, 0x10000, "sm8250-npucc" },
+    /* CAMCC/VIDEOCC/NPUCC are ACK models below. */
     /* GPUCC 0x03d90000 is an ACK model below. */
     /* DISPCC 0x0af00000 is an ACK model below. */
     /* Security / boot state */
@@ -141,7 +139,7 @@ struct Sm8250AckState {
     GByteArray *ce_input; /* cryptobam producer data (hash) */
     uint32_t ce_state[8]; /* SHA-256 state from IV cmd regs */
     uint64_t ce_state64[8]; /* SHA-384/512 state, IV +0x310.. */
-    uint32_t ce_config;   /* CE +0x300 config (bit17: not last) */
+    uint32_t ce_config;   /* CE +0x300 config (bit17 first, bit16 last) */
     uint64_t ce_total;    /* producer bytes this hash */
 };
 
@@ -586,7 +584,14 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
                  offset == 0x2000 || offset == 0x2004)) ||
                (!strcmp(s->name, "sm8250-dispcc") &&
                 (offset == 0x2080 || offset == 0x3000 ||
-                 offset == 0x10000))) {
+                 offset == 0x10000)) ||
+               ((!strcmp(s->name, "sm8250-camcc") ||
+                 !strcmp(s->name, "sm8250-videocc") ||
+                 !strcmp(s->name, "sm8250-npucc")) &&
+                offset != 0 && offset != 0x1000 &&
+                /* NPUCC RCG CMDs, see ack_write. */
+                !(!strcmp(s->name, "sm8250-npucc") &&
+                  (offset == 0x1060 || offset == 0x1400)))) {
         /*
          * GPUCC branch CBCRs at +0x100c/+0x106c and the
          * GPU SMMU clock CBCR/CMD at +0x2000/+0x2004
@@ -608,6 +613,17 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * model never satisfies.  No clock tree in QEMU;
          * the branch follows the enable bit
          * synchronously, other guest bits honoured.
+         * CAMCC/VIDEOCC/NPUCC branch CBCRs follow the
+         * same rule at every offset except the PLL MODE
+         * candidates at +0/+0x1000 (stage 55: LMH NPU
+         * init disables the branch at NPUCC +0x1004 via
+         * ClockDxe helper 0x9b37614c and polls CLK_OFF
+         * unbounded; descriptor table also lists
+         * VIDEOCC +0xd18/+0xbf8/+0xd98.  Exact CBCR vs
+         * RCG CMD classification per offset is
+         * unverified; an RCG update poll in these
+         * windows would need its offset exempted like
+         * DISPCC).
          */
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000000U) |
@@ -1843,10 +1859,16 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
         } else {
             /*
              * Consumer: compress producer data from the IV
-             * state.  Not-last chunks (config bit17, e.g.
-             * 0x24201) emit the intermediate state as
-             * byte-swapped words, which TZ feeds back as the
-             * next IV; the last chunk (0x14201) pads with
+             * state.  Config bits 17/16 are first/last:
+             * 0x24201 first, 0x4201 middle, 0x14201 last,
+             * 0x34201 single (TZ trace, stage 55: the abl
+             * FV hash runs first/middle/middle/last over
+             * 0x220000 bytes; treating bit17 as not-last
+             * padded and reset at every middle chunk, so
+             * PAS auth compared a wrong digest and returned
+             * 7).  Not-last chunks emit the intermediate
+             * state as byte-swapped words, which TZ feeds
+             * back as the next IV; the last chunk pads with
              * the total length and emits the digest.
              */
             g_autofree uint8_t *buf = g_new0(uint8_t, len ? len : 1);
@@ -1861,7 +1883,7 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
             if (s->ce_config & 0x400U) {
                 /*
                  * SHA-384 (config 0x14401 last / 0x24401
-                 * not-last; keymaster segment/cert hashes are
+                 * first / 0x4401 middle; keymaster segment/cert hashes are
                  * SHA-384): 128-byte blocks, state emitted as
                  * byte-swapped 32-bit words like SHA-256.
                  */
@@ -1883,7 +1905,7 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
                     sm8250_sha512_block(st64,
                                         s->ce_input->data + i * 128);
                 }
-                if (s->ce_config & (1U << 17)) {
+                if (!(s->ce_config & (1U << 16))) {
                     uint32_t out[16];
 
                     for (i = 0; i < 8; i++) {
@@ -1957,7 +1979,7 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
             for (i = 0; i < full; i++) {
                 sm8250_sha256_block(st, s->ce_input->data + i * 64);
             }
-            if (s->ce_config & (1U << 17)) {
+            if (!(s->ce_config & (1U << 16))) {
                 uint32_t out[8];
 
                 for (i = 0; i < 8; i++) {
@@ -2319,6 +2341,22 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
             s->regs[offset / 4] = val;
             if (s->self_clear_bit0) {
                 /* GCC PLL update trigger bit0 self-clears. */
+                s->regs[offset / 4] &= ~1U;
+            }
+            if (!strcmp(s->name, "sm8250-npucc") &&
+                (offset == 0x1060 || offset == 0x1400)) {
+                /*
+                 * NPUCC RCG CMD update bits (stage 55
+                 * probe191/192: ClockDxe root-clock helper
+                 * 0x9b375f78 sets bit0 at +0x1060, descriptor
+                 * 0x9b3913c8, then polls it clear unbounded
+                 * at 0x9b375fb0; descriptor table also lists
+                 * +0x1400 with the same RCG vtable
+                 * 0x9b3958f0).  Update completes
+                 * synchronously, like DISPCC RCG CMDs; these
+                 * offsets are exempt from CBCR CLK_OFF
+                 * semantics in ack_read.
+                 */
                 s->regs[offset / 4] &= ~1U;
             }
             if (!strcmp(s->name, "sm8250-dispcc") &&
@@ -3231,6 +3269,13 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                       0, false);
     /* DISPCC: DXE polls CBCR CLK_OFF at +0x3000; see ack_read. */
     sm8250_ack_create(0x0af00000, 0x20000, "sm8250-dispcc",
+                      0, false);
+    /* CAMCC/VIDEOCC/NPUCC branch CBCRs; see ack_read. */
+    sm8250_ack_create(0x0ad00000, 0x10000, "sm8250-camcc",
+                      0, false);
+    sm8250_ack_create(0x0abf0000, 0x10000, "sm8250-videocc",
+                      0, false);
+    sm8250_ack_create(0x09980000, 0x10000, "sm8250-npucc",
                       0, false);
     /*
      * APSS PDC at 0x0b200000: TZ programs the apss LPM
