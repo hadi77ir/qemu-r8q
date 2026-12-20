@@ -2010,6 +2010,19 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x0af022c0ULL), ==, 2U);
     writel(0x0af020f8ULL, 1U);
     g_assert_cmphex(readl(0x0af020f8ULL), ==, 0U);
+    /* DISPCC PLL MODE: lock bit31 follows enable bit2. */
+    g_assert_cmphex(readl(0x0af00000ULL), ==, 0U);
+    writel(0x0af00000ULL, 4U);
+    g_assert_cmphex(readl(0x0af00000ULL), ==, 0x80000004U);
+    writel(0x0af00000ULL, 5U);
+    g_assert_cmphex(readl(0x0af00000ULL), ==, 0x80000005U);
+    writel(0x0af00000ULL, 1U);
+    g_assert_cmphex(readl(0x0af00000ULL), ==, 1U);
+    writel(0x0af01000ULL, 4U);
+    g_assert_cmphex(readl(0x0af01000ULL), ==, 0x80000004U);
+    /* Negative: PLL +0x38 opmode is plain regfile. */
+    writel(0x0af00038ULL, 1U);
+    g_assert_cmphex(readl(0x0af00038ULL), ==, 1U);
     qtest_end();
 }
 

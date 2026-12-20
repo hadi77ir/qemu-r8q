@@ -1865,3 +1865,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Note: -d unimp poll traces fill /tmp (512 MiB cap
     observed); long runs guest_errors only, trace only
     for bounded tail identification.
+52. **GUID 4DB5DEA6 = ClockDxe; DISPCC PLL lock,
+    DXE advances to next reset (2026-12-20)**:
+    FV parse of probe96.mem: file 47 GUID
+    4DB5DEA6-5302-4D1A-8A82-677A683B0D29, UI name
+    ClockDxe.  Reset watchpoint + stack/mem dump
+    (probe168, assert at 795 s): "ASSERT
+    ClockSources.c +302: 0", Clock_SourceOn
+    (img+0x5e28, base 0x9b364000) unable to enable
+    disp_cc_pll0 (descriptor 0x9b392d80, base
+    0x0af00000).  Stromer PLL enable HAL
+    (img+0x1125c, same vtable for CAMCC/GPUCC PLLs):
+    +0x38 = 1, MODE bit2 set, poll MODE bit31 lock
+    (200 tries), MODE bit0 set; IsEnabled tests
+    (MODE & 5) == 5.  Fix: DISPCC PLL0/PLL1 MODE
+    (+0/+0x1000) lock bit31 follows bit2 in
+    ack_read; MODE/opmode (+0x38/+0x1038) exempt
+    from RCG CMD bit0 self-clear.  qtest
+    /r8q/gpucc-pll extended (lock on/off, output
+    enable sticks, opmode regfile negative case),
+    34/34.  Verified stock run (probe169, smp1, 8G,
+    snapshot LUNs, strict warn): no ClockDxe assert;
+    DXE dispatch advances past ClockDxe to a new
+    SoC reset write at 792 s, pc 0x9ac8c564
+    (x30 0x9ac8c514, x19/x22 0x8000000000000001,
+    stack strings "PILDxe"/"Shutdown_0"), cycle
+    repeats.  ABL app/LinuxLoader/kernel/Android
+    not reached.  Next: identify module at
+    0x9ac8c564 (loaded after ClockDxe; not in
+    probe168 dump) and its assert/reset surface,
+    toward LinuxLoader.  CAMCC PLLs share the HAL;
+    model when a stage blocks there.

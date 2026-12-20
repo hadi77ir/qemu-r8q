@@ -612,6 +612,27 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000000U) |
               ((val & 1U) ? 0 : 0x80000000U);
+    } else if (!strcmp(s->name, "sm8250-dispcc") &&
+               (offset == 0 || offset == 0x1000)) {
+        /*
+         * DISPCC PLL0/PLL1 MODE (descriptor bases
+         * 0x0af00000/0x0af01000 in ClockDxe data, stage
+         * 52 probe168): Stromer PLL enable HAL
+         * (ClockDxe img+0x1125c) writes +0x38 = 1, sets
+         * MODE bit2, polls MODE bit31 (lock) with a
+         * 200-try timeout, then sets MODE bit0;
+         * IsEnabled (img+0x11324) tests (MODE & 5) == 5.
+         * Regfile bit31 never set, so disp_cc_pll0
+         * enable returned false and Clock_SourceOn
+         * asserted ClockSources.c:302 (GUID
+         * 4DB5DEA6-... = ClockDxe).  Lock follows the
+         * bit2 enable synchronously; guest bits
+         * honoured.  Same HAL vtable serves CAMCC/GPUCC
+         * PLLs; model those when a stage blocks on them.
+         */
+        val = s->regs ? s->regs[offset / 4] : 0;
+        val = (val & ~0x80000000U) |
+              ((val & 4U) ? 0x80000000U : 0);
     } else if (!strcmp(s->name, "sm8250-aop-shared") && offset == 0xc) {
         /* AOP DALCFG pointer; see r8q_aop_dalcfg_build(). */
         val = s->regs ? s->regs[offset / 4] : 0;
@@ -2301,6 +2322,8 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 s->regs[offset / 4] &= ~1U;
             }
             if (!strcmp(s->name, "sm8250-dispcc") &&
+                offset != 0 && offset != 0x38 &&
+                offset != 0x1000 && offset != 0x1038 &&
                 offset != 0x2080 && offset != 0x3000 &&
                 offset != 0x10000) {
                 /*
@@ -2311,9 +2334,11 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                  * and next at +0x20f8.  Update completes
                  * synchronously in QEMU, like GCC.  Branch
                  * CBCR enable bit0 must stick (CLK_OFF
-                 * semantics in ack_read), so the observed
-                 * CBCR offsets are exempt; other DISPCC
-                 * registers follow the GCC self-clear rule.
+                 * semantics in ack_read) and PLL MODE bit0
+                 * is the PLL output enable (stage 52), so
+                 * the observed CBCR and PLL MODE offsets
+                 * are exempt; other DISPCC registers follow
+                 * the GCC self-clear rule.
                  */
                 s->regs[offset / 4] &= ~1U;
             }
