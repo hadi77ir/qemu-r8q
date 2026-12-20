@@ -1836,3 +1836,32 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     kernel not yet reached.  Next: longer DXE run to the
     next assert/stall past qupv3 (and featenabler status
     14 only if it blocks), toward LinuxLoader.
+51. **Past qupv3 + DISPCC clock polls; next DXE assert
+    GUID 4DB5DEA6 (2026-12-19/20)**: longer run
+    (probe161, smp1, 8G, snapshot LUNs, strict warn):
+    qupv3 delay loop 0x9b4858ec (1 s Stall, x1 0xf4240)
+    runs ~350-830 s then completes -- slow, not stuck.
+    Next stall PC 0x9b376164 polling DISPCC
+    (0x0af00000) +0x3000 after writing 0: branch CBCR
+    CLK_OFF bit31 never set in the unimplemented stub.
+    Fix: DISPCC promoted to ACK model, CBCR semantics
+    (bit31 = !bit0, as GPUCC) at observed branch offsets
+    +0x2080/+0x3000/+0x10000 only.  That exposed root-
+    clock helper 0x9b375f78 (sets bit0, tbnz poll clear
+    at 0x9b375fb0, code dumped probe165) spinning on
+    RCG CMD +0x22bc (probe163), then +0x20f8 (probe166):
+    RCG update bit0 self-clears for all DISPCC offsets
+    except the CBCRs (GCC rule; CBCR enable must stick).
+    qtest /r8q/gpucc-pll extended (DISPCC CBCR on/off,
+    non-CBCR regfile negative case, RCG self-clear at
+    0x22bc/0x22c0/0x20f8), 34/34.  Verified stock run
+    (probe167): past qupv3 and DISPCC, then DXE
+    DebugAssert ERROR C90000002:V03000007 I0
+    4DB5DEA6-5302-4D1A-8A82-677A683B0D29, SoC reset,
+    cycle repeats (SBL1 PC 0x1481bee8 at 831 s sample).
+    ABL app/LinuxLoader/kernel/Android not reached.
+    Next: identify GUID module/assert text (stack dump
+    at reset watch) and its surface, toward LinuxLoader.
+    Note: -d unimp poll traces fill /tmp (512 MiB cap
+    observed); long runs guest_errors only, trace only
+    for bounded tail identification.

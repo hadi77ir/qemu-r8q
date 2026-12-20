@@ -58,7 +58,7 @@ static const struct {
     { 0x0abf0000, 0x10000, "sm8250-videocc" },
     { 0x09980000, 0x10000, "sm8250-npucc" },
     /* GPUCC 0x03d90000 is an ACK model below. */
-    { 0x0af00000, 0x20000, "sm8250-dispcc" },
+    /* DISPCC 0x0af00000 is an ACK model below. */
     /* Security / boot state */
     /* IMEM is inside the SRAM RAM window, see sm8250.h */
     { 0x17c10000, 0x1000, "sm8250-watchdog" },
@@ -581,9 +581,12 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         uint32_t ctrl = s->regs ? s->regs[(offset - 4) / 4] : 0;
 
         val = (ctrl & 1U) ? 1U << ((ctrl >> 1) & 0x1fU) : 0;
-    } else if (!strcmp(s->name, "sm8250-gpucc") &&
-               (offset == 0x100c || offset == 0x106c ||
-                offset == 0x2000 || offset == 0x2004)) {
+    } else if ((!strcmp(s->name, "sm8250-gpucc") &&
+                (offset == 0x100c || offset == 0x106c ||
+                 offset == 0x2000 || offset == 0x2004)) ||
+               (!strcmp(s->name, "sm8250-dispcc") &&
+                (offset == 0x2080 || offset == 0x3000 ||
+                 offset == 0x10000))) {
         /*
          * GPUCC branch CBCRs at +0x100c/+0x106c and the
          * GPU SMMU clock CBCR/CMD at +0x2000/+0x2004
@@ -2297,6 +2300,23 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 /* GCC PLL update trigger bit0 self-clears. */
                 s->regs[offset / 4] &= ~1U;
             }
+            if (!strcmp(s->name, "sm8250-dispcc") &&
+                offset != 0x2080 && offset != 0x3000 &&
+                offset != 0x10000) {
+                /*
+                 * DISPCC RCG CMD update bits (probe163/166):
+                 * DXE root-clock helper 0x9b375f78 sets bit0
+                 * then polls it clear unbounded (tbnz at
+                 * 0x9b375fb0), observed at +0x22c0/+0x22bc
+                 * and next at +0x20f8.  Update completes
+                 * synchronously in QEMU, like GCC.  Branch
+                 * CBCR enable bit0 must stick (CLK_OFF
+                 * semantics in ack_read), so the observed
+                 * CBCR offsets are exempt; other DISPCC
+                 * registers follow the GCC self-clear rule.
+                 */
+                s->regs[offset / 4] &= ~1U;
+            }
             if (s->is_rpmh && (offset & 0xfff) == 0x28 && (val & 1)) {
                 /*
                  * RPMh TCS trigger: accept-and-complete, set
@@ -3183,6 +3203,9 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                       0, false);
     /* GPUCC: TZ polls CBCR CLK_OFF at +0x100c/+0x106c; see ack_read. */
     sm8250_ack_create(0x03d90000, 0x9000, "sm8250-gpucc",
+                      0, false);
+    /* DISPCC: DXE polls CBCR CLK_OFF at +0x3000; see ack_read. */
+    sm8250_ack_create(0x0af00000, 0x20000, "sm8250-dispcc",
                       0, false);
     /*
      * APSS PDC at 0x0b200000: TZ programs the apss LPM

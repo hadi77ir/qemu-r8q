@@ -1994,6 +1994,22 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x03d9100cULL), ==, 0x80000000U);
     writel(0x03d91508ULL, 0x10U);
     g_assert_cmphex(readl(0x03d91508ULL), ==, 0x10U);
+    /* DISPCC CBCRs: same CLK_OFF semantics (probe161 poll). */
+    g_assert_cmphex(readl(0x0af03000ULL), ==, 0x80000000U);
+    writel(0x0af02080ULL, 1U);
+    g_assert_cmphex(readl(0x0af02080ULL), ==, 1U);
+    writel(0x0af02080ULL, 0U);
+    g_assert_cmphex(readl(0x0af02080ULL), ==, 0x80000000U);
+    /* Non-CBCR DISPCC register: plain regfile, no CLK_OFF. */
+    writel(0x0af03004ULL, 0x10U);
+    g_assert_cmphex(readl(0x0af03004ULL), ==, 0x10U);
+    /* DISPCC RCG CMD update bit0 self-clears (probe163). */
+    writel(0x0af022bcULL, 1U);
+    g_assert_cmphex(readl(0x0af022bcULL), ==, 0U);
+    writel(0x0af022c0ULL, 3U);
+    g_assert_cmphex(readl(0x0af022c0ULL), ==, 2U);
+    writel(0x0af020f8ULL, 1U);
+    g_assert_cmphex(readl(0x0af020f8ULL), ==, 0U);
     qtest_end();
 }
 
