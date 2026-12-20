@@ -131,6 +131,9 @@ struct Sm8250AckState {
     bool self_clear_bit0;
     bool is_rpmh;
     qemu_irq irq; /* RPMh APSS completion, SPI 5 */
+    /* Last RPMh resource values, for CMD_RESP_DATA reads. */
+    uint32_t rpmh_addr[1024];
+    uint32_t rpmh_data[1024];
     bool is_gcc;
     bool is_spmi_ee;
     bool is_spmi_apid;
@@ -281,11 +284,19 @@ static bool r8q_aop_dalcfg_build(void)
      * when the "ldoa12" name lookup (0x1c09d180)
      * returns 0.  Names below are the stock AOP VRM
      * name list verbatim (aop.mbn SRAM rodata,
-     * smpc1..divclkc1).  Values use AOP's CMD
-     * encoding shape (0xb014550: 4 + id << 8 for
-     * type 0) with id = list index; the exact
-     * resource ids are unverified -- TZ's pmic path
-     * only checks the lookup is nonzero.
+     * smpc1..divclkc1).  Address encoding is AOP's
+     * CMD encoder 0xb014550: base(type) + id << 8 +
+     * slave << 16, with base 4/0/8 for type 0/1/2;
+     * the VRM wrapper (0xb013e78) passes type 1 and
+     * slave = slot type 4 (as the static ARC/BCM
+     * tables carry 0x3xxxx/0x5xxxx addresses), so
+     * addr = 0x40000 + id << 8 with id = list index.
+     * Omitting slave << 16 (stage 34-56) made the
+     * kernel rpmh-regulator probe reject every VRM
+     * resource ("slave ID mismatch; config=0 (VRM)
+     * != cmd-db=0", probe199): cmd-db slave id is
+     * addr bits 19:16.  Exact resource ids remain
+     * unverified.
      */
     {
         static const char *const vrm[] = {
@@ -319,9 +330,15 @@ static bool r8q_aop_dalcfg_build(void)
              * "Invalid cmd_db data for %s" (0x9afb438c).
              * Appended so static ids above are unchanged;
              * its exact resource id is unverified, as
-             * for the rest of the table.
+             * for the rest of the table.  "smpa4" (also
+             * a /pm node in aop.mbn) and "smpf2" are
+             * likewise absent from the static list but
+             * probed by the kernel rpmh-regulator
+             * ("could not find RPMh address", probe199),
+             * so AOP's dynamic registration must publish
+             * them too; appended after ldoa9.
              */
-            "ldoa9",
+            "ldoa9", "smpa4", "smpf2",
         };
         uint32_t count = ARRAY_SIZE(vrm);
         uint32_t entries_size = count * 24U;
@@ -333,7 +350,7 @@ static bool r8q_aop_dalcfg_build(void)
         }
         for (i = 0; i < count; i++) {
             uint8_t *e = blob + data + i * 24U;
-            uint32_t value = 4U + (i << 8);
+            uint32_t value = 0x40000U + (i << 8);
 
             memcpy(e, vrm[i], strlen(vrm[i]) + 1);
             stl_le_p(e + 8, value);
@@ -2164,32 +2181,82 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
     }
     if (size == 4 && s->is_rpmh && offset < 0x40000 && s->regs &&
         (offset & 0xffff) >= 0xd00 &&
-        ((offset & 0xffff) - 0xd00) % 0x2a0 == 0x14 && val) {
+        ((offset & 0xffff) - 0xd00) % 0x2a0 == 0x14 &&
+        (val & (1U << 24))) {
         /*
-         * TCS CMD_ENABLE at drv base + 0xd00 + tcs * 0x2a0
-         * + 0x14: TZ programs the rail commands (mx.lvl
-         * 0x30010 at cmd +0x34, address 0x10108 at +0x30),
-         * clears IRQ_STATUS via IRQ_CLEAR, sets CONTROL,
-         * then writes CMD_ENABLE and polls IRQ_STATUS
-         * bit tcs at +0xd04 (PC link 0x1c0a90d0).  QEMU
-         * TCS commands complete synchronously (rail
-         * effects nullified), so report completion in
-         * IRQ_STATUS immediately; IRQ_CLEAR above clears
-         * it, and the next CMD_ENABLE sets it again.
-         * Gated on CONTROL bit0: TZ also writes CMD_ENABLE
-         * during TCS setup before setting CONTROL, and
-         * those must not complete (IRQ_STATUS read back
-         * 0x3 with TCS1's setup write included, and the
-         * poll at 0x1c0a90d0 never accepted it).
+         * TCS CONTROL at drv base + 0xd00 + tcs * 0x2a0
+         * + 0x14, AMC trigger bit24 (kernel rpmh-rsc.c
+         * RSC_DRV_CONTROL / TCS_AMC_MODE_TRIGGER;
+         * CMD_ENABLE is +0x1c, STATUS +0x18, commands
+         * at +0x30 + cmd * 0x14: MSGID/ADDR/DATA/
+         * STATUS/RESP_DATA).  TZ programs the rail
+         * commands, clears IRQ_STATUS via IRQ_CLEAR,
+         * sets CONTROL trigger and polls IRQ_STATUS
+         * bit tcs at +0xd04 (PC link 0x1c0a90d0); the
+         * kernel triggers the same way and its ISR
+         * then checks each enabled command's
+         * CMD_STATUS ISSUED (bit8) / COMPL (bit16).
+         * Completing on the CONTROL write without
+         * CMD_STATUS (stage 43-56, mislabelled
+         * CMD_ENABLE and gated on the TCS+0 word)
+         * made every kernel request "Incomplete"
+         * (err=-5, probe199).  QEMU TCS commands
+         * complete synchronously on trigger (rail
+         * effects nullified): set ISSUED|COMPL for
+         * CMD_ENABLE-enabled commands, record write
+         * values so read commands return them in
+         * RESP_DATA, and report completion in
+         * IRQ_STATUS; IRQ_CLEAR above clears it.
+         * Setup CMD_ENABLE writes without trigger
+         * (TZ TCS setup) must not complete.
          */
         unsigned tcs = ((offset & 0xffff) - 0xd00) / 0x2a0;
+        hwaddr tcs_base = (offset & ~0xffffU) + 0xd00 + tcs * 0x2a0;
+        uint32_t enable = s->regs[(tcs_base + 0x1c) / 4];
+        unsigned cmd;
 
-        if (tcs < ((offset >> 16) == 2 ? 8U : 4U) &&
-            (s->regs[((offset & ~0xffffU) + 0xd00 +
-                       tcs * 0x2a0) / 4] & 1U)) {
+        if (tcs < ((offset >> 16) == 2 ? 8U : 4U) && enable) {
+            for (cmd = 0; cmd < 16; cmd++) {
+                hwaddr cbase = tcs_base + 0x30 + cmd * 0x14;
+                uint32_t msgid, addr, data;
+                unsigned slot;
+
+                if (!(enable & (1U << cmd))) {
+                    continue;
+                }
+                msgid = s->regs[cbase / 4];
+                addr = s->regs[(cbase + 4) / 4];
+                data = s->regs[(cbase + 8) / 4];
+                slot = (addr >> 4) & 0x3ff;
+                while (s->rpmh_addr[slot] &&
+                       s->rpmh_addr[slot] != addr) {
+                    slot = (slot + 1) & 0x3ff;
+                }
+                if (msgid & (1U << 16)) { /* CMD_MSGID_WRITE */
+                    s->rpmh_addr[slot] = addr;
+                    s->rpmh_data[slot] = data;
+                } else {
+                    s->regs[(cbase + 0x10) / 4] =
+                        s->rpmh_addr[slot] == addr ?
+                        s->rpmh_data[slot] : 0;
+                }
+                s->regs[(cbase + 0xc) / 4] =
+                    (1U << 8) | (1U << 16);
+            }
             s->regs[((offset & ~0xffffU) + 0xd04) / 4] |= 1U << tcs;
             sm8250_rpmh_update_irq(s);
         }
+    }
+    if (size == 4 && s->is_rpmh && offset < 0x40000 && s->regs &&
+        (offset & 0xffff) >= 0xd30 &&
+        (((offset & 0xffff) - 0xd30) % 0x2a0) % 0x14 == 0 &&
+        ((offset & 0xffff) - 0xd30) % 0x2a0 < 16 * 0x14) {
+        /*
+         * New command MSGID: clear its CMD_STATUS so a
+         * reused TCS does not report the previous
+         * request's completion before trigger.
+         */
+        s->regs[(offset + 0xc) / 4] = 0;
     }
     if (size == 4 && !strcmp(s->name, "sm8250-pimem") &&
         offset >= 0x78 && offset <= 0x80 && !(offset & 3) &&

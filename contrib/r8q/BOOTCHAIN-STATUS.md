@@ -2033,3 +2033,43 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     slave-ID mismatch (config=0 != cmd-db=0, regulator
     probes -22) and "Incomplete request" err=-5 on
     mx/cx lvl, then clk_rpmh NULL-name match.
+57. **cmd-db VRM slave encoding + TCS trigger/CMD_STATUS;
+    clk_rpmh passes, kernel to 272 s (2026-12-20)**:
+    probe199 exact stop was NULL strcmp in
+    platform_match <- clk_rpmh_init, with every VRM
+    regulator rejected ("slave ID mismatch; config=0
+    (VRM) != cmd-db=0") and ARC requests "Incomplete"
+    err=-5.  Root causes were ours: (a) VRM cmd-db
+    addresses omitted slave << 16 -- AOP CMD encoder
+    0xb014550 is base(type) + id << 8 + slave << 16
+    (base 4/0/8 for type 0/1/2; VRM wrapper
+    0xb013e78 passes type 1, slave = slot type 4, as
+    static ARC/BCM tables carry 0x3xxxx/0x5xxxx), so
+    addr = 0x40000 + id << 8; cmd-db slave id is addr
+    bits 19:16.  Also appended dynamically-registered
+    "smpa4"/"smpf2" (kernel-probed, absent from static
+    list; ids unverified, 77 entries).  (b) TCS
+    completion fired on CONTROL (+0x14) write gated
+    on the TCS+0 word, without CMD_STATUS: kernel
+    rpmh-rsc layout is WAIT +0x10, CONTROL +0x14
+    (AMC trigger bit24), STATUS +0x18, CMD_ENABLE
+    +0x1c, commands +0x30 + cmd * 0x14
+    (MSGID/ADDR/DATA/STATUS/RESP_DATA); ISR checks
+    CMD_STATUS ISSUED bit8 / COMPL bit16.  Model now
+    completes enabled commands synchronously on
+    trigger, records write values for RESP_DATA
+    reads, clears CMD_STATUS on new MSGID; setup
+    CMD_ENABLE without trigger does not complete.
+    qtest /r8q/rpmh-config + /r8q/aop-dalcfg extended
+    (trigger/enable negative cases, write+readback,
+    VRM addr), 34/34.  Verified stock probe200
+    (smp1, 8G, snapshot luns-samsung, strict warn,
+    -icount shift=8): no slave-mismatch/Incomplete
+    lines, clk_rpmh_init returned 0 at 213.3 s,
+    kernel log to 272.4 s.  New exact stop: write to
+    read-only memory ffffff8008a0c5b4 in
+    msm_bus_commit_data <- arm_smmu_power_on <-
+    arm_smmu_device_dt_probe, panic, watchdog-bite
+    wait.  Android userspace not reached.  Next:
+    msm_bus/BCM cmd-db data (aux len/offset) or
+    arm_smmu bus-scaling client data.

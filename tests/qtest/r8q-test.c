@@ -1876,19 +1876,41 @@ static void test_rpmh_config(void)
     writel(base + 0xd08, 0x5U);
     g_assert_cmphex(readl(base + 0xd04), ==, 0xaU);
     g_assert_cmphex(readl(base + 0xd08), ==, 0);
-    /* TCS CMD_ENABLE completes synchronously: IRQ_STATUS bit. */
+    /*
+     * TCS trigger (CONTROL +0x14 AMC bit24) completes
+     * CMD_ENABLE (+0x1c) commands synchronously:
+     * CMD_STATUS ISSUED|COMPL and IRQ_STATUS bit.
+     * Trigger with nothing enabled, and CMD_ENABLE
+     * without trigger, must not complete.
+     */
     writel(base + 0xd08, 0xfU);
     g_assert_cmphex(readl(base + 0xd04), ==, 0);
     writel(base + 0xd00 + 2 * 0x2a0 + 0x14, 0x01010000U);
     g_assert_cmphex(readl(base + 0xd04), ==, 0);
-    writel(base + 0xd00 + 2 * 0x2a0, 1U);
+    /* cmd0: write mx.lvl 0x30010 = 7; cmd1: read it back. */
+    writel(base + 0xd00 + 2 * 0x2a0 + 0x30, 0x10108U);
+    writel(base + 0xd00 + 2 * 0x2a0 + 0x34, 0x30010U);
+    writel(base + 0xd00 + 2 * 0x2a0 + 0x38, 7U);
+    writel(base + 0xd00 + 2 * 0x2a0 + 0x44, 0x108U);
+    writel(base + 0xd00 + 2 * 0x2a0 + 0x48, 0x30010U);
+    writel(base + 0xd00 + 2 * 0x2a0 + 0x1c, 3U);
+    g_assert_cmphex(readl(base + 0xd04), ==, 0);
+    g_assert_cmphex(readl(base + 0xd00 + 2 * 0x2a0 + 0x3c), ==, 0);
     writel(base + 0xd00 + 2 * 0x2a0 + 0x14, 0x01010000U);
     g_assert_cmphex(readl(base + 0xd04), ==, 0x4U);
+    g_assert_cmphex(readl(base + 0xd00 + 2 * 0x2a0 + 0x3c),
+                    ==, (1U << 8) | (1U << 16));
+    g_assert_cmphex(readl(base + 0xd00 + 2 * 0x2a0 + 0x50),
+                    ==, (1U << 8) | (1U << 16));
+    g_assert_cmphex(readl(base + 0xd00 + 2 * 0x2a0 + 0x54), ==, 7U);
     writel(base + 0xd08, 0x4U);
     g_assert_cmphex(readl(base + 0xd04), ==, 0);
     /* drv2 completion raises SPI 5 (kernel rpmh-rsc waits on
      * it); GICD_ISPENDR1 bit 5 = INTID 37.  IRQ_CLEAR drops it. */
-    writel(base + 0x20000 + 0xd00, 1U);
+    writel(base + 0x20000 + 0xd30, 0x10108U);
+    writel(base + 0x20000 + 0xd34, 0x30000U);
+    writel(base + 0x20000 + 0xd38, 7U);
+    writel(base + 0x20000 + 0xd1c, 1U);
     writel(base + 0x20000 + 0xd14, 0x01010000U);
     g_assert_cmphex(readl(base + 0x20000 + 0xd04), ==, 1U);
     g_assert_cmpuint(readl(0x17a00204ULL) & (1U << 5), !=, 0);
@@ -1954,12 +1976,12 @@ static void test_aop_dalcfg(void)
     g_assert_cmphex(readl(blob + 0x90 + 2 * 24), ==, 0x6c2e786dU);
     g_assert_cmphex(readl(blob + 0x90 + 2 * 24 + 8), ==, 0x12345678U);
     /*
-     * Slot 3: type 4 VRM table, 75 entries (74 static
-     * AOP names + dynamically registered ldoa9, stage
-     * 45), ldoa12 at 33, ldoa9 appended at 74.
+     * Slot 3: type 4 VRM table, 77 entries (74 static
+     * AOP names + dynamically registered ldoa9 stage
+     * 45, smpa4/smpf2 stage 57), ldoa12 at 33.
      */
     g_assert_cmphex(readl(blob + 3 * 16 + 8) & 0xffffU, ==, 4);
-    g_assert_cmphex(readl(blob + 3 * 16 + 0xc) >> 16, ==, 75);
+    g_assert_cmphex(readl(blob + 3 * 16 + 0xc) >> 16, ==, 77);
     /*
      * Slot versions (+0x10): static type 3/5 tables are
      * 0x1000 in stock AOP, the VRM table is 0x0100;
@@ -1979,11 +2001,12 @@ static void test_aop_dalcfg(void)
 
         g_assert_cmphex(readl(e), ==, 0x616f646cU); /* ldoa */
         g_assert_cmphex(readl(e + 4) & 0xffffffU, ==, 0x3231U);
-        g_assert_cmphex(readl(e + 8), ==, 4U + (33U << 8));
+        g_assert_cmphex(readl(e + 8), ==, 0x40000U + (33U << 8));
+        g_assert_cmphex(readl(e + 16), ==, 0x40000U + (33U << 8));
         e = blob + off + 74 * 24;
         g_assert_cmphex(readl(e), ==, 0x616f646cU); /* ldoa */
         g_assert_cmphex(readl(e + 4) & 0xffU, ==, 0x39U); /* 9 */
-        g_assert_cmphex(readl(e + 8), ==, 4U + (74U << 8));
+        g_assert_cmphex(readl(e + 8), ==, 0x40000U + (74U << 8));
     }
     /* Guest mailbox writes take over. */
     writel(mailbox, 0xdeadbeefU);
