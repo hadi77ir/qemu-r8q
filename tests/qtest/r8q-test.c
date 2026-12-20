@@ -1253,7 +1253,20 @@ static void test_strict_gcc_uart_tlmm_conformance(void)
     g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
     g_assert_cmpuint(readl(GCC_CBCR) & 1, ==, 0);    /* self-cleared */
     g_assert_cmpuint(readl(GCC_CBCR) & 0x10, ==, 0x10);
-    g_assert_true(readl(GCC_CBCR) & (1u << 30));     /* ack ones */
+    g_assert_cmpuint(readl(GCC_CBCR) & (1u << 30), ==, 0);
+
+    /*
+     * GPLL0 L_VAL at GCC+0x4 (gcc-kona.c gpll0 offset 0,
+     * LUCID PLL_OFF_L_VAL 0x04) reads back exactly: a
+     * window-wide bit30 ones mask made the kernel compute
+     * gpll0 rate 2e16 and ufshcd core_clk enable fail -22
+     * (stage 64).  MODE at +0 keeps the SBL1 bit30 poll.
+     */
+    writel(0x00100004, 30);
+    g_assert_cmphex(readl(0x00100004), ==, 30u);
+    writel(0x00100000, 0x10003c);
+    g_assert_true(readl(0x00100000) & (1u << 30));
+    g_assert_cmphex(readl(0x00100000) & 0xffffu, ==, 0x3cu);
 
     /*
      * Bad access: an all-ones CBCR write fakes CLK_OFF in the ACK

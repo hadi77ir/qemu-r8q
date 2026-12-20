@@ -541,7 +541,24 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 
         val = (start & 0x3U) ? 1U : 0;
     } else if (s->is_gcc && offset == 0x89004) {
-        val = (s->regs[offset / 4] | s->ones | 0x80000000U);
+        val = (s->regs[offset / 4] | 0xc0000000U);
+    } else if (s->is_gcc && (offset == 0 || offset == 0x1c000)) {
+        /*
+         * GPLL0/GPLL9 MODE (gcc-kona.c alpha PLL offsets
+         * 0x0/0x1c000, LUCID regs): SBL1 clock enable
+         * polls bit30 here.  Bit30 is a MODE/status bit
+         * at these two offsets only -- as a window-wide
+         * ones mask it polluted every GCC register,
+         * notably GPLL0 L_VAL at +0x4 (guest-programmed
+         * 30, read back 0x4000001e), so the kernel
+         * clk-alpha-pll recalc gave gpll0 rate
+         * 20616158174400000, "greater than highest
+         * Fmax", and ufshcd core_clk (GCC_UFS_PHY_AXI_CLK,
+         * parent gpll0) prepare_enable failed -22
+         * (stage 64 resume, t=49771).  Other GCC
+         * registers read back exactly as written.
+         */
+        val = (s->regs ? s->regs[offset / 4] : 0) | 0x40000000U;
     } else if (!strcmp(s->name, "sm8250-apcs-clk") &&
                (offset == 0 || offset == 0x1000)) {
         /*
@@ -3537,7 +3554,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
 
         qdev_prop_set_uint32(dev, "size", 0x1f0000);
-        qdev_prop_set_uint32(dev, "ones", 0x40000000U);
+        qdev_prop_set_uint32(dev, "ones", 0);
         qdev_prop_set_bit(dev, "self-clear-bit0", true);
         qdev_prop_set_bit(dev, "gcc", true);
         object_property_set_str(OBJECT(dev), "ack-name",

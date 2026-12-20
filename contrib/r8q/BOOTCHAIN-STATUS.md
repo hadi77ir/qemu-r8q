@@ -2252,3 +2252,43 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     kernel entry on stage-63 binary (~1119 s), resume
     to secdbg flush -- ufshcd/SPMI lines + init
     boundary, now with SPMI map intact.
+64. **Kernel-entry recapture + resume secdbg flush;
+    SPMI/UFS verified to crypto-region failure
+    (2026-12-20)**: recaptured kernel entry on stage-63
+    binary (918 s wall, breakpoint 0x80008000, 74 MB
+    gzip local ingredient).  Resume at the stage-61
+    default icount shift=10 never flushed sec_log in
+    1115 s; cold-boot probes used shift=8.  Shift=8
+    resume flushes within the first sample: runner
+    default is now shift=8, polls sec_log every 5 s
+    and accumulates non-TSENS lines to
+    scratch/snap-resume.mean.txt (TSENS dump floods
+    98% of the ring; 30 s polling lost early lines).
+    Verified: `spmi spmi-0: PMIC arbiter version v5
+    (0x50000000)` t=91, PMIC power-on probes pass --
+    stage-59/60/63 SPMI path stock-verified.  UFS:
+    first resume reached ufshcd probe and failed
+    `core_clk prepare enable failed, -22` with
+    `Rate 20616158174400000 for gpll0 is greater than
+    highest Fmax`: the GCC ack window-wide ones mask
+    0x40000000 polluted GPLL0 L_VAL (gcc-kona.c gpll0
+    offset 0, LUCID L_VAL +0x4; guest-programmed 30,
+    read 0x4000001e).  Fix: ones=0 for GCC, bit30
+    only at GPLL0/GPLL9 MODE (+0/+0x1c000, SBL1 poll)
+    and explicit 0xc0000000 at 0x89004; qtest
+    strict-gcc extended (L_VAL exact, MODE bit30,
+    CBCR bit30 clear), 34/34.  Re-resume: clocks and
+    regulators pass, `scsi host0: ufshcd`, HW_RESET
+    assert/deassert done, then exact stop
+    `can't request region for resource [mem
+    0x01d90000-0x01d97fff]` -> crypto setup failed
+    -> probe -16 (ICE region already claimed; who
+    claimed it is next).  Also `invalid UFS version
+    0x410` printed before host registration.
+    Kernel continued to 397 initcalls, then panic
+    `Internal error: undefined instruction: 0`,
+    pc/lr/sp null after btfm_slim_init (t=52896);
+    init/userspace not reached.  Next: ICE region
+    claimant (Samsung ufs-qcom crypto init vs DT
+    reg-names ufs_ice), UFS version register, null
+    initcall after btfm_slim.

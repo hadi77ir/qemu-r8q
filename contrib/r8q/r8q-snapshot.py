@@ -4,14 +4,13 @@
 r8q vmstate snapshot runner: skip the stock ABL wall.
 
 The stock chain (PBL stub -> XBL -> TZ/HYP -> ABL/EDK2 ->
-LinuxLoader) takes ~1400 s wall under -icount shift=10 before the
+LinuxLoader) takes ~900-1400 s wall under -icount before the
 vendor kernel runs.  Every kernel-side iteration paying that is
 waste; this runner captures a QEMU migration stream (vmstate) at
 kernel entry and resumes from it in seconds.
 
   capture  boot the stock chain, hardware-breakpoint the kernel
-           entry PC (0x80080000: DRAM 0x80000000 + arm64
-           text_offset 0x80000 from the stock boot.img header),
+           entry PC (0x80008000, verified stage 61),
            stop, and migrate to a gzip file via QMP.
   resume   launch the identical machine with -incoming from the
            snapshot, then sample PC and parse the sec-debug printk
@@ -23,13 +22,19 @@ kernel entry and resumes from it in seconds.
            no boot.  Run this after touching device vmstate.
 
 Honest limits, by construction:
-  * Custom r8q ack/regfile models carry no vmstate yet: on resume
-    they hold their realize-time presets, not ABL-programmed
-    values.  The kernel reprobes/reprograms its drivers after
-    entry, which is why kernel entry is the capture point; TZ/HYP
-    state proper lives in RAM and is saved.  If a resume diverges
-    from a cold boot, that divergence is the next vmstate to add,
-    named by the first differing log line.
+  * Custom r8q ack/regfile models carry vmstate since stage 63
+    (regs/sparse + SPMI APID map/PMIC/PBS globals: the kernel
+    reads the APID map once at probe, spmi-pmic-arb.c, so a
+    preset resume is SPMI-broken by construction).  A snapshot
+    captured before a vmstate change does not load on the new
+    binary; recapture.
+  * icount shift must be 8, the cold-boot value.  Shift=10
+    (stage 61-63 default) resumes but the kernel never flushes
+    sec_log in 1115 s wall (stage 64); shift=8 flushes within
+    the first sample.  Guest time races ~28x wall even at
+    shift=8, and the TSENS dump floods 98% of the sec_log ring,
+    so resume polls every 5 s and accumulates non-noise lines
+    to scratch/snap-resume.mean.txt before they are overwritten.
   * UFS vmstate refuses in-flight requests (pre_save), so capture
     only succeeds quiescent -- kernel entry is.
   * LUN drives use snapshot=on overlays: guest writes before
@@ -60,6 +65,10 @@ KERNEL_ENTRY_CANDIDATES = [0x80008000, 0x80080000, 0x80208000,
                            0x80280000]
 LINE = re.compile(
     rb"<\d>\[\s*(\d+\.\d+)\]\s*\[\d+:\s*(.+):\s+(\d+)\]\s*(.*)")
+NOISE = re.compile(
+    r"tsens|ctrl:|cntrl:|ctl:|bus-id|pet_watchdog|"
+    r"Start of .*dump|TM dump|thermal_sys|virt zone|"
+    r"energy_model", re.I)
 MARK = re.compile(
     r"Freeing unused|Run /init|first stage init|Starting init|"
     r"VFS: Mounted|EXT4-fs|f2fs|erofs|dm-|verity|logd|zygote|"
@@ -310,16 +319,44 @@ def cmd_resume(args):
         print("cont:", qmp.cmd("cont"), flush=True)
     seen, comms = set(), collections.Counter()
     reason = "cap"
+    mean_path = os.path.join(args.scratch, "snap-resume.mean.txt")
+    mean = open(mean_path, "w")
     try:
         init_wall = None
+        poll = 0
         while time.time() - t0 < args.cap:
-            time.sleep(30)
+            time.sleep(args.poll)
+            poll += 1
             lines, new = parse_seclog(args, "snap-resume",
                                       qmp, seen, comms)
             for x in new:
+                if not NOISE.search(x[3]):
+                    mean.write(f"t={x[0]:.3f} [{x[1]}:{x[2]}] "
+                               f"{x[3]}\n")
                 if MARK.search(x[3]) or x[1] == "init":
                     print(f"    t={x[0]:.1f} [{x[1]}:{x[2]}] "
                           f"{x[3][:200]}", flush=True)
+            mean.flush()
+            if poll % 6:
+                # PC sampling stops the guest; do it every
+                # ~30 s, log polling stays at --poll cadence.
+                hits = [x for x in new
+                        if re.search(r"Freeing unused|Run /init|"
+                                     r"first stage init", x[3])
+                        or (x[1] == "init" and x[2] == 1)]
+                if hits and init_wall is None:
+                    init_wall = time.time() - t0
+                    print(f"[{init_wall:.0f}s] INIT BOUNDARY "
+                          f"{hits[0]}", flush=True)
+                if any("Kernel panic" in x[3] for x in new):
+                    reason = "kernel-panic"
+                    break
+                if init_wall is not None and \
+                        time.time() - t0 - init_wall >= \
+                        args.after_init:
+                    reason = "init-observed"
+                    break
+                continue
             qmp.cmd("stop")
             regs = qmp.cmd("human-monitor-command",
                            {"command-line": "info registers"})["return"]
@@ -373,7 +410,11 @@ def main():
     ap.add_argument("--gdb-port", type=int, default=14721)
     ap.add_argument("--cap", type=int, default=7000,
                     help="wall cap seconds (capture needs ~1500)")
-    ap.add_argument("--icount-shift", type=int, default=10)
+    ap.add_argument("--icount-shift", type=int, default=8,
+                    help="cold-boot value; shift=10 kernel "
+                         "never flushes sec_log (stage 64)")
+    ap.add_argument("--poll", type=int, default=5,
+                    help="resume sec_log poll seconds")
     ap.add_argument("--no-icount", action="store_true",
                     help="resume without icount (host-time clock)")
     ap.add_argument("--after-init", type=int, default=300,
