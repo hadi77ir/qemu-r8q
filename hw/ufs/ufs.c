@@ -32,6 +32,7 @@
 #include "migration/vmstate.h"
 #include "qemu/bitops.h"
 #include "qemu/host-utils.h"
+#include "qemu/error-report.h"
 #include "qemu/aio.h"
 #include "qemu/main-loop.h"
 #include "scsi/constants.h"
@@ -3199,9 +3200,92 @@ void ufs_hc_unrealize(UfsHc *u)
     }
 }
 
-static const VMStateDescription ufs_vmstate = {
-    .name = "ufs",
-    .unmigratable = 1,
+/*
+ * Snapshot/migration state for the host-controller core.
+ *
+ * Saved: the guest-visible register file, MCQ register files,
+ * device/geometry descriptors, attributes, flags, write-booster
+ * accounting, temperature and HID fragmentation counters -- all
+ * plain data the guest may have programmed before the snapshot
+ * point (e.g. ABL's UFSDxe setup before kernel entry).
+ *
+ * Not saved, by design: in-flight transfer requests.  pre_save
+ * refuses while any request slot is non-idle or a doorbell bit is
+ * still set, so a snapshot is only taken at a quiescent point and
+ * never silently drops a transfer.  LU contents live in the block
+ * backends (shared-storage migration assumption; with
+ * snapshot=on overlays, guest writes do not survive a restore --
+ * acceptable for the read-only boot chain, and the reason the
+ * snapshot runner documents it).  Strict-validation observation
+ * state is host-side only and restarts fresh.
+ */
+static int ufs_hc_pre_save(void *opaque)
+{
+    UfsHc *u = opaque;
+
+    for (int i = 0; i < u->params.nutrs; i++) {
+        if (u->req_list[i].state != UFS_REQUEST_IDLE) {
+            error_report("ufs: snapshot refused, request slot %d "
+                         "in flight (state %d)", i,
+                         u->req_list[i].state);
+            return -EBUSY;
+        }
+    }
+    if (u->reg.utrldbr || u->reg.utmrldbr) {
+        error_report("ufs: snapshot refused, doorbell pending "
+                     "(utrldbr=%#x utmrldbr=%#x)",
+                     u->reg.utrldbr, u->reg.utmrldbr);
+        return -EBUSY;
+    }
+    return 0;
+}
+
+static int ufs_hc_post_load(void *opaque, int version_id)
+{
+    UfsHc *u = opaque;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL_RT);
+
+    /* Re-derive host-side runtime state around the restored data. */
+    timer_mod(&u->idle_timer, now + UFS_IDLE_TIMER_TICK);
+    if (u->irq) {
+        qemu_set_irq(u->irq, !!(u->reg.is & u->reg.ie &
+                                 UFS_INTR_MASK));
+    }
+    return 0;
+}
+
+const VMStateDescription vmstate_ufs_hc = {
+    .name = "ufs/hc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .pre_save = ufs_hc_pre_save,
+    .post_load = ufs_hc_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BUFFER_UNSAFE(reg, UfsHc, 0, sizeof(((UfsHc *)0)->reg)),
+        VMSTATE_BUFFER_UNSAFE(mcq_reg, UfsHc, 0, sizeof(((UfsHc *)0)->mcq_reg)),
+        VMSTATE_BUFFER_UNSAFE(mcq_op_reg, UfsHc, 0, sizeof(((UfsHc *)0)->mcq_op_reg)),
+        VMSTATE_BUFFER_UNSAFE(device_desc, UfsHc, 0, sizeof(((UfsHc *)0)->device_desc)),
+        VMSTATE_BUFFER_UNSAFE(geometry_desc, UfsHc, 0, sizeof(((UfsHc *)0)->geometry_desc)),
+        VMSTATE_BUFFER_UNSAFE(attributes, UfsHc, 0, sizeof(((UfsHc *)0)->attributes)),
+        VMSTATE_BUFFER_UNSAFE(flags, UfsHc, 0, sizeof(((UfsHc *)0)->flags)),
+        VMSTATE_UINT64(wb.max_bytes, UfsHc),
+        VMSTATE_UINT64(wb.min_bytes, UfsHc),
+        VMSTATE_UINT64(wb.curr_bytes, UfsHc),
+        VMSTATE_UINT64(wb.used_bytes, UfsHc),
+        VMSTATE_UINT64(wb.resize_bytes, UfsHc),
+        VMSTATE_UINT64(wb.fifo_max_bytes, UfsHc),
+        VMSTATE_UINT64(wb.fifo_curr_bytes, UfsHc),
+        VMSTATE_UINT64(wb.pinned_max_bytes, UfsHc),
+        VMSTATE_UINT64(wb.non_pinned_min_bytes, UfsHc),
+        VMSTATE_UINT64(wb.pinned_curr_bytes, UfsHc),
+        VMSTATE_UINT64(wb.pinned_used_bytes, UfsHc),
+        VMSTATE_UINT64(wb.pinned_total_written_bytes, UfsHc),
+        VMSTATE_UINT8(temperature, UfsHc),
+        VMSTATE_UINT32(hid_fragment_count, UfsHc),
+        VMSTATE_UINT32(hid_defrag_total, UfsHc),
+        VMSTATE_UINT32(hid_defrag_remaining, UfsHc),
+        VMSTATE_END_OF_LIST()
+    }
 };
 
 void ufs_hc_class_init(ObjectClass *oc)
@@ -3210,7 +3294,7 @@ void ufs_hc_class_init(ObjectClass *oc)
 
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
     dc->desc = "Universal Flash Storage";
-    dc->vmsd = &ufs_vmstate;
+    /* dc->vmsd is the wrapper's: it embeds vmstate_ufs_hc. */
 }
 
 static bool ufs_bus_check_address(BusState *qbus, DeviceState *qdev,

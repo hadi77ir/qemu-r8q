@@ -2157,3 +2157,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     stock run (or vmstate snapshot at kernel entry to
     skip the ~850 s ABL wall) to ufshcd + SPMI lines,
     then init boundary.
+61. **Kernel-entry vmstate snapshot; ABL wall skippable
+    (2026-12-20)**: probe207 (stage-60 verification, cap 7000)
+    was superseded by the snapshot capture boot on the same
+    stage-60 code plus vmstate: UFS was the only migration
+    blocker (`.unmigratable = 1`); it now saves regfile/MCQ
+    regfiles/descriptors/attributes/flags/WB/temperature/HID
+    counters, pre_save refuses in-flight requests or pending
+    doorbells, post_load re-asserts IRQ and idle timer.  PCI and
+    SysBus wrappers embed the common `vmstate_ufs_hc`.
+    `contrib/r8q/r8q-snapshot.py` capture/resume/verify:
+    verify round-trip at reset PASS (15 MB gzip); capture
+    hardware-breakpointed kernel entry -- first attempt at
+    guessed 0x80080000 missed (2044 s, AST_POWERON long past),
+    candidates+PC sampling found exact entry **0x80008000**
+    (boot.img kernel_addr), captured 1119 s wall, 74 MB gzip at
+    `~/workspace/ingredients/r8q-stock/kernel-entry.vmstate.gz`
+    (local ingredient, never committed).  Snapshot captured at a
+    gdb breakpoint restores runstate=debug, which had no valid
+    transition from inmigrate/restore-vm; both transitions added
+    in system/runstate.c.  Resume verified: incoming load ->
+    debug -> cont, kernel VA PCs progressing through initcalls
+    (delay/udelay and driver PCs, 742 s observed before a host
+    restart killed the run; secdbg printk ring not yet flushed,
+    same as cold boot at that point).  Limits: custom ack/regfile
+    models have no vmstate yet and resume at realize presets
+    (kernel reprobes; first log divergence names the next
+    vmstate to add); snapshot=on LUN overlays lose guest writes;
+    icount must match capture (no-icount resume fails CPU
+    post_load, shift>10 invalid).  qtest 34/34.  Next: resume to
+    secdbg flush for ufshcd/SPMI stage-59/60 lines, then init
+    boundary -- now without the ~1119 s ABL wall per iteration.

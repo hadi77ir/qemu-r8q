@@ -85,6 +85,16 @@ static void ufs_sysbus_reset(DeviceState *dev)
     ufs_hc_reset(&SYSBUS_UFS(dev)->hc);
 }
 
+static const VMStateDescription vmstate_sysbus_ufs = {
+    .name = "sysbus-ufs",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT(hc, UfsSysbusState, 0, vmstate_ufs_hc, UfsHc),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static void ufs_sysbus_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
@@ -93,6 +103,7 @@ static void ufs_sysbus_class_init(ObjectClass *oc, const void *data)
     device_class_set_legacy_reset(dc, ufs_sysbus_reset);
     dc->unrealize = ufs_sysbus_unrealize;
     device_class_set_props(dc, ufs_sysbus_props);
+    dc->vmsd = &vmstate_sysbus_ufs;
     ufs_hc_class_init(oc);
 }
 

@@ -62,6 +62,17 @@ static void ufs_pci_exit(PCIDevice *pci_dev)
     qemu_free_irq(s->hc.irq);
 }
 
+static const VMStateDescription vmstate_ufs_pci = {
+    .name = "ufs",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_PCI_DEVICE(parent_obj, UfsPciState),
+        VMSTATE_STRUCT(hc, UfsPciState, 0, vmstate_ufs_hc, UfsHc),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static void ufs_pci_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
@@ -74,6 +85,7 @@ static void ufs_pci_class_init(ObjectClass *oc, const void *data)
     pc->class_id = PCI_CLASS_STORAGE_UFS;
 
     device_class_set_props(dc, ufs_pci_props);
+    dc->vmsd = &vmstate_ufs_pci;
     ufs_hc_class_init(oc);
 }
 

@@ -21,6 +21,7 @@
 #include "qemu/timer.h"
 #include "system/memory.h"
 #include "block/ufs.h"
+#include "migration/vmstate.h"
 
 #define UFS_MAX_LUS 32
 #define UFS_MAX_MCQ_QNUM 32
@@ -383,6 +384,12 @@ bool ufs_hc_realize(UfsHc *u, DeviceState *dev, uint32_t min_mmio_size,
 void ufs_hc_reset(UfsHc *u);
 void ufs_hc_unrealize(UfsHc *u);
 void ufs_hc_class_init(ObjectClass *oc);
+/*
+ * VMState for the embedded core; each wrapper (PCI/SysBus)
+ * references it as VMSTATE_STRUCT(hc, Wrapper, 0, vmstate_ufs_hc,
+ * UfsHc) in its own description, since the hc offset differs.
+ */
+extern const VMStateDescription vmstate_ufs_hc;
 
 void ufs_build_upiu_header(UfsRequest *req, uint8_t trans_type, uint8_t flags,
                            uint8_t response, uint8_t scsi_status,
