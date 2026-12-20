@@ -1886,6 +1886,15 @@ static void test_rpmh_config(void)
     g_assert_cmphex(readl(base + 0xd04), ==, 0x4U);
     writel(base + 0xd08, 0x4U);
     g_assert_cmphex(readl(base + 0xd04), ==, 0);
+    /* drv2 completion raises SPI 5 (kernel rpmh-rsc waits on
+     * it); GICD_ISPENDR1 bit 5 = INTID 37.  IRQ_CLEAR drops it. */
+    writel(base + 0x20000 + 0xd00, 1U);
+    writel(base + 0x20000 + 0xd14, 0x01010000U);
+    g_assert_cmphex(readl(base + 0x20000 + 0xd04), ==, 1U);
+    g_assert_cmpuint(readl(0x17a00204ULL) & (1U << 5), !=, 0);
+    writel(base + 0x20000 + 0xd08, 1U);
+    g_assert_cmphex(readl(base + 0x20000 + 0xd04), ==, 0);
+    g_assert_cmpuint(readl(0x17a00204ULL) & (1U << 5), ==, 0);
     /* RSC trigger status mirrors the control index bit. */
     writel(base + 0x94090, 5U);
     g_assert_cmphex(readl(base + 0x94094), ==, 0x4U);

@@ -53,6 +53,10 @@ enum {
 #define SM8250_UFS_BASE         0x1d84000ULL
 #define SM8250_UFS_SIZE         0x3000ULL
 #define SM8250_UFS_SPI          0x109
+/* RPMh APSS RSC completion: DTB rsc@18200000 interrupts
+ * SPI 3/4/5 for drv0/1/2, so APSS is SPI 5 (INTID 37,
+ * kernel log "HW IRQ 37"). */
+#define SM8250_RPMH_SPI         5
 
 /*
  * QEMU-only development window.  This range is a gap in the

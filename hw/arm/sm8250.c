@@ -130,6 +130,7 @@ struct Sm8250AckState {
     bool is_timer;
     bool self_clear_bit0;
     bool is_rpmh;
+    qemu_irq irq; /* RPMh APSS completion, SPI 5 */
     bool is_gcc;
     bool is_spmi_ee;
     bool is_spmi_apid;
@@ -2055,6 +2056,24 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
         (1U << 1) | (1U << 19);
 }
 
+
+/*
+ * RPMh APSS (drv2) completion IRQ, SPI 5 / INTID 37
+ * (DTB interrupts SPI 3/4/5 for drv0/1/2; kernel log
+ * "HW IRQ 37 is NOT PENDING at GIC", stage 56): level follows
+ * drv2 IRQ_STATUS; CMD_ENABLE sets a bit synchronously,
+ * IRQ_CLEAR (w1c) drops it.  TZ/ABL poll IRQ_STATUS and do
+ * not depend on the line; the kernel rpmh-rsc driver waits
+ * for the IRQ and BUGs (rpmh-rsc.c:749) when it never comes.
+ */
+static void sm8250_rpmh_update_irq(Sm8250AckState *s)
+{
+    if (s->is_rpmh && s->irq && s->regs) {
+        qemu_set_irq(s->irq,
+                     s->regs[(0x20000 + 0xd04) / 4] != 0);
+    }
+}
+
 static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                              unsigned size)
 {
@@ -2140,6 +2159,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
          */
         s->regs[(offset - 4) / 4] &= ~(uint32_t)val;
         s->regs[offset / 4] = 0;
+        sm8250_rpmh_update_irq(s);
         return;
     }
     if (size == 4 && s->is_rpmh && offset < 0x40000 && s->regs &&
@@ -2168,6 +2188,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
             (s->regs[((offset & ~0xffffU) + 0xd00 +
                        tcs * 0x2a0) / 4] & 1U)) {
             s->regs[((offset & ~0xffffU) + 0xd04) / 4] |= 1U << tcs;
+            sm8250_rpmh_update_irq(s);
         }
     }
     if (size == 4 && !strcmp(s->name, "sm8250-pimem") &&
@@ -2750,6 +2771,7 @@ static void sm8250_ack_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->iomem, OBJECT(dev), &sm8250_ack_ops, s,
                           s->name, s->size);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
+    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
 }
 
 static const Property sm8250_ack_properties[] = {
@@ -3452,6 +3474,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 "sm8250-rpmh", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x18200000);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                           s->spi[SM8250_RPMH_SPI]);
     }
     /*
      * SMMU/xPU blocks XBL_SEC configures from its table

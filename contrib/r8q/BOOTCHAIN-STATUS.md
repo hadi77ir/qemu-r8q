@@ -1999,3 +1999,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     0xffffff8009391f44, x2 -0x29b, no kernel log
     yet.  Next: pin that loop (kernel symbol/ABL
     phase), UART/log surface, then Android.
+56. **Kernel delay loop pinned: post-panic watchdog wait;
+    RPMH completion IRQ SPI5, kernel to 213 s
+    (2026-12-20)**: probe196 (-icount shift=8,sleep=off,
+    smp1, 8G, snapshot luns-samsung, strict warn; kernel
+    VA at 965 s vs 2457 s plain) dumped guest RAM: PC
+    0xffffff8009391f44 is inside the CNTVCT getter
+    (mrs at 1f40), caller 0xffffff8009e0d10c is the
+    __delay loop (target 0x13 ticks, elapsed already
+    past it, outer loop re-calls).  No UART log: stock
+    cmdline console=null; printk is in __log_buf and
+    the sec-debug copy at VA 0xffffff800ce2d000
+    (secdbg paddr 0x9f000000).  Log tail: kernel
+    4.19.113, Machine model Samsung R8Q, initcalls to
+    rpmh_rsc_probe -> rpmh_regulator_probe ->
+    rpmh_write timeout, "HW IRQ 37 is NOT PENDING at
+    GIC", BUG rpmh-rsc.c:749, panic, "Causing a
+    watchdog bite!" -- the loop is the panic-restart
+    path waiting for a WDT bite that never lands.
+    Root cause: CMD_ENABLE set IRQ_STATUS synchronously
+    but no GIC line was driven.  DTB rsc@18200000
+    interrupts are SPI 3/4/5 for drv0/1/2, so APSS
+    completion is SPI 5 / INTID 37 (probe198 with
+    SPI 37 was a no-op, same BUG).  Model: level IRQ
+    follows drv2 IRQ_STATUS, IRQ_CLEAR drops it;
+    qtest /r8q/rpmh-config asserts GICD_ISPENDR1 bit5
+    set/clear, 34/34.  Verified stock probe199:
+    rpmh BUG gone, kernel log to 213.7 s (regulators,
+    DRM/SDE, video_cc), new exact stop NULL deref in
+    __pi_strcmp <- platform_match <- clk_rpmh_init
+    initcall, panic, watchdog-bite wait again.
+    Android userspace not reached.  Next: cmd-db VRM
+    slave-ID mismatch (config=0 != cmd-db=0, regulator
+    probes -22) and "Incomplete request" err=-5 on
+    mx/cx lvl, then clk_rpmh NULL-name match.
