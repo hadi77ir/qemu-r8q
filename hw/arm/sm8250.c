@@ -418,6 +418,37 @@ static bool r8q_aop_dalcfg_build(void)
  * !SW_COLLAPSE.  Power effects nullified in QEMU; the
  * status follows SW_COLLAPSE synchronously.
  */
+/*
+ * Mainline other-side logic (Augustus 2026-12-20: replicate
+ * the hardware side from mainline drivers): drivers/clk/
+ * qcom/gdsc.c defines PWR_ON_MASK BIT(31), SW_COLLAPSE_MASK
+ * BIT(0), and CFG_GDSCR at GDSCR+4 with
+ * GDSC_POWER_UP_COMPLETE BIT(16) / GDSC_POWER_DOWN_COMPLETE
+ * BIT(15); gcc-sm8x50.c marks the PCIe/USB/UFS PHY GDSCs
+ * POLL_CFG_GDSCR, so a mainline guest polls CFG_GDSCR, not
+ * PWR_ON.  The stock DTB has no qcom,poll-cfg-gdscr (its
+ * 4.19 gdsc regulator polls PWR_ON, probe203), but the
+ * CFG register exists in hardware either way, so model
+ * both.  The mmnoc TBU GDSCs sit 4 bytes apart
+ * (0x7d050..0x7d06c), so their +4 is the next GDSCR, not
+ * a CFG register; they are excluded here (exact TBU CFG
+ * layout unverified).
+ */
+static hwaddr sm8250_gcc_cfg_gdscr(hwaddr offset)
+{
+    switch (offset) {
+    case 0x6008:
+    case 0xf008:
+    case 0x10008:
+    case 0x6b008:
+    case 0x77008:
+    case 0x8d008:
+        return offset - 4;
+    default:
+        return ~(hwaddr)0;
+    }
+}
+
 static bool sm8250_gcc_gdscr(hwaddr offset)
 {
     switch (offset) {
@@ -479,6 +510,32 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000000U) |
               ((val & 1U) ? 0 : 0x80000000U);
+    } else if (s->is_gcc && sm8250_gcc_cfg_gdscr(offset) != ~(hwaddr)0) {
+        /* CFG_GDSCR (mainline gdsc.c): completion follows
+         * SW_COLLAPSE synchronously; power effects nullified. */
+        hwaddr gdscr = sm8250_gcc_cfg_gdscr(offset);
+        uint32_t collapse = s->regs ? s->regs[gdscr / 4] & 1U : 0;
+        val = collapse ? (1U << 15) : (1U << 16);
+    } else if (!strcmp(s->name, "sm8250-ufs-phy") && offset == 0xd80) {
+        /*
+         * UFS QMP PHY PCS_READY_STATUS (mainline
+         * drivers/phy/qualcomm/phy-qcom-qmp-ufs.c +
+         * phy-qcom-qmp-pcs-ufs-v4.h: QPHY_V4_PCS_UFS_
+         * READY_STATUS 0x180, PCS_READY BIT(0); PCS base
+         * +0xc00 in this window, SBL1 polls +0xd80).
+         * Mainline power_on sets POWER_DOWN_CONTROL
+         * (+0xc04, SW_PWRDN BIT(0), active-low power-down)
+         * and START_CTRL (+0xc00, SERDES_START BIT(0) |
+         * PCS_START BIT(1)), then polls PCS_READY.  The
+         * other side therefore reports ready only after
+         * start is asserted; the old ones=1 read ready
+         * unconditionally, which would hide a guest that
+         * never starts the PHY.  SerDes/gear effects
+         * nullified; ready follows START synchronously.
+         */
+        uint32_t start = s->regs ? s->regs[0xc00 / 4] : 0;
+
+        val = (start & 0x3U) ? 1U : 0;
     } else if (s->is_gcc && offset == 0x89004) {
         val = (s->regs[offset / 4] | s->ones | 0x80000000U);
     } else if (!strcmp(s->name, "sm8250-apcs-clk") &&

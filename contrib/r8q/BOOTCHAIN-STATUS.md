@@ -2188,3 +2188,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     post_load, shift>10 invalid).  qtest 34/34.  Next: resume to
     secdbg flush for ufshcd/SPMI stage-59/60 lines, then init
     boundary -- now without the ~1119 s ABL wall per iteration.
+62. **Mainline other-side audit: CFG_GDSCR + PHY PCS_READY
+    (2026-12-20)**: Augustus reminder applied -- replicate
+    the hardware side from mainline drivers.  Sources:
+    drivers/clk/qcom/gdsc.c (PWR_ON BIT(31), SW_COLLAPSE
+    BIT(0), CFG_GDSCR at +4, POWER_UP_COMPLETE BIT(16),
+    POWER_DOWN_COMPLETE BIT(15); gcc-sm8x50 POLL_CFG_GDSCR
+    on PCIe/USB/UFS PHY GDSCs -- a mainline guest polls
+    CFG, stock DTB has no qcom,poll-cfg-gdscr and its 4.19
+    regulator polls PWR_ON, both now modelled; mmnoc TBU
+    GDSCs excluded, +4 is the next GDSCR there, exact TBU
+    CFG layout unverified); drivers/phy/qualcomm/
+    phy-qcom-qmp-ufs.c + phy-qcom-qmp-pcs-ufs-v4.h
+    (PCS_READY_STATUS 0x180, PCS_READY BIT(0), START_CTRL
+    SERDES|PCS_START, POWER_DOWN_CONTROL SW_PWRDN;
+    PCS base +0xc00, ready +0xd80 as SBL1 polls -- ready
+    now gated on START, was ones=1 unconditional);
+    drivers/spmi/spmi-pmic-arb.c (v5: VERSION_V5_MIN
+    0x50000000, RW offset 0x10000*apid, observer
+    0x10000*ee+0x80*apid, fmt_cmd_v2 opc<<27|addr<<4|bc --
+    stage-60 model matches, bc low bits: model keeps
+    SBL1 len-1 in bits0..3); drivers/ufs/host/ufs-qcom.c
+    (phy_power_on via setup_clocks, GDSC/clock/reset
+    sequence is the guest side our GDSC/PHY models serve).
+    qtest strict-gcc extended (CFG up/down + negative,
+    PCS_READY gated + negative), 34/34.  Stock re-verify
+    owed: snap-resume8 (stage-61 binary) still running at
+    commit time, secdbg not flushed, ufshcd/SPMI lines and
+    init boundary not yet verified.  Next: that flush,
+    then init; new binary must re-prove SBL1 PHY start
+    sequence on next cold/resume run.

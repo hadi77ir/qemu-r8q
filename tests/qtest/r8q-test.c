@@ -1277,6 +1277,31 @@ static void test_strict_gcc_uart_tlmm_conformance(void)
     writel(GCC_UFS_PHY_GDSCR, 0);
     g_assert_cmphex(readl(GCC_UFS_PHY_GDSCR), ==, 0x80000000u);
 
+    /*
+     * CFG_GDSCR at GDSCR+4 (mainline drivers/clk/qcom/
+     * gdsc.c, POLL_CFG_GDSCR domains): POWER_UP_COMPLETE
+     * BIT(16) when on, POWER_DOWN_COMPLETE BIT(15) when
+     * collapsed -- the register a mainline guest polls.
+     * Negative: collapsed must not read power-up complete.
+     */
+    g_assert_cmphex(readl(GCC_UFS_PHY_GDSCR + 4), ==, 1u << 16);
+    writel(GCC_UFS_PHY_GDSCR, 1);
+    g_assert_cmphex(readl(GCC_UFS_PHY_GDSCR + 4), ==, 1u << 15);
+    writel(GCC_UFS_PHY_GDSCR, 0);
+    g_assert_cmphex(readl(GCC_UFS_PHY_GDSCR + 4), ==, 1u << 16);
+
+    /*
+     * UFS PHY PCS_READY (mainline phy-qcom-qmp-ufs.c,
+     * v4 PCS_READY_STATUS +0x180 from PCS +0xc00): ready
+     * only after START_CTRL asserted; negative first.
+     */
+    writel(0x01d87000 + 0xc00, 0);
+    g_assert_cmphex(readl(0x01d87000 + 0xd80) & 1u, ==, 0u);
+    writel(0x01d87000 + 0xc00, 0x3);
+    g_assert_cmphex(readl(0x01d87000 + 0xd80) & 1u, ==, 1u);
+    writel(0x01d87000 + 0xc00, 0);
+    g_assert_cmphex(readl(0x01d87000 + 0xd80) & 1u, ==, 0u);
+
     /* PL011: FR is RO, ICR reserved ack is a no-op, TX still ready. */
     fr = readl(PL011_BASE + 0x18);
     writel(PL011_BASE + 0x18, 0xffffffffu);
