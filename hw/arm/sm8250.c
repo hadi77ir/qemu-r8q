@@ -130,6 +130,7 @@ struct Sm8250AckState {
     bool hyp_smmu;
     uint32_t numsmrg;
     uint32_t numpagendxb;
+    uint32_t numcb;
     bool is_timer;
     bool self_clear_bit0;
     bool is_rpmh;
@@ -883,11 +884,16 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = (start & 0x3U) ? 1U : 0;
     } else if (s->is_gcc && offset == 0x89004) {
         val = (s->regs[offset / 4] | 0xc0000000U);
-    } else if (s->is_gcc && (offset == 0 || offset == 0x1c000)) {
+    } else if (s->is_gcc && (offset == 0 || offset == 0x1c000 ||
+                   offset == 0x76000 || offset == 0x1000)) {
         /*
          * GPLL0/GPLL9 MODE (gcc-kona.c alpha PLL offsets
-         * 0x0/0x1c000, LUCID regs): SBL1 clock enable
-         * polls bit30 here.  Bit30 is a MODE/status bit
+         * 0x0/0x1c000, LUCID regs) and the PLL at 0x76000
+         * SBL1 programs (L_VAL 41 at +4, MODE bit20+enable
+         * bit2, then polls bit30; stage-64 ones-mask
+         * removal missed it and cold boot assert-looped
+         * in SBL1 clock enable 0x1482d1b0): SBL1 polls
+         * bit30 here.  Bit30 is a MODE/status bit
          * at these two offsets only -- as a window-wide
          * ones mask it polluted every GCC register,
          * notably GPLL0 L_VAL at +0x4 (guest-programmed
@@ -1461,14 +1467,20 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * (arm-smmu.c: cb_base = base + reg_size/2, and
          * it warns when IDR1 disagrees): apps reg is
          * 1 MiB so split 0x80000 needs NUMPAGENDXB 6
-         * (1<<(6+1)<<12), GPU reg 64 KiB needs 3.
-         * Reading 0, HYP mapped the CB aperture at the
-         * wrong offset and the first attach (IPA, CB16)
-         * stage-2 faulted writing CB+0x10 (ESR
-         * 0x93880047, IPA 0x15090010) into the HYP
-         * exception dump loop.  NUMS2CB split exact
-         * value unverified. */
-        val = 96U | (s->numpagendxb << 28);
+         * (1<<(6+1)<<12), GPU reg 64 KiB needs 2.
+         * HYP SMMUMapCBAperture maps the HLOS CB aperture
+         * at base+(2<<NUMPAGENDXB)<<12, size
+         * (NUMCB-reserved)<<12, and virtualizes IDR1 low
+         * byte to NUMCB-reserved for the kernel; NUMS2CB
+         * passes through, so 0 (reserved already
+         * subtracted).  NUMCB bounded by DT CB IRQs:
+         * apps 96, GPU 8 (arm-smmu.c probe fails above).
+         * Stage-71 fault was a stale kernel-entry snapshot
+         * captured with NUMPAGENDXB=0: HYP had mapped the
+         * aperture at base+0x2000, kernel CB writes at
+         * base+0x80000 stage-2 faulted.  Recapture after
+         * any IDR change. */
+        val = s->numcb | (s->numpagendxb << 28);
     } else if (s->hyp_smmu && offset == 0x28) {
         /*
          * IDR2: IAS/OAS/UBS fields (bits 0/4/8) encode
@@ -3012,10 +3024,13 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
             s->regs[offset / 4] = val;
             if (s->self_clear_bit0 &&
                 !(s->is_gcc && (sm8250_gcc_gdscr(offset) ||
-                                sm8250_gcc_branch_cbcr(offset)))) {
+                                sm8250_gcc_branch_cbcr(offset) ||
+                                offset == 0x4 || offset == 0x1c004 ||
+                                offset == 0x76004 || offset == 0x1004))) {
                 /* GCC PLL update trigger bit0 self-clears;
                  * GDSCR SW_COLLAPSE and camera AXI CBCR
-                 * enable bit0 must stick (stage 67). */
+                 * enable bit0 must stick (stage 67); PLL L_VAL
+                 * is data, not a trigger (41 at 0x76004). */
                 s->regs[offset / 4] &= ~1U;
             }
             if ((!strcmp(s->name, "sm8250-camcc") &&
@@ -3621,6 +3636,7 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_BOOL("hyp-smmu", Sm8250AckState, hyp_smmu, false),
     DEFINE_PROP_UINT32("numsmrg", Sm8250AckState, numsmrg, 0),
     DEFINE_PROP_UINT32("numpagendxb", Sm8250AckState, numpagendxb, 0),
+    DEFINE_PROP_UINT32("numcb", Sm8250AckState, numcb, 96),
     DEFINE_PROP_BOOL("timer", Sm8250AckState, is_timer, false),
     DEFINE_PROP_BOOL("self-clear-bit0", Sm8250AckState,
                      self_clear_bit0, false),
@@ -4433,6 +4449,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         qdev_prop_set_bit(smmu_dev, "smmu-idr", true);
         qdev_prop_set_bit(smmu_dev, "hyp-smmu", true);
         qdev_prop_set_uint32(smmu_dev, "numpagendxb", 6);
+        qdev_prop_set_uint32(smmu_dev, "numcb", 96);
         object_property_set_str(OBJECT(smmu_dev), "ack-name",
                                 "sm8250-hyp-smmu", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(smmu_dev), &error_fatal);
@@ -4440,14 +4457,15 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 0x15000000, 1);
     }
     /* GPU SMMU (HYP dev table entry 1, base 0x3da0000):
-     * same IDR surface; NUMCB exact value unverified. */
+     * NUMCB 8 / NUMPAGENDXB 2 per DT reg+IRQs. */
     {
         DeviceState *smmu_dev = qdev_new(TYPE_SM8250_ACK);
 
         qdev_prop_set_uint32(smmu_dev, "size", 0x10000);
         qdev_prop_set_bit(smmu_dev, "smmu-idr", true);
         qdev_prop_set_bit(smmu_dev, "hyp-smmu", true);
-        qdev_prop_set_uint32(smmu_dev, "numpagendxb", 3);
+        qdev_prop_set_uint32(smmu_dev, "numpagendxb", 2);
+        qdev_prop_set_uint32(smmu_dev, "numcb", 8);
         object_property_set_str(OBJECT(smmu_dev), "ack-name",
                                 "sm8250-hyp-gpu-smmu", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(smmu_dev), &error_fatal);

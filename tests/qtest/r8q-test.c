@@ -1168,7 +1168,7 @@ static void test_tz_smmu_idr(void)
      * or HYP VirtBuff VCBAR malloc is zero-size and
      * VMManagerInit panics (dead-loop 0x80045848). */
     g_assert_cmphex(readl(0x15000024), ==, 96 | (6u << 28));
-    g_assert_cmphex(readl(0x03da0024), ==, 96 | (3u << 28));
+    g_assert_cmphex(readl(0x03da0024), ==, 8 | (2u << 28));
     g_assert_cmphex(readl(0x15000020) & 0xff, ==, 128);
     /* Kernel arm-smmu needs S1TS/S2TS (IDR0 bits 30/29)
      * or it probes -ENODEV and camera CB populate fails,
@@ -1178,7 +1178,7 @@ static void test_tz_smmu_idr(void)
     g_assert_cmphex(readl(0x15000028), ==, 0x1555);
     writel(0x15000024, 0);
     g_assert_cmphex(readl(0x15000024), ==, 96 | (6u << 28));
-    g_assert_cmphex(readl(0x03da0024), ==, 96 | (3u << 28));
+    g_assert_cmphex(readl(0x03da0024), ==, 8 | (2u << 28));
     /* GPUCC GPU SMMU clock CBCR/CMD: bit31 = !bit0. */
     writel(0x03d92004, 0);
     g_assert_cmphex(readl(0x03d92004) >> 31, ==, 1);
@@ -1296,6 +1296,11 @@ static void test_strict_gcc_uart_tlmm_conformance(void)
     g_assert_cmphex(readl(0x00100004), ==, 30u);
     writel(0x00100000, 0x10003c);
     g_assert_true(readl(0x00100000) & (1u << 30));
+    /* SBL1 PLL at GCC+0x76000: MODE lock bit30, L_VAL exact. */
+    writel(0x00176004, 41);
+    g_assert_cmphex(readl(0x00176004), ==, 41u);
+    writel(0x00176000, 0x100004);
+    g_assert_true(readl(0x00176000) & (1u << 30));
     g_assert_cmphex(readl(0x00100000) & 0xffffu, ==, 0x3cu);
 
     /*

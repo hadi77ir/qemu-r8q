@@ -2549,3 +2549,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     pages HYP maps for HLOS and why; then cam_cdm,
     late initcalls, free_initmem, first-stage init,
     zygote watch (Augustus: tell him at zygote).
+72. **HYP CB aperture root cause = stale snapshot;
+    per-instance IDR1 + SBL1 PLL lock fixes, recapture
+    blocked on cold-boot speed (2026-12-21)**: HYP
+    SMMUMapCBAperture maps HLOS CB aperture at
+    base+(2<<NUMPAGENDXB)<<12 size (NUMCB-reserved)<<12
+    and virtualizes IDR1 low byte to NUMCB-reserved
+    (NUMS2CB passes through, 0 correct).  Kernel-entry
+    snapshot predates NUMPAGENDXB (captured IDR1=96), so
+    HYP mapped aperture at 0x15002000 while kernel CB
+    writes go to DT cb_base 0x15080000 -- stage-71 fault
+    explained, no NUMS2CB tweak on resume can fix it.
+    Modelled per-instance IDR1: apps NUMCB 96/
+    NUMPAGENDXB 6, GPU 8/2 (DT reg + CB IRQ counts;
+    GPU 96/3 gave "93 context banks, 8 interrupts" and
+    address-space-size warning).  Cold recapture then
+    exposed stage-64 regression: GCC ones-mask removal
+    missed SBL1 PLL MODE lock bit30 at GCC+0x76000
+    (L_VAL 41) and +0x1000 (L_VAL 55); cold boot
+    assert-looped 0x1482d1b0.  Both modelled, L_VAL
+    exempt from RCG bit0 self-clear.  qtest 34/34.
+    Recapture not yet verified: cold boot still in SBL1
+    udelay/SPMI phase at 2400 s cap on this host
+    (PC 0x1481bee8 timer poll, SPMI progressing; stage-64
+    capture was 918 s).  Next: recapture kernel entry,
+    resume -- expect IPA attach CB0 write no stage-2
+    fault, cam_cdm, late initcalls, free_initmem,
+    first-stage init, zygote watch.
