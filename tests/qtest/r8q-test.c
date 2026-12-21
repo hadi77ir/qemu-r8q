@@ -1264,14 +1264,17 @@ static void test_strict_gcc_uart_tlmm_conformance(void)
     r8q_start(NULL);
 
     /*
-     * GCC CBCR ordering (S4): poll before enable is bounded (ACK
-     * model already reports on -- clock-never-ack injection is a
-     * GAP, S7); enable trigger bit0 self-clears; RMW bits survive.
+     * GCC CBCR ordering (S4; exact semantics stage 70):
+     * GCC_CBCR is gcc_gpu_cfg_ahb_clk (gcc-kona.c
+     * BRANCH_HALT, halt==enable 0x71004), so at reset
+     * enable=0 and CLK_OFF (bit31) reads set; writing
+     * enable clears CLK_OFF and bit0 sticks (it is not
+     * an RCG update trigger); RMW bits survive.
      */
-    g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
+    g_assert_false(strict_poll_clear(GCC_CBCR, 1u << 31));
     writel(GCC_CBCR, 0x11); /* enable + a preserved RMW bit */
     g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
-    g_assert_cmpuint(readl(GCC_CBCR) & 1, ==, 0);    /* self-cleared */
+    g_assert_cmpuint(readl(GCC_CBCR) & 1, ==, 1);    /* enable sticks */
     g_assert_cmpuint(readl(GCC_CBCR) & 0x10, ==, 0x10);
     g_assert_cmpuint(readl(GCC_CBCR) & (1u << 30), ==, 0);
 
@@ -1289,11 +1292,12 @@ static void test_strict_gcc_uart_tlmm_conformance(void)
     g_assert_cmphex(readl(0x00100000) & 0xffffu, ==, 0x3cu);
 
     /*
-     * Bad access: an all-ones CBCR write fakes CLK_OFF in the ACK
-     * register file; a bounded poll reports it (no hang) and a
-     * well-formed rewrite recovers (S1/S4).
+     * Bad access: a CBCR write with enable clear reports
+     * CLK_OFF set (derived from enable, stage 70, not the
+     * stored bit31); a bounded poll reports it (no hang)
+     * and a well-formed rewrite recovers (S1/S4).
      */
-    writel(GCC_CBCR, 0xffffffffu);
+    writel(GCC_CBCR, 0xfffffffeu);
     g_assert_false(strict_poll_clear(GCC_CBCR, 1u << 31));
     writel(GCC_CBCR, 1);
     g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
@@ -2192,6 +2196,24 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x0ad00000ULL), ==, 1U);
     writel(0x0ad02000ULL, 4U);
     g_assert_cmphex(readl(0x0ad02000ULL), ==, 0xc0000004U);
+    /*
+     * Stage 70 CAMCC exact classification (camcc-kona.c):
+     * cam_cc_slow_ahb_clk_src RCG CMD 0x7058: ROOT_OFF
+     * bit31 = !ROOT_EN bit1, CMD_UPDATE bit0 self-clears
+     * (clk-rcg2.c); branch cam_cc_cpas_ahb_clk 0xc0f4
+     * CLK_OFF = !enable; negative BRANCH_HALT_DELAY
+     * cam_cc_core_ahb_clk 0xc150 is plain regfile.
+     */
+    g_assert_cmphex(readl(0x0ad07058ULL), ==, 0x80000000U);
+    writel(0x0ad07058ULL, 3U);
+    g_assert_cmphex(readl(0x0ad07058ULL), ==, 2U);
+    writel(0x0ad07058ULL, 0U);
+    g_assert_cmphex(readl(0x0ad07058ULL), ==, 0x80000000U);
+    g_assert_cmphex(readl(0x0ad0c0f4ULL), ==, 0x80000000U);
+    writel(0x0ad0c0f4ULL, 1U);
+    g_assert_cmphex(readl(0x0ad0c0f4ULL), ==, 1U);
+    writel(0x0ad0c150ULL, 0U);
+    g_assert_cmphex(readl(0x0ad0c150ULL), ==, 0U);
     /* GCC camera HF/SF AXI CBCR CLK_OFF follows enable. */
     g_assert_cmphex(readl(0x0010b02cULL), ==, 0x80000000U);
     writel(0x0010b02cULL, 1U);
@@ -2214,11 +2236,58 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x00110080ULL), ==, 1U);
     writel(0x00171018ULL, 0U);
     g_assert_cmphex(readl(0x00171018ULL), ==, 0x80000000U);
-    /* NPUCC RCG CMD update bit0 self-clears, no CLK_OFF. */
+    /*
+     * Stage 70: whole BRANCH_HALT class from gcc-kona.c,
+     * incl. the stage-69 stuck UFS phy clocks
+     * (unipro_core 0x7705c, axi 0x77010, aggre 0x770cc),
+     * pcie_wifi_clkref_en 0x8c004, ddrss_pcie_sf_tbu
+     * 0x8d058.  CLK_OFF follows enable, enable sticks.
+     */
+    g_assert_cmphex(readl(0x0017705cULL), ==, 0x80000000U);
+    writel(0x0017705cULL, 1U);
+    g_assert_cmphex(readl(0x0017705cULL), ==, 1U);
+    writel(0x0017705cULL, 0U);
+    g_assert_cmphex(readl(0x0017705cULL), ==, 0x80000000U);
+    writel(0x00177010ULL, 1U);
+    g_assert_cmphex(readl(0x00177010ULL), ==, 1U);
+    writel(0x001770ccULL, 0U);
+    g_assert_cmphex(readl(0x001770ccULL), ==, 0x80000000U);
+    writel(0x0018c004ULL, 1U);
+    g_assert_cmphex(readl(0x0018c004ULL), ==, 1U);
+    writel(0x0018d058ULL, 0U);
+    g_assert_cmphex(readl(0x0018d058ULL), ==, 0x80000000U);
+    /*
+     * Negative: BRANCH_HALT_DELAY (ufs_phy_rx_symbol_0
+     * 0x77020) and BRANCH_HALT_VOTED (pcie_0_mstr_axi
+     * halt 0x6b01c) are not CBCR-modelled: no CLK_OFF,
+     * bit0 self-clears like other GCC triggers.
+     */
+    writel(0x00177020ULL, 1U);
+    g_assert_cmphex(readl(0x00177020ULL), ==, 0U);
+    writel(0x0016b01cULL, 0U);
+    g_assert_cmphex(readl(0x0016b01cULL), ==, 0U);
+    /*
+     * NPUCC RCG CMD (npucc-kona.c npu_cc_lmh_clk_src
+     * 0x1060, npu_cc_xo_clk_src 0x1400): UPDATE bit0
+     * self-clears, ROOT_OFF bit31 = !ROOT_EN bit1
+     * (stage 70 exact classification, as CAMCC).
+     */
     writel(0x09981060ULL, 1U);
-    g_assert_cmphex(readl(0x09981060ULL), ==, 0U);
+    g_assert_cmphex(readl(0x09981060ULL), ==, 0x80000000U);
     writel(0x09981400ULL, 3U);
     g_assert_cmphex(readl(0x09981400ULL), ==, 2U);
+    /*
+     * VIDEOCC RCG video_cc_ahb_clk_src 0xbd4 same rule;
+     * branch video_cc_ahb_clk 0xe58 CLK_OFF = !enable;
+     * negative CFG_RCGR 0xbd8 plain regfile.
+     */
+    g_assert_cmphex(readl(0x0abf0bd4ULL), ==, 0x80000000U);
+    writel(0x0abf0bd4ULL, 3U);
+    g_assert_cmphex(readl(0x0abf0bd4ULL), ==, 2U);
+    writel(0x0abf0e58ULL, 1U);
+    g_assert_cmphex(readl(0x0abf0e58ULL), ==, 1U);
+    writel(0x0abf0bd8ULL, 0U);
+    g_assert_cmphex(readl(0x0abf0bd8ULL), ==, 0U);
     qtest_end();
 }
 

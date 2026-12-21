@@ -166,9 +166,11 @@ def launch(args, tag, extra, paused=True, gdb=True):
            "-machine",
            "r8q,stock-boot=on,stock-entry=0x1469b000,"
            "strict-validation=warn",
-           "-smp", "1", "-m", "8G",
+           "-smp", str(getattr(args, "smp", 1)), "-m", "8G",
            ] + ([] if getattr(args, "no_icount", False)
-                else ["-icount", f"shift={args.icount_shift},sleep=off"]) + [
+                else ["-icount",
+                      f"shift={args.icount_shift},"
+                      f"sleep={getattr(args, 'icount_sleep', 'off')}"]) + [
            "-kernel", os.path.join(args.ingredients, "bl/xbl.elf"),
            "-display", "none", "-serial", "none", "-monitor", "none",
            "-qmp", f"unix:{qmp_path},server,nowait",
@@ -424,9 +426,11 @@ def cmd_resume(args):
                             "info registers"})["return"]
             qmp.cmd("cont")
             m = re.search(r"PC=([0-9a-f]+)", regs)
+            lr = re.search(r"X30=([0-9a-f]+)", regs)
             max_ts = max((x[0] for x in lines), default=0)
             print(f"[{time.time()-t0:.0f}s] sample "
                   f"pc={m.group(1) if m else '?'} "
+                  f"lr={lr.group(1) if lr else '?'} "
                   f"log_lines={len(lines)} max_ts={max_ts:.1f}",
                   flush=True)
             if any("Kernel panic" in x[3] for x in lines):
@@ -480,6 +484,12 @@ def main():
                     help="resume sec_log poll seconds")
     ap.add_argument("--no-icount", action="store_true",
                     help="resume without icount (host-time clock)")
+    ap.add_argument("--smp", type=int, default=1,
+                    help="vCPU count (snapshot captured smp=1; "
+                         "resume with more is a compat probe)")
+    ap.add_argument("--icount-sleep", choices=["on", "off"],
+                    default="off",
+                    help="icount sleep= (stage 70 variant probe)")
     ap.add_argument("--no-breakpoints", action="store_true",
                     help="resume without init-boundary hw "
                          "breakpoints (stage 69)")

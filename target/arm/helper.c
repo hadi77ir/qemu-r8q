@@ -228,7 +228,21 @@ bool write_list_to_cpustate(ARMCPU *cpu)
                         "wrote 0x%" PRIx64 ", read 0x%" PRIx64,
                         ri->name, regidx, v,
                         read_raw_cp_reg(&cpu->env, ri));
-            ok = false;
+            /*
+             * PMCEIDn are read-only ID registers whose bits
+             * describe the PMU events this destination
+             * implements; the precise-icount instruction
+             * event (cpregs-pmu.c instructions_supported)
+             * exists only under -icount, so a snapshot
+             * captured with icount and resumed without it
+             * (r8q stage 70) carries one extra PMCEID0 bit.
+             * The destination value is the truthful one;
+             * tolerate the mismatch instead of failing
+             * cpu_post_load.
+             */
+            if (strncmp(ri->name, "PMCEID", 6) != 0) {
+                ok = false;
+            }
         }
     }
     return ok;

@@ -2446,3 +2446,65 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     hit; cap-5400 resume continues in scratch
     snap-resume69.out.  Next: that run's BP/comms
     verdict, then first-stage init.
+70. **Init-crawl diagnosis; exact GCC/CAMCC/VIDEOCC/
+    NPUCC clock classification; cam_cpas passes, new
+    stop cam_smmu_get_handle (2026-12-21)**: variant
+    resumes, cap 180 s, initcalls captured / guest t:
+    shift=8 (baseline) 67 / t=3673, shift=7 54,
+    sleep=on 45 (guest rate unchanged; sleep only
+    throttles idle warp), no-icount 31 / t=147
+    (real-time udelay/timeouts dominate), shift=9
+    sec_log never flushes (215 s, PC CNTVCT getter
+    lr 0xffffff800939283c; shift>=9 stall mechanism
+    unverified), smp=2 resume segfaults (snapshot is
+    smp=1).  Guest/wall ~27x at shift=8 is arithmetic
+    (256 ns/instr, ~106 MIPS icount TCG, lpj=76800
+    from CNTFRQ 19.2 MHz, __delay arch-counter
+    based); no variant beats shift=8, crawl is raw
+    instruction count on 1 vCPU, not one timeout.
+    No-icount load failure root-caused: PMCEID0
+    readback mismatch (precise-icount PMU event bit
+    in stream, absent without icount) failed
+    cpu_post_load; PMCEIDn mismatch now tolerated in
+    write_list_to_cpustate (destination ID value is
+    truthful), no-icount resume loads/runs.
+    GCC branch CBCR list is now the whole
+    BRANCH_HALT halt==enable class from Samsung
+    gcc-kona.c (68 offsets, incl. stuck
+    gcc_ufs_phy_unipro_core_clk 0x7705c; VOTED/
+    DELAY/SKIP excluded, no RCG/PLL/GDSC collision);
+    resume70/70b mean logs: zero "status stuck"
+    warnings.  That exposed the real blocker:
+    resume70 (cap 3600) panicked guest t=66613,
+    cam_cpas_node_tree_cleanup NULL+0x150 <-
+    cam_cpas_hw_probe, soc_enable_resources -EBUSY
+    because CAMCC "every offset >=0x5000 is CBCR"
+    misclassified RCG2 CMDs (cam_cc_slow_ahb_clk_src
+    cmd_rcgr 0x7058: CMD_UPDATE bit0 / ROOT_EN
+    bit1 / ROOT_OFF bit31, clk-rcg2.c; CBCR rule
+    made ROOT_OFF=!UPDATE, "rcg didn't turn on /
+    didn't update").  CAMCC/VIDEOCC/NPUCC now exact
+    per camcc/videocc/npucc-kona.c: branch CBCR
+    lists (65/4+3 firmware/28+1 firmware) and RCG
+    CMD lists (33/5/6, UPDATE self-clears, ROOT_OFF
+    = !ROOT_EN); firmware-observed VIDEOCC
+    0xbf8/0xd18/0xd98 + NPUCC 0x1004 stay CBCR
+    (kernel classification unverified).
+    Verified resume70b (CAMCC fix in, VIDEOCC fix
+    not yet): cam_cpas_dev_init_module returned 0
+    guest t=67394 (Camera Version 0.0.0 unsupported
+    warning, CPAS version register unmodelled),
+    595 initcalls captured, new exact stop panic
+    guest t=67408 wall 2900 s: NULL strcmp <-
+    cam_smmu_get_handle+0x78 after
+    cam_cdm_intf_init_module; free_initmem/init
+    NOT reached, bp_hits do_execve only.  Runner:
+    --smp/--icount-sleep probes, LR in PC samples.
+    qtest 34/34 (GCC/CAMCC/VIDEOCC/NPUCC CBCR+RCG
+    incl. DELAY/VOTED/CFG negatives; old GCC_CBCR
+    0x71004 ones-mask expectations corrected to
+    exact CBCR semantics).  Next: cam_smmu handle
+    name lookup (camera source not in sparse
+    checkout; fetch it), CPAS version register,
+    VIDEOCC-fix resume re-verify, then late
+    initcalls -> free_initmem.

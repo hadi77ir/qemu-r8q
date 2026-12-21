@@ -454,26 +454,339 @@ static hwaddr sm8250_gcc_cfg_gdscr(hwaddr offset)
 }
 
 /*
- * GCC branch CBCRs modelled with CLK_OFF = !enable
- * (Samsung gcc-kona.c clk_branch halt/enable regs,
- * BRANCH_HALT; clk-branch.c disable waits CLK_OFF).
- * Only offsets the stock kernel has been observed to
- * disable and warn "status stuck at 'on'" on: camera
- * HF/SF AXI (stage 67), UFS card/phy ICE core, USB3
- * prim/sec AXI, GPU SNOC DVM gfx (stage 69).  Other
- * GCC offsets keep plain regfile/self-clear semantics
- * (PLL update triggers etc.).
+ * GCC branch CBCRs modelled with CLK_OFF = !enable:
+ * every clk_branch in Samsung gcc-kona.c with
+ * halt_reg == enable_reg and halt_check == BRANCH_HALT
+ * (68 offsets; clk-branch.c clk_branch_wait polls
+ * BRANCH_CLK_OFF BIT(31) for 200 x udelay(1), then
+ * warns "status stuck at 'on'" and returns -EBUSY).
+ * Stages 67/69 listed only observed-disable offsets
+ * (camera HF/SF AXI, UFS ICE core, USB3 AXI, GPU SNOC
+ * DVM); stage-69 resume then warned on the unlisted
+ * UFS phy clocks (gcc_ufs_phy_unipro_core_clk 0x7705c,
+ * axi 0x77010, ahb 0x77018, phy_aux 0x7709c,
+ * aggre_ufs_phy_axi 0x770cc), pcie wifi/refgen and
+ * ddrss_pcie_sf_tbu -- each stuck disable burns the
+ * full 200-iteration poll on the single vCPU and
+ * returns -EBUSY to clock-gating kworkers, so list
+ * the whole BRANCH_HALT class from source instead of
+ * whack-a-mole.  Excluded by construction:
+ * BRANCH_HALT_VOTED (enable is a shared vote reg,
+ * disable does not wait), BRANCH_HALT_DELAY
+ * (udelay(10) only), BRANCH_HALT_SKIP.  No offset
+ * collides with a gcc-kona.c RCG2 cmd_reg, alpha-PLL
+ * or GDSC register (checked against source), so the
+ * enable-bit0-sticks exemption cannot break an RCG
+ * update poll.  Other GCC offsets keep plain
+ * regfile/self-clear semantics (PLL update triggers
+ * etc.).
  */
 static bool sm8250_gcc_branch_cbcr(hwaddr offset)
 {
     switch (offset) {
-    case 0xb02c:  /* gcc_camera_hf_axi_clk */
-    case 0xb030:  /* gcc_camera_sf_axi_clk */
-    case 0xf080:  /* gcc_aggre_usb3_prim_axi_clk */
+    case 0xb010: /* gcc_qmip_video_cvp_ahb_clk */
+    case 0xb014: /* gcc_qmip_video_vcodec_ahb_clk */
+    case 0xb018: /* gcc_qmip_camera_nrt_ahb_clk */
+    case 0xb01c: /* gcc_qmip_camera_rt_ahb_clk */
+    case 0xb020: /* gcc_qmip_disp_ahb_clk */
+    case 0xb024: /* gcc_video_axi0_clk */
+    case 0xb028: /* gcc_video_axi1_clk */
+    case 0xb02c: /* gcc_camera_hf_axi_clk */
+    case 0xb030: /* gcc_camera_sf_axi_clk */
+    case 0xb034: /* gcc_disp_hf_axi_clk */
+    case 0xb038: /* gcc_disp_sf_axi_clk */
+    case 0xf010: /* gcc_usb30_prim_master_clk */
+    case 0xf018: /* gcc_usb30_prim_sleep_clk */
+    case 0xf01c: /* gcc_usb30_prim_mock_utmi_clk */
+    case 0xf054: /* gcc_usb3_prim_phy_aux_clk */
+    case 0xf058: /* gcc_usb3_prim_phy_com_aux_clk */
+    case 0xf07c: /* gcc_cfg_noc_usb3_prim_axi_clk */
+    case 0xf080: /* gcc_aggre_usb3_prim_axi_clk */
+    case 0x10010: /* gcc_usb30_sec_master_clk */
+    case 0x10018: /* gcc_usb30_sec_sleep_clk */
+    case 0x1001c: /* gcc_usb30_sec_mock_utmi_clk */
+    case 0x10054: /* gcc_usb3_sec_phy_aux_clk */
+    case 0x10058: /* gcc_usb3_sec_phy_com_aux_clk */
+    case 0x1007c: /* gcc_cfg_noc_usb3_sec_axi_clk */
     case 0x10080: /* gcc_aggre_usb3_sec_axi_clk */
+    case 0x14004: /* gcc_sdcc2_apps_clk */
+    case 0x14008: /* gcc_sdcc2_ahb_clk */
+    case 0x16004: /* gcc_sdcc4_apps_clk */
+    case 0x16008: /* gcc_sdcc4_ahb_clk */
+    case 0x33004: /* gcc_pdm_ahb_clk */
+    case 0x33008: /* gcc_pdm_xo4_clk */
+    case 0x3300c: /* gcc_pdm2_clk */
+    case 0x36004: /* gcc_tsif_ahb_clk */
+    case 0x36008: /* gcc_tsif_ref_clk */
+    case 0x3600c: /* gcc_tsif_inactivity_timers_clk */
+    case 0x48004: /* gcc_cpuss_rbcpr_clk */
+    case 0x4818c: /* gcc_cpuss_dvm_bus_clk */
+    case 0x4d004: /* gcc_npu_cfg_ahb_clk */
+    case 0x64000: /* gcc_gp1_clk */
+    case 0x65000: /* gcc_gp2_clk */
+    case 0x66000: /* gcc_gp3_clk */
+    case 0x6f004: /* gcc_pcie_phy_aux_clk */
+    case 0x6f02c: /* gcc_pcie0_phy_refgen_clk */
+    case 0x6f030: /* gcc_pcie1_phy_refgen_clk */
+    case 0x6f034: /* gcc_pcie2_phy_refgen_clk */
+    case 0x71004: /* gcc_gpu_cfg_ahb_clk */
     case 0x71018: /* gcc_gpu_snoc_dvm_gfx_clk */
-    case 0x75064: /* gcc_ufs_card_ice_core_clk */
-    case 0x77064: /* gcc_ufs_phy_ice_core_clk */
+    case 0x73004: /* gcc_npu_bwmon_cfg_ahb_clk */
+    case 0x73008: /* gcc_npu_bwmon_axi_clk */
+    case 0x75010: /* gcc_ufs_card_axi_clk/gcc_ufs_card_axi_hw_ctl_clk */
+    case 0x75018: /* gcc_ufs_card_ahb_clk */
+    case 0x7505c: /* gcc_ufs_card_unipro_core_clk/gcc_ufs_card_unipro_core_hw_ctl_clk */
+    case 0x75064: /* gcc_ufs_card_ice_core_clk/gcc_ufs_card_ice_core_hw_ctl_clk */
+    case 0x7509c: /* gcc_ufs_card_phy_aux_clk/gcc_ufs_card_phy_aux_hw_ctl_clk */
+    case 0x750cc: /* gcc_aggre_ufs_card_axi_clk/gcc_aggre_ufs_card_axi_hw_ctl_clk */
+    case 0x77010: /* gcc_ufs_phy_axi_clk/gcc_ufs_phy_axi_hw_ctl_clk */
+    case 0x77018: /* gcc_ufs_phy_ahb_clk */
+    case 0x7705c: /* gcc_ufs_phy_unipro_core_clk/gcc_ufs_phy_unipro_core_hw_ctl_clk */
+    case 0x77064: /* gcc_ufs_phy_ice_core_clk/gcc_ufs_phy_ice_core_hw_ctl_clk */
+    case 0x7709c: /* gcc_ufs_phy_phy_aux_clk/gcc_ufs_phy_phy_aux_hw_ctl_clk */
+    case 0x770cc: /* gcc_aggre_ufs_phy_axi_clk/gcc_aggre_ufs_phy_axi_hw_ctl_clk */
+    case 0x8c000: /* gcc_ufs_1x_clkref_en */
+    case 0x8c004: /* gcc_pcie_wifi_clkref_en */
+    case 0x8c008: /* gcc_pcie_wigig_clkref_en */
+    case 0x8c00c: /* gcc_pcie_mdm_clkref_en */
+    case 0x8c010: /* gcc_usb3_sec_clkref_en */
+    case 0x8c014: /* gcc_gpu_iref_en */
+    case 0x8d058: /* gcc_ddrss_pcie_sf_tbu_clk */
+        return true;
+    default:
+        return false;
+    }
+}
+
+
+/*
+ * CAMCC branch CBCRs / RCG2 CMD registers, exact
+ * classification from Samsung camcc-kona.c (stage 70):
+ * 65 clk_branch halt==enable BRANCH_HALT offsets and
+ * 33 clk_rcg2 cmd_rcgr offsets, no overlap.  The old
+ * "every CAMCC offset >= 0x5000 is a branch CBCR"
+ * rule misclassified RCG CMDs: clk-rcg2.c
+ * CMD_UPDATE BIT(0) / CMD_ROOT_EN BIT(1) /
+ * CMD_ROOT_OFF BIT(31), is_enabled polls ROOT_OFF
+ * clear and update_config polls UPDATE clear, but
+ * CBCR semantics made ROOT_OFF = !UPDATE, so
+ * cam_cc_slow_ahb_clk_src (0x7058) enable warned
+ * "rcg didn't turn on" / "didn't update its
+ * configuration", cam_cpas soc_enable_resources
+ * failed -EBUSY and the error path NULL-derefed in
+ * cam_cpas_node_tree_cleanup (resume70 panic,
+ * guest t=66613).  RCG CMD: UPDATE self-clears
+ * (ack_write), ROOT_OFF follows !ROOT_EN.
+ * BRANCH_HALT_DELAY cam_cc_core_ahb_clk 0xc150
+ * excluded (udelay only, plain regfile).
+ */
+static bool sm8250_camcc_branch_cbcr(hwaddr offset)
+{
+    switch (offset) {
+    case 0x5018: /* cam_cc_mclk0_clk */
+    case 0x5034: /* cam_cc_mclk1_clk */
+    case 0x5050: /* cam_cc_mclk2_clk */
+    case 0x506c: /* cam_cc_mclk3_clk */
+    case 0x5088: /* cam_cc_mclk4_clk */
+    case 0x50a4: /* cam_cc_mclk5_clk */
+    case 0x50c0: /* cam_cc_mclk6_clk */
+    case 0x6018: /* cam_cc_csi0phytimer_clk */
+    case 0x601c: /* cam_cc_csiphy0_clk */
+    case 0x6038: /* cam_cc_csi1phytimer_clk */
+    case 0x603c: /* cam_cc_csiphy1_clk */
+    case 0x6058: /* cam_cc_csi2phytimer_clk */
+    case 0x605c: /* cam_cc_csiphy2_clk */
+    case 0x6078: /* cam_cc_csi3phytimer_clk */
+    case 0x607c: /* cam_cc_csiphy3_clk */
+    case 0x6098: /* cam_cc_csi4phytimer_clk */
+    case 0x609c: /* cam_cc_csiphy4_clk */
+    case 0x60b8: /* cam_cc_csi5phytimer_clk */
+    case 0x60bc: /* cam_cc_csiphy5_clk */
+    case 0x7028: /* cam_cc_bps_clk */
+    case 0x7038: /* cam_cc_bps_axi_clk */
+    case 0x7054: /* cam_cc_bps_areg_clk */
+    case 0x7070: /* cam_cc_bps_ahb_clk */
+    case 0x8028: /* cam_cc_ipe_0_clk */
+    case 0x8038: /* cam_cc_ipe_0_axi_clk */
+    case 0x803c: /* cam_cc_ipe_0_areg_clk */
+    case 0x8040: /* cam_cc_ipe_0_ahb_clk */
+    case 0x9014: /* cam_cc_sbi_clk */
+    case 0x9034: /* cam_cc_sbi_csid_clk */
+    case 0x9038: /* cam_cc_sbi_cphy_rx_clk */
+    case 0x903c: /* cam_cc_sbi_axi_clk */
+    case 0x9040: /* cam_cc_sbi_ahb_clk */
+    case 0x9044: /* cam_cc_sbi_ife_0_clk */
+    case 0x9048: /* cam_cc_sbi_ife_1_clk */
+    case 0xa028: /* cam_cc_ife_0_clk */
+    case 0xa030: /* cam_cc_ife_0_areg_clk */
+    case 0xa03c: /* cam_cc_ife_0_dsp_clk */
+    case 0xa058: /* cam_cc_ife_0_csid_clk */
+    case 0xa080: /* cam_cc_ife_0_cphy_rx_clk */
+    case 0xa084: /* cam_cc_ife_0_axi_clk */
+    case 0xa088: /* cam_cc_ife_0_ahb_clk */
+    case 0xb028: /* cam_cc_ife_1_clk */
+    case 0xb030: /* cam_cc_ife_1_areg_clk */
+    case 0xb03c: /* cam_cc_ife_1_dsp_clk */
+    case 0xb058: /* cam_cc_ife_1_csid_clk */
+    case 0xb060: /* cam_cc_ife_1_cphy_rx_clk */
+    case 0xb064: /* cam_cc_ife_1_axi_clk */
+    case 0xb068: /* cam_cc_ife_1_ahb_clk */
+    case 0xc018: /* cam_cc_ife_lite_clk */
+    case 0xc034: /* cam_cc_ife_lite_csid_clk */
+    case 0xc03c: /* cam_cc_ife_lite_cphy_rx_clk */
+    case 0xc040: /* cam_cc_ife_lite_ahb_clk */
+    case 0xc044: /* cam_cc_ife_lite_axi_clk */
+    case 0xc060: /* cam_cc_jpeg_clk */
+    case 0xc08c: /* cam_cc_icp_clk */
+    case 0xc094: /* cam_cc_icp_ahb_clk */
+    case 0xc0b0: /* cam_cc_fd_core_clk */
+    case 0xc0b8: /* cam_cc_fd_core_uar_clk */
+    case 0xc0d4: /* cam_cc_cci_0_clk */
+    case 0xc0f0: /* cam_cc_cci_1_clk */
+    case 0xc0f4: /* cam_cc_cpas_ahb_clk */
+    case 0xc114: /* cam_cc_camnoc_axi_clk */
+    case 0xc11c: /* cam_cc_camnoc_dcd_xo_clk */
+    case 0xc16c: /* cam_cc_gdsc_clk */
+    case 0xc188: /* cam_cc_sleep_clk */
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool sm8250_camcc_rcg_cmd(hwaddr offset)
+{
+    switch (offset) {
+    case 0x5000: /* cam_cc_mclk0_clk_src */
+    case 0x501c: /* cam_cc_mclk1_clk_src */
+    case 0x5038: /* cam_cc_mclk2_clk_src */
+    case 0x5054: /* cam_cc_mclk3_clk_src */
+    case 0x5070: /* cam_cc_mclk4_clk_src */
+    case 0x508c: /* cam_cc_mclk5_clk_src */
+    case 0x50a8: /* cam_cc_mclk6_clk_src */
+    case 0x6000: /* cam_cc_csi0phytimer_clk_src */
+    case 0x6020: /* cam_cc_csi1phytimer_clk_src */
+    case 0x6040: /* cam_cc_csi2phytimer_clk_src */
+    case 0x6060: /* cam_cc_csi3phytimer_clk_src */
+    case 0x6080: /* cam_cc_csi4phytimer_clk_src */
+    case 0x60a0: /* cam_cc_csi5phytimer_clk_src */
+    case 0x7010: /* cam_cc_bps_clk_src */
+    case 0x703c: /* cam_cc_fast_ahb_clk_src */
+    case 0x7058: /* cam_cc_slow_ahb_clk_src */
+    case 0x8010: /* cam_cc_ipe_0_clk_src */
+    case 0x901c: /* cam_cc_sbi_csid_clk_src */
+    case 0xa010: /* cam_cc_ife_0_clk_src */
+    case 0xa040: /* cam_cc_ife_0_csid_clk_src */
+    case 0xa068: /* cam_cc_cphy_rx_clk_src */
+    case 0xb010: /* cam_cc_ife_1_clk_src */
+    case 0xb040: /* cam_cc_ife_1_csid_clk_src */
+    case 0xc000: /* cam_cc_ife_lite_clk_src */
+    case 0xc01c: /* cam_cc_ife_lite_csid_clk_src */
+    case 0xc048: /* cam_cc_jpeg_clk_src */
+    case 0xc074: /* cam_cc_icp_clk_src */
+    case 0xc098: /* cam_cc_fd_core_clk_src */
+    case 0xc0bc: /* cam_cc_cci_0_clk_src */
+    case 0xc0d8: /* cam_cc_cci_1_clk_src */
+    case 0xc0f8: /* cam_cc_camnoc_axi_clk_src */
+    case 0xc154: /* cam_cc_xo_clk_src */
+    case 0xc170: /* cam_cc_sleep_clk_src */
+        return true;
+    default:
+        return false;
+    }
+}
+
+
+/*
+ * VIDEOCC/NPUCC branch CBCRs / RCG2 CMDs, exact
+ * classification from Samsung videocc-kona.c /
+ * npucc-kona.c (stage 70, same misclassification as
+ * CAMCC: resume70 log "video_cc_ahb_clk_src: rcg
+ * didn't turn on" at cmd_rcgr 0xbd4 under the old
+ * every-offset-is-CBCR rule).  Firmware-observed
+ * CBCR offsets not in the kernel branch lists stay
+ * CBCR: VIDEOCC +0xd18/+0xbf8/+0xd98 and NPUCC
+ * +0x1004 (stage 55 ClockDxe descriptor/LMH poll;
+ * kernel classification of those offsets
+ * unverified).  RCG CMD semantics as CAMCC.
+ */
+static bool sm8250_videocc_branch_cbcr(hwaddr offset)
+{
+    switch (offset) {
+    case 0xc34: /* video_cc_mvs0c_clk */
+    case 0xe58: /* video_cc_ahb_clk */
+    case 0xeec: /* video_cc_xo_clk */
+    case 0xf10: /* video_cc_sleep_clk */
+    case 0xbf8: /* firmware descriptor, stage 55 */
+    case 0xd18: /* firmware descriptor, stage 55 */
+    case 0xd98: /* firmware descriptor, stage 55 */
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool sm8250_videocc_rcg_cmd(hwaddr offset)
+{
+    switch (offset) {
+    case 0xb94: /* video_cc_mvs0_clk_src */
+    case 0xbb4: /* video_cc_mvs1_clk_src */
+    case 0xbd4: /* video_cc_ahb_clk_src */
+    case 0xecc: /* video_cc_xo_clk_src */
+    case 0xef0: /* video_cc_sleep_clk_src */
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool sm8250_npucc_branch_cbcr(hwaddr offset)
+{
+    switch (offset) {
+    case 0x1030: /* npu_cc_core_clk */
+    case 0x1074: /* npu_cc_llm_clk */
+    case 0x1078: /* npu_cc_isense_clk */
+    case 0x107c: /* npu_cc_dpm_clk */
+    case 0x1090: /* npu_cc_llm_xo_clk */
+    case 0x1094: /* npu_cc_dpm_xo_clk */
+    case 0x1098: /* npu_cc_cal_hm0_cdc_clk */
+    case 0x109c: /* npu_cc_cal_hm0_dpm_ip_clk */
+    case 0x10a0: /* npu_cc_cal_hm0_perf_cnt_clk */
+    case 0x10a4: /* npu_cc_cal_hm1_cdc_clk */
+    case 0x10a8: /* npu_cc_cal_hm1_dpm_ip_clk */
+    case 0x10ac: /* npu_cc_cal_hm1_perf_cnt_clk */
+    case 0x10b0: /* npu_cc_noc_dma_clk */
+    case 0x10b8: /* npu_cc_noc_axi_clk */
+    case 0x10c0: /* npu_cc_noc_ahb_clk */
+    case 0x10d0: /* npu_cc_atb_clk */
+    case 0x10d8: /* npu_cc_bwmon_clk */
+    case 0x10dc: /* npu_cc_bto_core_clk */
+    case 0x10e0: /* npu_cc_rsc_xo_clk */
+    case 0x1110: /* npu_cc_cal_hm0_clk */
+    case 0x1150: /* npu_cc_cal_hm1_clk */
+    case 0x1214: /* npu_cc_dsp_ahbm_clk */
+    case 0x1218: /* npu_cc_dsp_bwmon_ahb_clk */
+    case 0x121c: /* npu_cc_dsp_axi_clk */
+    case 0x1224: /* npu_cc_dsp_bwmon_clk */
+    case 0x1234: /* npu_cc_dl_llm_clk */
+    case 0x1238: /* npu_cc_dl_dpm_clk */
+    case 0x1410: /* npu_cc_xo_clk */
+    case 0x1004: /* firmware LMH disable poll, stage 55 */
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool sm8250_npucc_rcg_cmd(hwaddr offset)
+{
+    switch (offset) {
+    case 0x28: /* npu_dsp_core_clk_src */
+    case 0x1010: /* npu_cc_core_clk_src */
+    case 0x1060: /* npu_cc_lmh_clk_src */
+    case 0x1100: /* npu_cc_cal_hm0_clk_src */
+    case 0x1140: /* npu_cc_cal_hm1_clk_src */
+    case 0x1400: /* npu_cc_xo_clk_src */
         return true;
     default:
         return false;
@@ -809,20 +1122,28 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000000U) |
               ((val & 1U) ? 0 : 0x80000000U);
+    } else if ((!strcmp(s->name, "sm8250-camcc") &&
+                sm8250_camcc_rcg_cmd(offset)) ||
+               (!strcmp(s->name, "sm8250-videocc") &&
+                sm8250_videocc_rcg_cmd(offset)) ||
+               (!strcmp(s->name, "sm8250-npucc") &&
+                sm8250_npucc_rcg_cmd(offset))) {
+        /* CAMCC/VIDEOCC/NPUCC RCG2 CMD: see helpers. */
+        val = s->regs ? s->regs[offset / 4] : 0;
+        val = (val & ~0x80000001U) |
+              ((val & 2U) ? 0 : 0x80000000U);
     } else if ((!strcmp(s->name, "sm8250-gpucc") &&
                 (offset == 0x100c || offset == 0x106c ||
                  offset == 0x2000 || offset == 0x2004)) ||
                (!strcmp(s->name, "sm8250-dispcc") &&
                 (offset == 0x2080 || offset == 0x3000 ||
                  offset == 0x10000)) ||
-               (((!strcmp(s->name, "sm8250-videocc") ||
-                  !strcmp(s->name, "sm8250-npucc")) &&
-                 offset != 0 && offset != 0x1000) ||
-                (!strcmp(s->name, "sm8250-camcc") &&
-                 offset >= 0x5000)) &&
-                /* NPUCC RCG CMDs, see ack_write. */
-                !(!strcmp(s->name, "sm8250-npucc") &&
-                  (offset == 0x1060 || offset == 0x1400))) {
+               (!strcmp(s->name, "sm8250-videocc") &&
+                sm8250_videocc_branch_cbcr(offset)) ||
+               (!strcmp(s->name, "sm8250-npucc") &&
+                sm8250_npucc_branch_cbcr(offset)) ||
+               (!strcmp(s->name, "sm8250-camcc") &&
+                sm8250_camcc_branch_cbcr(offset))) {
         /*
          * GPUCC branch CBCRs at +0x100c/+0x106c and the
          * GPU SMMU clock CBCR/CMD at +0x2000/+0x2004
@@ -2655,6 +2976,15 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 /* GCC PLL update trigger bit0 self-clears;
                  * GDSCR SW_COLLAPSE and camera AXI CBCR
                  * enable bit0 must stick (stage 67). */
+                s->regs[offset / 4] &= ~1U;
+            }
+            if ((!strcmp(s->name, "sm8250-camcc") &&
+                 sm8250_camcc_rcg_cmd(offset)) ||
+                (!strcmp(s->name, "sm8250-videocc") &&
+                 sm8250_videocc_rcg_cmd(offset)) ||
+                (!strcmp(s->name, "sm8250-npucc") &&
+                 sm8250_npucc_rcg_cmd(offset))) {
+                /* RCG2 CMD_UPDATE completes synchronously. */
                 s->regs[offset / 4] &= ~1U;
             }
             if (!strcmp(s->name, "sm8250-npucc") &&
