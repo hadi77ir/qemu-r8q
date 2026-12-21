@@ -21,6 +21,7 @@ it, and GitHub forks carry it.
   `drivers/clk/qcom`, `drivers/phy/qualcomm`,
   `drivers/soc/qcom`, `drivers/regulator`,
   `drivers/thermal/qcom`, `drivers/watchdog`,
+  `drivers/crypto/msm`, `drivers/bluetooth`,
   `include/dt-bindings`, `arch/arm64/boot/dts/vendor`,
   `arch/arm64/configs`. Widen with `git sparse-checkout add`
   as new blocks block; do not full-clone.
@@ -69,6 +70,27 @@ it, and GitHub forks carry it.
   That guest sequence is what our GDSC/PHY/UFS models must
   serve; ufshcd success on stock is still unverified
   (secdbg flush pending).
+- UFS identity/crypto (stage 65, same source): the ICE
+  region failure was not a second claimant driver.
+  `ufs_qcom_get_controller_revision` reads vendor
+  `REG_UFS_HW_VERSION` (+0xe4, major<<28); ours read 0, so
+  `hw_ver.major < 2` took the legacy path and ioremapped
+  resource[1] (ufs_ice 0x1d90000) as `dev_ref_clk_ctrl_mmio`,
+  and `ufshcd_crypto_qti_init_crypto` then failed
+  `devm_ioremap_resource` -16.  Major 3 also selects
+  QUNIPRO/QUNIPRO_CLK_GATING/SVS2 caps; major 2 would set
+  `UFSHCD_QUIRK_BROKEN_UFS_HCI_VERSION` and report HCI 2.0.
+  HCI `VER` (+0x08) must be a version the 4.19 driver knows
+  (ufshci.h up to 3.0); generic QEMU 0x410 logged "invalid
+  UFS version".  Crypto init is unconditional in
+  `ufshcd_init` and `ufshcd_hba_init_crypto_qti_spec`
+  returns -ENODEV unless CAP.CS (MASK_CRYPTO_SUPPORT) is
+  set, then reads CCAP/CRYPTOCAP; `crypto_qti_init_crypto`
+  (drivers/soc/qcom/crypto-qti-common.c) rejects ICE
+  version major < 3 at ICE+0x08.  Modelled: HW_VERSION
+  3.0.0, VER 0x210, CAP.CS, CCAP/CRYPTOCAP, vendor-reg
+  storage, ICE window with version 3.1.0 -- minor/step and
+  cap/keyslot counts labelled unverified in code.
 
 ## Rule going forward
 

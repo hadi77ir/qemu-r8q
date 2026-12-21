@@ -2794,6 +2794,19 @@ static void sm8250_ack_apply_presets(Sm8250AckState *s)
          */
         s->regs[0] = 0x50000000U;
     }
+    if (s->regs && s->name && !strcmp(s->name, "sm8250-ufs-ice")) {
+        /*
+         * ICE version at +0x08 (crypto-qti-ice-regs.h
+         * ICE_REGS_VERSION, major<<24 | minor<<16 | step):
+         * crypto_qti_init_crypto -> ice_check_version rejects
+         * major < 3 (ICE_CORE_CURRENT_MAJOR_VERSION) with
+         * -ENODEV, failing ufshcd probe.  Preset 3.1.0; exact
+         * silicon minor/step unverified (fuse-setting check
+         * at +0x10 reads 0 = not blown, correct either way).
+         * Guest writes replace it.
+         */
+        s->regs[0x08 / 4] = (3U << 24) | (1U << 16);
+    }
     if (s->regs && s->name && !strcmp(s->name, "sm8250-pimem")) {
         /*
          * Pimem protected-range end, PBL-configured on
@@ -3466,6 +3479,18 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         DeviceState *ufs = qdev_new("sysbus-ufs");
 
         ufs->id = g_strdup("ufs0");
+        /*
+         * Kona UFS controller identity (Samsung 4.19
+         * ufs-qcom.c/h): HW_VERSION major 3 (v3.0.0+ clock
+         * gating/SVS2 caps, AH8_CFG added in 3.0.0; minor/step
+         * unverified) and HCI version 2.1 (UFS 3.1 era; the
+         * generic QEMU 4.1 value 0x410 made the stock kernel
+         * log "invalid UFS version 0x410", and HW_VERSION
+         * reading 0 made it claim the ICE window as
+         * dev_ref_clk_ctrl so crypto init failed -16).
+         */
+        qdev_prop_set_uint32(ufs, "hci-version", 0x210);
+        qdev_prop_set_uint32(ufs, "qcom-hw-version", 3U << 28);
         if (s->secure) {
             /* PBL stub: boot ROM left UFS enabled (see ufs.c). */
             qdev_prop_set_bit(ufs, "pre-enabled", true);
@@ -3543,6 +3568,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     sm8250_ack_create(0x01fc0000, 0x10000, "sm8250-tcsr", 0, false);
     /* UFS PHY: SBL1 programs init table, polls +0xd80 ready bit0. */
     sm8250_ack_create(0x01d87000, 0xe00, "sm8250-ufs-phy", 1U, false);
+    /* UFS ICE ack is created last, see below. */
     /*
      * GCC: XBL_SEC clock init polls bit31 (PLL lock) at
      * 0x189004 only; SBL1 clock enable polls bit30 at the GCC
@@ -3974,6 +4000,19 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         sysbus_mmio_map_overlap(SYS_BUS_DEVICE(smmu_dev), 0,
                                 0x03da0000, 1);
     }
+
+    /*
+     * UFS ICE (inline crypto) at 0x1d90000/0x8000 (kona.dtsi
+     * ufsice@1d90000, ufshc reg[1] "ufs_ice"): version preset
+     * in ack_apply_presets.  Register storage only; no crypto
+     * data path (keys programmed here do not transform LUN
+     * data -- FBE keys would need a real ICE model).
+     * Created last among ACKs on purpose: vmstate section
+     * instance ids follow creation order, so appending keeps
+     * pre-stage-65 kernel-entry snapshots loadable (the new
+     * section is simply absent and presets stand).
+     */
+    sm8250_ack_create(0x01d90000, 0x8000, "sm8250-ufs-ice", 0, false);
 
     /* Everything else on the SoC: log, don't abort. */
     for (i = 0; i < ARRAY_SIZE(sm8250_unimp); i++) {

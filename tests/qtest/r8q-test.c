@@ -573,7 +573,27 @@ static void do_test_sysbus_ufs(bool sync_completion)
     g_assert_cmpuint(FIELD_EX32(cap, CAP, NUTRS), ==, 31);
     g_assert_cmpuint(FIELD_EX32(cap, CAP, NUTMRS), ==, 7);
     g_assert_cmpuint(FIELD_EX32(cap, CAP, 64AS), ==, 1);
-    g_assert_cmphex(ufs_rreg(A_VER), ==, 0x410);
+    /* Kona identity: HCI 2.1, crypto supported (CAP.CS). */
+    g_assert_cmphex(ufs_rreg(A_VER), ==, 0x210);
+    g_assert_cmpuint(FIELD_EX32(cap, CAP, CS), ==, 1);
+    /*
+     * Qualcomm vendor HW_VERSION (+0xe4, ufs-qcom.h): major 3.
+     * Reading 0 made the stock kernel claim the ICE window as
+     * dev_ref_clk_ctrl and crypto init fail -16 (stage 64).
+     * Read-only: writes ignored.  Vendor regs store (CFG1
+     * +0xdc RMW readback); CCAP/CRYPTOCAP preset, ICE version
+     * at 0x1d90008 major 3 (crypto-qti ice_check_version).
+     */
+    g_assert_cmphex(ufs_rreg(0xe4), ==, 3U << 28);
+    ufs_wreg(0xe4, 0);
+    g_assert_cmphex(ufs_rreg(0xe4), ==, 3U << 28);
+    ufs_wreg(0xdc, 1U << 26);
+    g_assert_cmphex(ufs_rreg(0xdc), ==, 1U << 26);
+    g_assert_cmphex(ufs_rreg(A_CCAP), ==,
+                    2 | (31 << 8) | (2 << 24));
+    g_assert_cmphex(ufs_rreg(0x104), ==, (8 << 8) | (1 << 16));
+    g_assert_cmphex(ufs_rreg(0x108), ==, (8 << 8) | (3 << 16));
+    g_assert_cmphex(readl(0x01d90008ULL), ==, (3U << 24) | (1U << 16));
 
     /*
      * Tail of the 0x3000 kona window decodes but is unimplemented:

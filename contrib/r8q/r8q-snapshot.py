@@ -28,10 +28,13 @@ Honest limits, by construction:
     preset resume is SPMI-broken by construction).  A snapshot
     captured before a vmstate change does not load on the new
     binary; recapture.
-  * icount shift must be 8, the cold-boot value.  Shift=10
-    (stage 61-63 default) resumes but the kernel never flushes
-    sec_log in 1115 s wall (stage 64); shift=8 flushes within
-    the first sample.  Guest time races ~28x wall even at
+  * icount shift: capture 10, resume 8 (the defaults).
+    Shift=10 resume never flushes sec_log in 1115 s wall
+    (stage 64); shift=8 flushes within the first sample.
+    Shift=8 capture instead crawls: SBL1 timer delay loops
+    take 4x the instructions, PC pinned at 0x1482d1b0 for
+    >900 s wall (stage 65, clean tree too -- not a model
+    regression).  Guest time races ~28x wall even at
     shift=8, and the TSENS dump floods 98% of the sec_log ring,
     so resume polls every 5 s and accumulates non-noise lines
     to scratch/snap-resume.mean.txt before they are overwritten.
@@ -410,9 +413,9 @@ def main():
     ap.add_argument("--gdb-port", type=int, default=14721)
     ap.add_argument("--cap", type=int, default=7000,
                     help="wall cap seconds (capture needs ~1500)")
-    ap.add_argument("--icount-shift", type=int, default=8,
-                    help="cold-boot value; shift=10 kernel "
-                         "never flushes sec_log (stage 64)")
+    ap.add_argument("--icount-shift", type=int, default=None,
+                    help="default: capture 10, resume/verify 8 "
+                         "(stage 64/65)")
     ap.add_argument("--poll", type=int, default=5,
                     help="resume sec_log poll seconds")
     ap.add_argument("--no-icount", action="store_true",
@@ -420,6 +423,8 @@ def main():
     ap.add_argument("--after-init", type=int, default=300,
                     help="resume: seconds to observe after init")
     args = ap.parse_args()
+    if args.icount_shift is None:
+        args.icount_shift = 10 if args.mode == "capture" else 8
     os.makedirs(args.scratch, exist_ok=True)
     {"capture": cmd_capture, "resume": cmd_resume,
      "verify": cmd_verify}[args.mode](args)

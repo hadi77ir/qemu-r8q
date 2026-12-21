@@ -2292,3 +2292,51 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     claimant (Samsung ufs-qcom crypto init vs DT
     reg-names ufs_ice), UFS version register, null
     initcall after btfm_slim.
+65. **UFS identity/crypto from Samsung source; ufshcd
+    probe passes, LUNs scanned (2026-12-21)**: the ICE
+    region claimant was ufshcd itself.  Samsung 4.19
+    ufs-qcom.c: `ufs_qcom_get_controller_revision` reads
+    vendor REG_UFS_HW_VERSION (+0xe4, major<<28); ours
+    read 0, so hw_ver.major<2 took the legacy path and
+    ioremapped resource[1] (ufs_ice 0x1d90000) as
+    dev_ref_clk_ctrl_mmio, and ufshcd_crypto_qti then
+    failed devm_ioremap_resource -16.  Fix, all cited
+    in code: sysbus-ufs properties hci-version=0x210
+    (generic 0x410 was the "invalid UFS version" --
+    4.19 ufshci.h knows up to 3.0) and
+    qcom-hw-version=3<<28 (major 3: QUNIPRO/clock-
+    gating/SVS2 caps; minor/step unverified); CAP.CS
+    set (crypto init is unconditional and qti spec
+    returns -ENODEV without it), CCAP/CRYPTOCAP
+    presets (2 caps AES-XTS 128/256, 32 keyslots,
+    config array +0x200; counts unverified), vendor
+    regs +0xc0..+0xfc (except HW_VERSION) and crypto
+    cfg +0x200..+0x2ff as plain storage; ICE ack
+    window 0x1d90000/0x8000 with version +0x08 =
+    3.1.0 (crypto-qti-common.c ice_check_version
+    rejects major<3; minor/step unverified), created
+    last among ACKs so pre-65 snapshots still load.
+    Identity regs re-applied in UFS post_load: first
+    resume proved the restored regfile resurrects the
+    old VER/HW_VERSION/CAP.CS (same -16).  Runner:
+    icount default capture=10/resume=8 (shift=8
+    capture pins PC at SBL1 0x1482d1b0 >900 s, clean
+    tree too; shift=9 resume never flushes sec_log).
+    Verified resume (2331 s wall, cap 2600): no
+    invalid-version, no region claim, scsi host0,
+    HW_RESET, link gear1, device desc UFS spec
+    0x0410, reinit, LUNs 0-3 + well-known scanned as
+    sda-sdd.  Kernel to 429 initcalls, then the same
+    null-pc panic after btfm_slim_init (t=54807, all
+    regs zero, pstate 0x5); init/userspace not
+    reached.  Next: null initcall after btfm_slim
+    (btfm_slim_codec/slave have no module_init; next
+    device_initcalls are drivers/Makefile after
+    bluetooth/ -- accessibility/edac/opp/cpufreq/
+    cpuidle/mmc), first-stage init once past it.
+    qtest 34/34 (identity assertions incl. HW_VERSION
+    read-only negative).
+    Caveat: cold capture currently assert-loops in
+    SBL1 clock init (PC 0x1482d1b0) on clean stage-64
+    tree too, since host restart; snapshot resume is
+    the working path, recapture owed once diagnosed.

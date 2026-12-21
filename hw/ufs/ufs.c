@@ -1094,6 +1094,22 @@ static void ufs_write_reg(UfsHc *u, hwaddr offset, uint32_t data, unsigned size)
         trace_ufs_err_unsupport_register_offset(offset);
         break;
     default:
+        if (u->params.qcom_hw_version &&
+            offset + 4 <= sizeof(u->reg) &&
+            ((offset >= 0xc0 && offset < 0x100 && offset != 0xe4) ||
+             (offset >= 0x200 && offset < 0x300))) {
+            /*
+             * Qualcomm vendor regs (+0xc0..+0xfc, ufs-qcom.h;
+             * HW_VERSION +0xe4 read-only) and the crypto config
+             * array (+0x200, CCAP config_array_ptr 2): plain
+             * storage, RMW must read back (CFG1 dev_ref_clk
+             * BIT(26), CFG2 clock-gating enables, SYS1CLK_1US).
+             * No side effects modelled; link/crypto data path
+             * does not consume them in this model.
+             */
+            ((uint32_t *)&u->reg)[offset / 4] = data;
+            break;
+        }
         trace_ufs_err_invalid_register_offset(offset);
         break;
     }
@@ -2921,6 +2937,45 @@ static void ufs_wb_init(UfsHc *u)
     wb->pinned_total_written_bytes = 0;
 }
 
+/*
+ * Controller identity registers: read-only to the guest, so
+ * re-applying them in post_load is safe and keeps snapshots
+ * captured before an identity change (stage 65) honest --
+ * the restored regfile otherwise resurrects the old VER /
+ * HW_VERSION / CAP.CS the stock kernel already rejected.
+ */
+static void ufs_apply_identity(UfsHc *u)
+{
+    u->reg.ver = u->params.hci_version ? u->params.hci_version
+                                       : UFS_SPEC_VER;
+    u->reg.cap = FIELD_DP32(u->reg.cap, CAP, CS,
+                            u->params.qcom_hw_version != 0);
+    if (u->params.qcom_hw_version) {
+        /*
+         * Qualcomm vendor block (Samsung 4.19 ufs-qcom.h):
+         * REG_UFS_HW_VERSION at +0xe4 is rsvd8[9] in the generic
+         * register file (vendor regs +0xc0..+0xfc).  The driver
+         * keys its whole quirk/capability set off hw_ver.major
+         * (ufs_qcom_get_controller_revision): reading 0 made it
+         * take the pre-v2 path, ioremap resource[1] (the ICE
+         * window 0x1d90000) as dev_ref_clk_ctrl, and the later
+         * crypto init then failed "can't request region" -16.
+         * Crypto caps (ufshci.h CCAP +0x100, CRYPTOCAP +0x104):
+         * 2 caps (AES-XTS 128/256, 4 KiB data unit), 32 keyslots
+         * (config_count 31), config array at 0x200.  Exact
+         * silicon cap/keyslot counts unverified; decode-accepted
+         * values the qti crypto init requires (CAP.CS set, CCAP
+         * non-zero, config array at ptr 2 = +0x200 in-regfile).
+         */
+        u->reg.rsvd8[9] = u->params.qcom_hw_version;
+        u->reg.ccap = 2 | (31 << 8) | (2 << 24);
+        /* CRYPTOCAP[0..1]: alg AES-XTS(0), sdus_mask 8 (4 KiB),
+         * key_size 128(1)/256(3) -- rsvd9[0..1] at +0x104. */
+        u->reg.rsvd9[0] = (8 << 8) | (1 << 16);
+        u->reg.rsvd9[1] = (8 << 8) | (3 << 16);
+    }
+}
+
 static void ufs_init_hc(UfsHc *u)
 {
     uint32_t cap = 0;
@@ -2943,7 +2998,7 @@ static void ufs_init_hc(UfsHc *u)
     cap = FIELD_DP32(cap, CAP, 64AS, 1);
     cap = FIELD_DP32(cap, CAP, OODDS, 0);
     cap = FIELD_DP32(cap, CAP, UICDMETMS, 0);
-    cap = FIELD_DP32(cap, CAP, CS, 0);
+    cap = FIELD_DP32(cap, CAP, CS, u->params.qcom_hw_version != 0);
     cap = FIELD_DP32(cap, CAP, LSDBS, 0);
     cap = FIELD_DP32(cap, CAP, MCQS, u->params.mcq);
     u->reg.cap = cap;
@@ -2967,7 +3022,7 @@ static void ufs_init_hc(UfsHc *u)
             u->mcq_reg[i].cqisao = addr + sizeof(UfsMcqCqReg);
         }
     }
-    u->reg.ver = UFS_SPEC_VER;
+    ufs_apply_identity(u);
     if (u->params.pre_enabled) {
         /*
          * Boot ROM already enabled the controller and brought the
@@ -3246,6 +3301,7 @@ static int ufs_hc_post_load(void *opaque, int version_id)
     int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL_RT);
 
     /* Re-derive host-side runtime state around the restored data. */
+    ufs_apply_identity(u);
     timer_mod(&u->idle_timer, now + UFS_IDLE_TIMER_TICK);
     if (u->irq) {
         qemu_set_irq(u->irq, !!(u->reg.is & u->reg.ie &

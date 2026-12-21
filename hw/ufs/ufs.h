@@ -117,6 +117,22 @@ typedef struct UfsParams {
      * CPU throttling; off by default, normal async completion.
      */
     bool sync_completion;
+    /*
+     * UFSHCI version register (VER, +0x08) override; 0 keeps the
+     * generic QEMU spec version.  An SoC wrapper whose guest
+     * driver predates that spec sets the version its silicon
+     * reports (SM8250: 0x210, HCI 2.1 -- see sm8250.c).
+     */
+    uint32_t hci_version;
+    /*
+     * Qualcomm vendor HW_VERSION register (+0xe4, ufs-qcom.h
+     * REG_UFS_HW_VERSION: major<<28 | minor<<16 | step); 0 = not
+     * a Qualcomm controller.  Non-zero also enables the vendor
+     * register block (+0xc0..+0xfc storage, HW_VERSION read-only)
+     * and the inline-crypto capability surface (CAP.CS, CCAP,
+     * CRYPTOCAP) the qcom driver requires before it will probe.
+     */
+    uint32_t qcom_hw_version;
 } UfsParams;
 
 /*
@@ -367,7 +383,11 @@ static inline bool is_wlun(uint8_t lun)
                        0x100),                                            \
     DEFINE_PROP_BOOL("pre-enabled", _state, hc.params.pre_enabled, false), \
     DEFINE_PROP_BOOL("sync-completion", _state,                           \
-                     hc.params.sync_completion, false),
+                     hc.params.sync_completion, false),                   \
+    DEFINE_PROP_UINT32("hci-version", _state,                             \
+                       hc.params.hci_version, 0),                         \
+    DEFINE_PROP_UINT32("qcom-hw-version", _state,                         \
+                       hc.params.qcom_hw_version, 0),
 
 /*
  * Common realize/unrealize/class-init for the wrappers.  The wrapper
