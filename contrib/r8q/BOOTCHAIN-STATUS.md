@@ -2370,3 +2370,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     cam_cpas probe failure path (Samsung cam-cpas source:
     regulator/clock/node-tree init order vs our ack
     windows at 0xac40000).  qtest 34/34.
+67. **CAMCC PLL latch + GCC camera AXI CLK_OFF; cam_cpas
+    panic gone (2026-12-21)**: stage-66 NULL deref was
+    downstream of clock failure, per Samsung source
+    (camcc-kona.c, clk-alpha-pll.c, gcc-kona.c,
+    clk-branch.c): cam_cc_pll0 lucid set_rate sets MODE
+    UPDATE (bit22) and with UPDATE_BYPASS (bit23)
+    requires ACK_LATCH (bit29); plain regfile read it
+    clear -> "PLL latch failed", set_rate -EINVAL,
+    cam_cpas soc_enable_resources -22, error-path NULL
+    deref in cam_cpas_node_tree_cleanup.  CAMCC PLL0-4
+    MODEs (0/0x1000/0x2000/0x3000/0x4000) now report
+    ACK_LATCH following UPDATE and LOCK_DET/ACTIVE
+    (bits31/30) following RESET_N (bit2); PLL blocks
+    below +0x5000 are plain regfile (L_VAL etc.), no
+    longer branch-CBCR CLK_OFF.  GCC camera HF/SF AXI
+    CBCRs (0xb02c/0xb030, BRANCH_HALT) report CLK_OFF
+    = !enable and enable bit0 sticks (exempt from GCC
+    self-clear), fixing disable "status stuck at 'on'".
+    qtest 34/34 (latch/lock/L_VAL/CBCR + negatives).
+    Verified resume (3802 s wall cap; first attempt
+    host-restart-killed at 3310 s just before cam_cpas):
+    guest t to 118711, far past stage-66 panic
+    t=89153, no cam_cpas/CAM-CPAS/panic lines, comms
+    kernel threads only -- init/userspace not yet
+    reached, no new exact stop (cap).  Next: longer
+    resume / late-initcall boundary pin, then
+    first-stage init.

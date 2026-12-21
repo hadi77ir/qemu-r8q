@@ -2175,7 +2175,31 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x0abf0d18ULL), ==, 0x80000000U);
     writel(0x0abf0bf8ULL, 1U);
     g_assert_cmphex(readl(0x0abf0bf8ULL), ==, 1U);
-    g_assert_cmphex(readl(0x0ad01004ULL), ==, 0x80000000U);
+    /* CAMCC PLL1 L_VAL (+0x1004) is plain regfile, not CBCR. */
+    writel(0x0ad01004ULL, 0x3eU);
+    g_assert_cmphex(readl(0x0ad01004ULL), ==, 0x3eU);
+    /* CAMCC PLL0 MODE: ACK_LATCH follows UPDATE (stage 67). */
+    g_assert_cmphex(readl(0x0ad00000ULL), ==, 0U);
+    writel(0x0ad00000ULL, (1U << 22) | (1U << 23));
+    g_assert_cmphex(readl(0x0ad00000ULL), ==,
+                    (1U << 22) | (1U << 23) | (1U << 29));
+    writel(0x0ad00000ULL, 0U);
+    g_assert_cmphex(readl(0x0ad00000ULL), ==, 0U);
+    /* LOCK_DET/ACTIVE follow RESET_N; negative: OUTCTRL alone. */
+    writel(0x0ad00000ULL, 7U);
+    g_assert_cmphex(readl(0x0ad00000ULL), ==, 0xc0000007U);
+    writel(0x0ad00000ULL, 1U);
+    g_assert_cmphex(readl(0x0ad00000ULL), ==, 1U);
+    writel(0x0ad02000ULL, 4U);
+    g_assert_cmphex(readl(0x0ad02000ULL), ==, 0xc0000004U);
+    /* GCC camera HF/SF AXI CBCR CLK_OFF follows enable. */
+    g_assert_cmphex(readl(0x0010b02cULL), ==, 0x80000000U);
+    writel(0x0010b02cULL, 1U);
+    g_assert_cmphex(readl(0x0010b02cULL), ==, 1U);
+    writel(0x0010b02cULL, 0U);
+    g_assert_cmphex(readl(0x0010b02cULL), ==, 0x80000000U);
+    writel(0x0010b030ULL, 1U);
+    g_assert_cmphex(readl(0x0010b030ULL), ==, 1U);
     /* NPUCC RCG CMD update bit0 self-clears, no CLK_OFF. */
     writel(0x09981060ULL, 1U);
     g_assert_cmphex(readl(0x09981060ULL), ==, 0U);

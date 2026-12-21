@@ -731,19 +731,67 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         uint32_t ctrl = s->regs ? s->regs[(offset - 4) / 4] : 0;
 
         val = (ctrl & 1U) ? 1U << ((ctrl >> 1) & 0x1fU) : 0;
+    } else if (!strcmp(s->name, "sm8250-camcc") &&
+               (offset == 0 || offset == 0x1000 || offset == 0x2000 ||
+                offset == 0x3000 || offset == 0x4000)) {
+        /*
+         * CAMCC alpha PLL MODEs (Samsung camcc-kona.c:
+         * cam_cc_pll0..4 offsets 0/0x1000/0x2000/0x3000/
+         * 0x4000, LUCID/ZONDA; clk-alpha-pll.c MODE bits:
+         * OUTCTRL 0, BYPASSNL 1, RESET_N 2, UPDATE 22,
+         * UPDATE_BYPASS 23, ACK_LATCH 29, ACTIVE 30,
+         * LOCK_DET 31).  Stage 66: cam_cpas probe set
+         * slow_ahb rate via cam_cc_pll0 lucid set_rate,
+         * which sets UPDATE and, with UPDATE_BYPASS set,
+         * requires ACK_LATCH -- plain regfile read it
+         * clear, "PLL latch failed", set_rate -EINVAL,
+         * soc_enable_resources -22, and the error path
+         * NULL-derefed in cam_cpas_node_tree_cleanup.
+         * Other side synchronously: ACK_LATCH follows
+         * UPDATE, LOCK_DET/ACTIVE follow RESET_N (enable
+         * sets BYPASSNL then RESET_N then polls LOCK;
+         * disable clears OUTCTRL/RESET_N/BYPASSNL).
+         * Guest bits honoured; rate effects nullified.
+         * PLL register blocks below +0x5000 are plain
+         * regfile, not branch CBCRs (L_VAL at +4 etc.).
+         */
+        val = s->regs ? s->regs[offset / 4] : 0;
+        val &= ~(0x20000000U | 0xc0000000U);
+        if (val & (1U << 22)) {
+            val |= 0x20000000U;
+        }
+        if (val & 4U) {
+            val |= 0xc0000000U;
+        }
+    } else if (s->is_gcc && (offset == 0xb02c || offset == 0xb030)) {
+        /*
+         * GCC camera HF/SF AXI branch CBCRs (Samsung
+         * gcc-kona.c gcc_camera_hf_axi_clk halt/enable
+         * 0xb02c, gcc_camera_sf_axi_clk 0xb030,
+         * BRANCH_HALT, clk_branch2_ops; clk-branch.c
+         * BRANCH_CLK_OFF BIT(31), disable waits CLK_OFF
+         * set).  Stage 66: plain regfile CLK_OFF never
+         * set, disable warned "status stuck at 'on'"
+         * -EBUSY in cam_cpas resource unwind.  CLK_OFF
+         * follows enable bit0 synchronously.
+         */
+        val = s->regs ? s->regs[offset / 4] : 0;
+        val = (val & ~0x80000000U) |
+              ((val & 1U) ? 0 : 0x80000000U);
     } else if ((!strcmp(s->name, "sm8250-gpucc") &&
                 (offset == 0x100c || offset == 0x106c ||
                  offset == 0x2000 || offset == 0x2004)) ||
                (!strcmp(s->name, "sm8250-dispcc") &&
                 (offset == 0x2080 || offset == 0x3000 ||
                  offset == 0x10000)) ||
-               ((!strcmp(s->name, "sm8250-camcc") ||
-                 !strcmp(s->name, "sm8250-videocc") ||
-                 !strcmp(s->name, "sm8250-npucc")) &&
-                offset != 0 && offset != 0x1000 &&
+               (((!strcmp(s->name, "sm8250-videocc") ||
+                  !strcmp(s->name, "sm8250-npucc")) &&
+                 offset != 0 && offset != 0x1000) ||
+                (!strcmp(s->name, "sm8250-camcc") &&
+                 offset >= 0x5000)) &&
                 /* NPUCC RCG CMDs, see ack_write. */
                 !(!strcmp(s->name, "sm8250-npucc") &&
-                  (offset == 0x1060 || offset == 0x1400)))) {
+                  (offset == 0x1060 || offset == 0x1400))) {
         /*
          * GPUCC branch CBCRs at +0x100c/+0x106c and the
          * GPU SMMU clock CBCR/CMD at +0x2000/+0x2004
@@ -2571,9 +2619,12 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         } else if (size == 4) {
             s->regs[offset / 4] = val;
             if (s->self_clear_bit0 &&
-                !(s->is_gcc && sm8250_gcc_gdscr(offset))) {
+                !(s->is_gcc && (sm8250_gcc_gdscr(offset) ||
+                                offset == 0xb02c ||
+                                offset == 0xb030))) {
                 /* GCC PLL update trigger bit0 self-clears;
-                 * GDSCR SW_COLLAPSE bit0 must stick. */
+                 * GDSCR SW_COLLAPSE and camera AXI CBCR
+                 * enable bit0 must stick (stage 67). */
                 s->regs[offset / 4] &= ~1U;
             }
             if (!strcmp(s->name, "sm8250-npucc") &&
