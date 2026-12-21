@@ -2397,3 +2397,25 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     reached, no new exact stop (cap).  Next: longer
     resume / late-initcall boundary pin, then
     first-stage init.
+68. **Longer resume, late-initcall boundary still unpinned
+    (2026-12-21)**: cap-9000 resume from kernel-entry
+    snapshot, host-restart-killed at 8181 s wall (first
+    attempt likewise killed at 2967 s / guest t=81562).
+    Guest t to 233086, far past stage-67 cap
+    (3802 s / t=118711), no panic, no "Freeing unused"
+    / "Run /init" captured, comms not sampled (kill
+    before cap) -- first-stage init/userspace NOT
+    verified.  Log surface is the limit: sec_log ring
+    saturates (log_lines plateau ~16622) under TSENS /
+    Long-Runnable / ufshcd-gating spam, initcall lines
+    after HID drivers (t~54535) evicted between polls,
+    so late-initcall progress cannot be pinned from
+    mean.txt.  Only non-spam cluster past t=60000:
+    gcc_ufs_phy_ice_core_clk status stuck at 'on'
+    WARNING clk-branch.c:98 t=141549 (kworker, UFS
+    clock gating; CBCR 0x40004000 ones-mask shape).
+    Next: pin boundary by breakpoint/comms sampling
+    rather than log (kernel_init_freeable/run_init_process
+    addresses from kallsyms), or suppress spam sources;
+    fix GCC UFS ICE core CBCR CLK_OFF like stage-67
+    camera AXI.  qtest unchanged 34/34 (no code change).
