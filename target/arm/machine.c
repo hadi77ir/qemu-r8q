@@ -1154,6 +1154,16 @@ static int cpu_post_load(void *opaque, int version_id)
     for (i = 0, v = 0; i < cpu->cpreg_array_len
              && v < cpu->cpreg_vmstate_array_len;) {
         if (cpu->cpreg_vmstate_indexes[v] > cpu->cpreg_indexes[i]) {
+            /*
+             * Missing register: use its reset value.  The values
+             * array is otherwise uninitialised heap, so retaining
+             * it would write garbage into the register (and fail
+             * readback for 32-bit-typed registers).
+             */
+            const ARMCPRegInfo *ri = get_arm_cp_reginfo(
+                cpu->cp_regs, kvm_to_cpreg_id(cpu->cpreg_indexes[i]));
+
+            cpu->cpreg_values[i] = ri ? ri->resetvalue : 0;
             handle_cpreg_missing_in_incoming_stream(cpu, cpu->cpreg_indexes[i++]);
             continue;
         }
@@ -1176,6 +1186,10 @@ static int cpu_post_load(void *opaque, int version_id)
      * in the input stream
      */
     for ( ; i < cpu->cpreg_array_len; i++) {
+        const ARMCPRegInfo *ri = get_arm_cp_reginfo(
+            cpu->cp_regs, kvm_to_cpreg_id(cpu->cpreg_indexes[i]));
+
+        cpu->cpreg_values[i] = ri ? ri->resetvalue : 0;
         handle_cpreg_missing_in_incoming_stream(cpu, cpu->cpreg_indexes[i]);
     }
     /*

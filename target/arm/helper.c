@@ -224,6 +224,10 @@ bool write_list_to_cpustate(ARMCPU *cpu)
          */
         write_raw_cp_reg(&cpu->env, ri, v);
         if (read_raw_cp_reg(&cpu->env, ri) != v) {
+            warn_report("cpreg %s (0x%x) migration readback mismatch: "
+                        "wrote 0x%" PRIx64 ", read 0x%" PRIx64,
+                        ri->name, regidx, v,
+                        read_raw_cp_reg(&cpu->env, ri));
             ok = false;
         }
     }
@@ -4658,28 +4662,67 @@ static void disr_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t val)
 }
 
 /*
- * Minimal RAS implementation with no Error Records.
- * Which means that all of the Error Record registers:
- *   ERXADDR_EL1
- *   ERXCTLR_EL1
- *   ERXFR_EL1
- *   ERXMISC0_EL1
- *   ERXMISC1_EL1
- *   ERXMISC2_EL1
- *   ERXMISC3_EL1
- *   ERXPFGCDN_EL1  (RASv1p1)
- *   ERXPFGCTL_EL1  (RASv1p1)
- *   ERXPFGF_EL1    (RASv1p1)
- *   ERXSTATUS_EL1
- * and
- *   ERRSELR_EL1
- * may generate UNDEFINED, which is the effect we get by not
- * listing them at all.
+ * Minimal RAS implementation with two Error Records.
  *
- * These registers have fine-grained trap bits, but UNDEF-to-EL1
- * is higher priority than FGT-to-EL2 so we do not need to list them
- * in order to check for an FGT.
+ * Cortex-A55/A76/A77 (and the Kryo 585 cores in SM8250, whose
+ * Samsung kryo_arm64_edac driver selects records 0 and 1
+ * unconditionally at probe: L1/L2 and L3) report
+ * ERRIDR_EL1.NUM == 2 and implement ERRSELR_EL1 plus the
+ * ERX*_EL1 selected-record registers.  Reporting NUM == 0
+ * with the ERX* registers UNDEFINED, as QEMU did before,
+ * makes that driver take an undefined-instruction exception
+ * on real-hardware-shaped software.  No error is ever
+ * recorded here, so ERXSTATUS_EL1 stays 0 (VALID clear) and
+ * ERXFR_EL1 feature bits are 0 (exact silicon values
+ * unverified).  ERXMISC2/3 and the RASv1p1 pseudofault
+ * registers remain UNDEFINED.
+ *
+ * Migration note: the cpreg vmstate carries the currently
+ * selected record's fields (fieldoffset points at record 0
+ * and raw_write restores there); the unselected record is
+ * not migrated.  Both records are zero until guest software
+ * programs them, so this only matters for migration after
+ * an EDAC driver has run.
  */
+static uint64_t *erx_field(CPUARMState *env, const ARMCPRegInfo *ri)
+{
+    int sel = env->cp15.errselr_el1 & 1;
+
+    if (ri->crm == 5) {
+        return ri->opc2 == 0 ? &env->cp15.erx[sel].misc0
+                             : &env->cp15.erx[sel].misc1;
+    }
+    switch (ri->opc2) {
+    case 1:
+        return &env->cp15.erx[sel].ctlr;
+    case 2:
+        return &env->cp15.erx[sel].status;
+    default:
+        return &env->cp15.erx[sel].addr;
+    }
+}
+
+static uint64_t erx_read(CPUARMState *env, const ARMCPRegInfo *ri)
+{
+    return *erx_field(env, ri);
+}
+
+static void erx_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                      uint64_t value)
+{
+    *erx_field(env, ri) = value;
+}
+
+/*
+ * ERRIDR_EL1 guest reads always report the two records, even
+ * when the raw storage holds 0 from a snapshot captured
+ * before the records existed (a CONST register would fail
+ * migration readback against such a stream).
+ */
+static uint64_t erridr_read(CPUARMState *env, const ARMCPRegInfo *ri)
+{
+    return env->cp15.erridr_el1 < 2 ? 2 : env->cp15.erridr_el1;
+}
 static const ARMCPRegInfo minimal_ras_reginfo[] = {
     { .name = "DISR_EL1", .state = ARM_CP_STATE_BOTH,
       .opc0 = 3, .opc1 = 0, .crn = 12, .crm = 1, .opc2 = 1,
@@ -4689,7 +4732,48 @@ static const ARMCPRegInfo minimal_ras_reginfo[] = {
       .opc0 = 3, .opc1 = 0, .crn = 5, .crm = 3, .opc2 = 0,
       .access = PL1_R, .accessfn = access_terr,
       .fgt = FGT_ERRIDR_EL1,
-      .type = ARM_CP_CONST, .resetvalue = 0 },
+      .fieldoffset = offsetof(CPUARMState, cp15.erridr_el1),
+      .readfn = erridr_read, .raw_readfn = raw_read,
+      .raw_writefn = raw_write, .resetvalue = 2 },
+    { .name = "ERRSELR_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 0, .crn = 5, .crm = 3, .opc2 = 1,
+      .access = PL1_RW, .accessfn = access_terr,
+      .fieldoffset = offsetof(CPUARMState, cp15.errselr_el1) },
+    { .name = "ERXFR_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 0, .crn = 5, .crm = 4, .opc2 = 0,
+      .access = PL1_R, .accessfn = access_terr,
+      .fieldoffset = offsetof(CPUARMState, cp15.erxfr_el1),
+      .resetvalue = 0 },
+    { .name = "ERXCTLR_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 0, .crn = 5, .crm = 4, .opc2 = 1,
+      .access = PL1_RW, .accessfn = access_terr,
+      .fieldoffset = offsetof(CPUARMState, cp15.erx[0].ctlr),
+      .readfn = erx_read, .writefn = erx_write,
+      .raw_readfn = raw_read, .raw_writefn = raw_write },
+    { .name = "ERXSTATUS_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 0, .crn = 5, .crm = 4, .opc2 = 2,
+      .access = PL1_RW, .accessfn = access_terr,
+      .fieldoffset = offsetof(CPUARMState, cp15.erx[0].status),
+      .readfn = erx_read, .writefn = erx_write,
+      .raw_readfn = raw_read, .raw_writefn = raw_write },
+    { .name = "ERXADDR_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 0, .crn = 5, .crm = 4, .opc2 = 3,
+      .access = PL1_RW, .accessfn = access_terr,
+      .fieldoffset = offsetof(CPUARMState, cp15.erx[0].addr),
+      .readfn = erx_read, .writefn = erx_write,
+      .raw_readfn = raw_read, .raw_writefn = raw_write },
+    { .name = "ERXMISC0_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 0, .crn = 5, .crm = 5, .opc2 = 0,
+      .access = PL1_RW, .accessfn = access_terr,
+      .fieldoffset = offsetof(CPUARMState, cp15.erx[0].misc0),
+      .readfn = erx_read, .writefn = erx_write,
+      .raw_readfn = raw_read, .raw_writefn = raw_write },
+    { .name = "ERXMISC1_EL1", .state = ARM_CP_STATE_AA64,
+      .opc0 = 3, .opc1 = 0, .crn = 5, .crm = 5, .opc2 = 1,
+      .access = PL1_RW, .accessfn = access_terr,
+      .fieldoffset = offsetof(CPUARMState, cp15.erx[0].misc1),
+      .readfn = erx_read, .writefn = erx_write,
+      .raw_readfn = raw_read, .raw_writefn = raw_write },
     { .name = "VDISR_EL2", .state = ARM_CP_STATE_BOTH,
       .opc0 = 3, .opc1 = 4, .crn = 12, .crm = 1, .opc2 = 1,
       .nv2_redirect_offset = 0x500,

@@ -555,6 +555,23 @@ typedef struct CPUArchState {
         uint64_t disr_el1;
         uint64_t vdisr_el2;
         uint64_t vsesr_el2;
+        /*
+         * Two RAS error records (ERRIDR_EL1.NUM == 2), as on
+         * Cortex-A55/A76/A77 and the Kryo 585 cores in SM8250:
+         * record 0 is the core L1/L2 record, record 1 the L3
+         * record.  Samsung's kryo_arm64_edac driver selects
+         * both unconditionally at probe.
+         */
+        uint64_t erridr_el1;
+        uint64_t errselr_el1;
+        uint64_t erxfr_el1;
+        struct {
+            uint64_t ctlr;
+            uint64_t status;
+            uint64_t addr;
+            uint64_t misc0;
+            uint64_t misc1;
+        } erx[2];
 
         /*
          * Fine-Grained Trap registers. We store these as arrays so the

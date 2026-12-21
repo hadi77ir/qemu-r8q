@@ -2340,3 +2340,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     SBL1 clock init (PC 0x1482d1b0) on clean stage-64
     tree too, since host restart; snapshot resume is
     the working path, recapture owed once diagnosed.
+66. **RAS error records; kryo EDAC probe passes, new stop
+    cam_cpas (2026-12-21)**: null-pc panic after
+    btfm_slim_init was the next device_initcall,
+    kryo_cpu_erp_init (drivers/Makefile bluetooth/ -> edac/;
+    Samsung kryo_arm64_edac.c probe unconditionally selects
+    RAS records 0/1 via ERRSELR_EL1 s3_0_c5_c3_1 and writes
+    ERXCTLR/ERXMISC0).  QEMU minimal RAS reported
+    ERRIDR_EL1.NUM=0 with ERX* UNDEFINED; Kryo 585 /
+    Cortex-A55/A76/A77 have two records (L1/L2 + L3,
+    A77 TRM ERRIDR=2).  Implemented ERRIDR=2, ERRSELR,
+    ERXFR (0, exact bits unverified), ERXCTLR/STATUS/ADDR/
+    MISC0/MISC1 per-record storage, access_terr traps;
+    STATUS stays 0 (no error recorded).  Migration:
+    ERRIDR raw storage + guest-read clamp so pre-66
+    snapshots (ERRIDR=0 in stream) load; cpu_post_load
+    missing-cpreg slots now take resetvalue instead of
+    uninitialised heap garbage (was failing readback);
+    write_list_to_cpustate warns naming the register on
+    readback mismatch.  Cold capture still assert-loops
+    SBL1 0x1482d1b0 (stage-65 caveat), resume is the path.
+    Verified resume (3098 s wall): btfm_slim_init t=76113,
+    kryo_cpu_erp_init returned 0 t=76203, kernel far past
+    stage-65 stop through audio/camera initcalls; new
+    exact stop NULL deref 0x150 in
+    cam_cpas_node_tree_cleanup <- cam_cpas_hw_probe
+    (t=89125, after "Dropping the link to regulator.79"),
+    panic.  Init/userspace not yet reached.  Next:
+    cam_cpas probe failure path (Samsung cam-cpas source:
+    regulator/clock/node-tree init order vs our ack
+    windows at 0xac40000).  qtest 34/34.
