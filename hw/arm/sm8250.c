@@ -453,6 +453,33 @@ static hwaddr sm8250_gcc_cfg_gdscr(hwaddr offset)
     }
 }
 
+/*
+ * GCC branch CBCRs modelled with CLK_OFF = !enable
+ * (Samsung gcc-kona.c clk_branch halt/enable regs,
+ * BRANCH_HALT; clk-branch.c disable waits CLK_OFF).
+ * Only offsets the stock kernel has been observed to
+ * disable and warn "status stuck at 'on'" on: camera
+ * HF/SF AXI (stage 67), UFS card/phy ICE core, USB3
+ * prim/sec AXI, GPU SNOC DVM gfx (stage 69).  Other
+ * GCC offsets keep plain regfile/self-clear semantics
+ * (PLL update triggers etc.).
+ */
+static bool sm8250_gcc_branch_cbcr(hwaddr offset)
+{
+    switch (offset) {
+    case 0xb02c:  /* gcc_camera_hf_axi_clk */
+    case 0xb030:  /* gcc_camera_sf_axi_clk */
+    case 0xf080:  /* gcc_aggre_usb3_prim_axi_clk */
+    case 0x10080: /* gcc_aggre_usb3_sec_axi_clk */
+    case 0x71018: /* gcc_gpu_snoc_dvm_gfx_clk */
+    case 0x75064: /* gcc_ufs_card_ice_core_clk */
+    case 0x77064: /* gcc_ufs_phy_ice_core_clk */
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool sm8250_gcc_gdscr(hwaddr offset)
 {
     switch (offset) {
@@ -763,11 +790,15 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         if (val & 4U) {
             val |= 0xc0000000U;
         }
-    } else if (s->is_gcc && (offset == 0xb02c || offset == 0xb030)) {
+    } else if (s->is_gcc && sm8250_gcc_branch_cbcr(offset)) {
         /*
-         * GCC camera HF/SF AXI branch CBCRs (Samsung
-         * gcc-kona.c gcc_camera_hf_axi_clk halt/enable
-         * 0xb02c, gcc_camera_sf_axi_clk 0xb030,
+         * GCC branch CBCRs (Samsung gcc-kona.c:
+         * gcc_camera_hf_axi_clk 0xb02c,
+         * gcc_camera_sf_axi_clk 0xb030,
+         * gcc_ufs_card_ice_core_clk 0x75064,
+         * gcc_ufs_phy_ice_core_clk 0x77064; stage 68
+         * resume: phy ICE disable warned status stuck
+         * at 'on', clk-branch.c:98),
          * BRANCH_HALT, clk_branch2_ops; clk-branch.c
          * BRANCH_CLK_OFF BIT(31), disable waits CLK_OFF
          * set).  Stage 66: plain regfile CLK_OFF never
@@ -2620,8 +2651,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
             s->regs[offset / 4] = val;
             if (s->self_clear_bit0 &&
                 !(s->is_gcc && (sm8250_gcc_gdscr(offset) ||
-                                offset == 0xb02c ||
-                                offset == 0xb030))) {
+                                sm8250_gcc_branch_cbcr(offset)))) {
                 /* GCC PLL update trigger bit0 self-clears;
                  * GDSCR SW_COLLAPSE and camera AXI CBCR
                  * enable bit0 must stick (stage 67). */

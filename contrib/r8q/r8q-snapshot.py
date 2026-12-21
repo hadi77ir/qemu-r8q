@@ -55,6 +55,7 @@ import os
 import re
 import socket
 import subprocess
+import threading
 import sys
 import time
 
@@ -66,6 +67,18 @@ import time
 # init either way, ABL skipped either way.
 KERNEL_ENTRY_CANDIDATES = [0x80008000, 0x80080000, 0x80208000,
                            0x80280000]
+# Init-boundary hardware breakpoints (stage 69): VAs from
+# kallsyms in the stock boot.img kernel (4.19.113, base
+# ffffff8008080000 guessed by kallsyms-finder; kernel_init
+# cross-checked against stage-56 delay-loop PC range).
+# Log ring saturates under TSENS spam (stage 68), so pin
+# the boundary by breakpoint + comms, not printk.
+INIT_BREAKPOINTS = {
+    0xffffff8009cb79b4: "kernel_init",
+    0xffffff800aa01404: "kernel_init_freeable",
+    0xffffff80080a9294: "free_initmem",
+    0xffffff80082e776c: "do_execve",
+}
 LINE = re.compile(
     rb"<\d>\[\s*(\d+\.\d+)\]\s*\[\d+:\s*(.+):\s+(\d+)\]\s*(.*)")
 NOISE = re.compile(
@@ -305,7 +318,7 @@ def cmd_resume(args):
     t0 = time.time()
     proc, qmp = launch(args, "snap-resume",
                        ["-incoming", f"exec:gzip -dc {args.snapshot}"],
-                       paused=False, gdb=False)
+                       paused=False, gdb=not args.no_breakpoints)
     # Wait for the incoming load before touching gdb: continuing
     # the vCPU while migration is still loading boots the reset
     # state concurrently with the restore (observed: SBL1 log in
@@ -316,11 +329,56 @@ def cmd_resume(args):
             break
         time.sleep(1)
     print(f"incoming load done, status={st}", flush=True)
+    gdb = None
+    bp_hits = {}
+    if not args.no_breakpoints:
+        gdb = Gdb(args.gdb_port)
+        print(gdb.send("qSupported:multiprocess+"), flush=True)
+        for addr, name in INIT_BREAKPOINTS.items():
+            r = gdb.send(f"Z1,{addr:x},4")
+            print(f"hw breakpoint {name} at {addr:#x}: {r}",
+                  flush=True)
     if st["status"] in ("debug", "paused", "prelaunch"):
         # Snapshot was captured at a gdb breakpoint (debug) or
         # paused; start the guest from the restored state.
+        # QMP cont, not gdb cont: vm_start activates the
+        # snapshot=on LUN drives; gdb cont alone leaves them
+        # BDRV_O_INACTIVE and first guest write asserts
+        # (stage 69 first attempt).  Breakpoints still stop
+        # the guest via the gdb stub.
         print("cont:", qmp.cmd("cont"), flush=True)
+        if gdb is not None:
+            # QMP cont activates drives; gdb stub still
+            # owns run state and will not send stop packets
+            # for breakpoints hit under QMP cont alone
+            # (guest sat at do_execve BP, watcher silent).
+            # Stop, then gdb cont to hand run state to stub.
+            qmp.cmd("stop")
+            gdb.cont()
     seen, comms = set(), collections.Counter()
+    if gdb is not None:
+        # Breakpoint watcher thread: a hit during the main
+        # loop's QMP pmemsave would deadlock (guest stopped,
+        # QMP reply pending, nobody to cont).  Own QMP
+        # connection for cont.
+        def watch():
+            while True:
+                try:
+                    print("watcher stop:", gdb.recv_pkt(timeout=None), flush=True)
+                    regs = gdb.regs()
+                except Exception as e:
+                    print(f'watcher died: {e!r}', flush=True)
+                    return
+                pc = regs[32]
+                name = INIT_BREAKPOINTS.get(pc, "?")
+                bp_hits[name] = bp_hits.get(name, 0) + 1
+                print(f"[{time.time()-t0:.0f}s] BREAKPOINT "
+                      f"{name} pc={pc:#x} x0={regs[0]:#x} "
+                      f"hits={bp_hits}", flush=True)
+                if pc in INIT_BREAKPOINTS:
+                    gdb.send(f"z1,{pc:x},4")
+                gdb.cont()
+        threading.Thread(target=watch, daemon=True).start()
     reason = "cap"
     mean_path = os.path.join(args.scratch, "snap-resume.mean.txt")
     mean = open(mean_path, "w")
@@ -362,7 +420,8 @@ def cmd_resume(args):
                 continue
             qmp.cmd("stop")
             regs = qmp.cmd("human-monitor-command",
-                           {"command-line": "info registers"})["return"]
+                           {"command-line":
+                            "info registers"})["return"]
             qmp.cmd("cont")
             m = re.search(r"PC=([0-9a-f]+)", regs)
             max_ts = max((x[0] for x in lines), default=0)
@@ -386,7 +445,8 @@ def cmd_resume(args):
                 reason = "init-observed"
                 break
         print(f"end reason={reason} wall={time.time()-t0:.0f}s "
-              f"comms={sorted(comms)}", flush=True)
+              f"bp_hits={bp_hits} comms={sorted(comms)}",
+              flush=True)
     finally:
         try:
             qmp.cmd("quit")
@@ -420,6 +480,9 @@ def main():
                     help="resume sec_log poll seconds")
     ap.add_argument("--no-icount", action="store_true",
                     help="resume without icount (host-time clock)")
+    ap.add_argument("--no-breakpoints", action="store_true",
+                    help="resume without init-boundary hw "
+                         "breakpoints (stage 69)")
     ap.add_argument("--after-init", type=int, default=300,
                     help="resume: seconds to observe after init")
     args = ap.parse_args()

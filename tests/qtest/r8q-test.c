@@ -2200,6 +2200,20 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x0010b02cULL), ==, 0x80000000U);
     writel(0x0010b030ULL, 1U);
     g_assert_cmphex(readl(0x0010b030ULL), ==, 1U);
+    /* GCC UFS card/phy ICE core CBCRs, same rule (stage 69). */
+    g_assert_cmphex(readl(0x00177064ULL), ==, 0x80000000U);
+    writel(0x00177064ULL, 1U);
+    g_assert_cmphex(readl(0x00177064ULL), ==, 1U);
+    writel(0x00177064ULL, 0U);
+    g_assert_cmphex(readl(0x00177064ULL), ==, 0x80000000U);
+    writel(0x00175064ULL, 1U);
+    g_assert_cmphex(readl(0x00175064ULL), ==, 1U);
+    /* USB3 AXI + GPU SNOC CBCRs, same rule (stage 69). */
+    g_assert_cmphex(readl(0x0010f080ULL), ==, 0x80000000U);
+    writel(0x00110080ULL, 1U);
+    g_assert_cmphex(readl(0x00110080ULL), ==, 1U);
+    writel(0x00171018ULL, 0U);
+    g_assert_cmphex(readl(0x00171018ULL), ==, 0x80000000U);
     /* NPUCC RCG CMD update bit0 self-clears, no CLK_OFF. */
     writel(0x09981060ULL, 1U);
     g_assert_cmphex(readl(0x09981060ULL), ==, 0U);

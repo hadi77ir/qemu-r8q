@@ -2419,3 +2419,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     addresses from kallsyms), or suppress spam sources;
     fix GCC UFS ICE core CBCR CLK_OFF like stage-67
     camera AXI.  qtest unchanged 34/34 (no code change).
+69. **GCC branch CBCR list + breakpoint/comms init pin
+    (2026-12-21)**: stage-68 gcc_ufs_phy_ice_core_clk
+    stuck-at-'on' fixed like stage-67 camera AXI:
+    sm8250_gcc_branch_cbcr() lists observed-disable
+    CBCRs from Samsung gcc-kona.c (camera HF/SF AXI
+    0xb02c/0xb030, USB3 prim/sec AXI 0xf080/0x10080,
+    GPU SNOC DVM 0x71018, UFS card/phy ICE core
+    0x75064/0x77064), CLK_OFF = !enable, enable sticks;
+    other GCC offsets keep regfile/self-clear.  qtest
+    34/34.  Resume runner gains init-boundary hardware
+    breakpoints (VAs from kallsyms in stock boot.img
+    kernel 4.19.113 via kallsyms-finder, base
+    ffffff8008080000: kernel_init, kernel_init_freeable,
+    free_initmem, do_execve) with watcher thread --
+    QMP cont activates snapshot LUN drives (gdb cont
+    alone asserts BDRV_O_INACTIVE), then stop+gdb cont
+    hands run state to the stub (QMP cont alone: guest
+    sat at BP, no stop packet; gdb cont after QMP cont
+    pauses).  Verified resume: do_execve BP hit 7 s
+    (usermode-helper exec, x0=1), no ufs ICE stuck
+    warning in mean log (USB3/GPU SNOC warnings present
+    on pre-list binary, fixed in tree), comms swapper
+    only, guest t=12377 at 730 s wall, PC mostly delay
+    loop 0xffffff8009391f44.  free_initmem/init NOT yet
+    hit; cap-5400 resume continues in scratch
+    snap-resume69.out.  Next: that run's BP/comms
+    verdict, then first-stage init.
