@@ -49,6 +49,7 @@ Honest limits, by construction:
 """
 
 import argparse
+import shlex
 import collections
 import json
 import os
@@ -78,6 +79,7 @@ INIT_BREAKPOINTS = {
     0xffffff800aa01404: "kernel_init_freeable",
     0xffffff80080a9294: "free_initmem",
     0xffffff80082e776c: "do_execve",
+    0x80040f98: "hyp_deadloop",
 }
 LINE = re.compile(
     rb"<\d>\[\s*(\d+\.\d+)\]\s*\[\d+:\s*(.+):\s+(\d+)\]\s*(.*)")
@@ -176,7 +178,8 @@ def launch(args, tag, extra, paused=True, gdb=True):
            "-qmp", f"unix:{qmp_path},server,nowait",
            ] + ([f"-gdb", f"tcp:127.0.0.1:{args.gdb_port}"]
                 if gdb else []) + \
-          (["-S"] if paused else []) + extra
+          (["-S"] if paused else []) + \
+          shlex.split(os.environ.get("R8Q_QEMU_EXTRA", "")) + extra
     for i in range(4):
         cmd += ["-drive",
                 f"file={args.ingredients}/luns-samsung/lun{i}.img,"
@@ -377,6 +380,10 @@ def cmd_resume(args):
                 print(f"[{time.time()-t0:.0f}s] BREAKPOINT "
                       f"{name} pc={pc:#x} x0={regs[0]:#x} "
                       f"hits={bp_hits}", flush=True)
+                if name == "hyp_deadloop":
+                    print("hyp regs " + " ".join(
+                        f"x{i}={regs[i]:#x}" for i in range(31)) +
+                        f" sp={regs[31]:#x}", flush=True)
                 if pc in INIT_BREAKPOINTS:
                     gdb.send(f"z1,{pc:x},4")
                 gdb.cont()
@@ -390,6 +397,16 @@ def cmd_resume(args):
         while time.time() - t0 < args.cap:
             time.sleep(args.poll)
             poll += 1
+            if os.environ.get("R8Q_INFO_REGS_AT") and \
+                    poll == int(os.environ["R8Q_INFO_REGS_AT"]):
+                print("info registers:", qmp.cmd(
+                    "human-monitor-command",
+                    {"command-line": os.environ.get("R8Q_HMP", "info registers")}), flush=True)
+            if os.environ.get("R8Q_LOG_INT_AT") and \
+                    poll == int(os.environ["R8Q_LOG_INT_AT"]):
+                print("log int:", qmp.cmd(
+                    "human-monitor-command",
+                    {"command-line": "log int"}), flush=True)
             lines, new = parse_seclog(args, "snap-resume",
                                       qmp, seen, comms)
             for x in new:

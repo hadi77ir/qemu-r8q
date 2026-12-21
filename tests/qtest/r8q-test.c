@@ -1167,11 +1167,18 @@ static void test_tz_smmu_idr(void)
     /* Apps SMMU IDR for HYP: IDR1 NUMCB must be nonzero
      * or HYP VirtBuff VCBAR malloc is zero-size and
      * VMManagerInit panics (dead-loop 0x80045848). */
-    g_assert_cmphex(readl(0x15000024) & 0xff, ==, 96);
+    g_assert_cmphex(readl(0x15000024), ==, 96 | (6u << 28));
+    g_assert_cmphex(readl(0x03da0024), ==, 96 | (3u << 28));
     g_assert_cmphex(readl(0x15000020) & 0xff, ==, 128);
+    /* Kernel arm-smmu needs S1TS/S2TS (IDR0 bits 30/29)
+     * or it probes -ENODEV and camera CB populate fails,
+     * leaving NULL cb names for cam_smmu_get_handle. */
+    g_assert_cmphex(readl(0x15000020) >> 27, ==, 0xf);
+    g_assert_cmphex(readl(0x03da0020) >> 27, ==, 0xf);
+    g_assert_cmphex(readl(0x15000028), ==, 0x1555);
     writel(0x15000024, 0);
-    g_assert_cmphex(readl(0x15000024) & 0xff, ==, 96);
-    g_assert_cmphex(readl(0x03da0024) & 0xff, ==, 96);
+    g_assert_cmphex(readl(0x15000024), ==, 96 | (6u << 28));
+    g_assert_cmphex(readl(0x03da0024), ==, 96 | (3u << 28));
     /* GPUCC GPU SMMU clock CBCR/CMD: bit31 = !bit0. */
     writel(0x03d92004, 0);
     g_assert_cmphex(readl(0x03d92004) >> 31, ==, 1);

@@ -129,6 +129,7 @@ struct Sm8250AckState {
     bool tz_smmu;
     bool hyp_smmu;
     uint32_t numsmrg;
+    uint32_t numpagendxb;
     bool is_timer;
     bool self_clear_bit0;
     bool is_rpmh;
@@ -1434,12 +1435,51 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * Exact silicon IDR values unverified.  No
          * translation enforcement; SCR/SMR/S2CR/CBAR
          * programming is regfile.
+         *
+         * The kernel arm-smmu driver (Samsung source
+         * drivers/iommu/arm-smmu.c device_cfg_probe,
+         * arm-smmu-regs.h) also reads this IDR0: without
+         * S1TS (bit30) / S2TS (bit29) it returns -ENODEV
+         * ("no translation support!"), so no iommu domain
+         * exists for any camera context bank,
+         * cam_populate_smmu_context_banks fails before
+         * cb_init_count advances, and cam_smmu_get_handle
+         * strcmp()s the still-NULL name of an unpopulated
+         * bank (stage-70 panic in cam_hw_cdm_probe).
+         * Kona apps/GPU SMMUs do stage-1 (kernel) under
+         * stage-2 (HYP), hence S1TS|S2TS|NTS (bit28);
+         * bit27 is SMS, as HYP's scan already required.
          */
-        val = 128U | (6U << 9) | (1U << 27);
+        /* NUMSIDB (bits 9..12) must cover Kona stream IDs
+         * (DT iommus cells up to 0x1830); 6 gave mask 0x3f
+         * and arm-smmu rejected most masters ("stream ID
+         * out of range").  13 bits covers 0x1830. */
+        val = 128U | (13U << 9) | (0xfu << 27);
     } else if (s->hyp_smmu && offset == 0x24) {
-        val = 96U; /* IDR1 NUMCB, see above */
-    } else if (s->hyp_smmu && (offset == 0x28 || offset == 0x34)) {
-        val = 0; /* IDR2/IDR7 */
+        /* IDR1 NUMCB | NUMS2CB<<16 | NUMPAGENDXB<<28.
+         * NUMPAGENDXB sets the global/CB aperture split
+         * (arm-smmu.c: cb_base = base + reg_size/2, and
+         * it warns when IDR1 disagrees): apps reg is
+         * 1 MiB so split 0x80000 needs NUMPAGENDXB 6
+         * (1<<(6+1)<<12), GPU reg 64 KiB needs 3.
+         * Reading 0, HYP mapped the CB aperture at the
+         * wrong offset and the first attach (IPA, CB16)
+         * stage-2 faulted writing CB+0x10 (ESR
+         * 0x93880047, IPA 0x15090010) into the HYP
+         * exception dump loop.  NUMS2CB split exact
+         * value unverified. */
+        val = 96U | (s->numpagendxb << 28);
+    } else if (s->hyp_smmu && offset == 0x28) {
+        /*
+         * IDR2: IAS/OAS/UBS fields (bits 0/4/8) encode
+         * address sizes (5 = 48 bits) and PTFS_4K is
+         * bit12 (arm-smmu-regs.h).  Reading 0 gave the
+         * kernel 32-bit VA and no AArch64 page-table
+         * format; exact silicon values unverified.
+         */
+        val = 5U | (5U << 4) | (5U << 8) | (1U << 12);
+    } else if (s->hyp_smmu && offset == 0x34) {
+        val = 0; /* IDR7 */
     } else if (s->smmu_idr && offset == 0x9044) {
         /* LLCC status bit7 SBL1 polls at 0x88e7044. */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x80U;
@@ -3580,6 +3620,7 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_BOOL("tz-smmu", Sm8250AckState, tz_smmu, false),
     DEFINE_PROP_BOOL("hyp-smmu", Sm8250AckState, hyp_smmu, false),
     DEFINE_PROP_UINT32("numsmrg", Sm8250AckState, numsmrg, 0),
+    DEFINE_PROP_UINT32("numpagendxb", Sm8250AckState, numpagendxb, 0),
     DEFINE_PROP_BOOL("timer", Sm8250AckState, is_timer, false),
     DEFINE_PROP_BOOL("self-clear-bit0", Sm8250AckState,
                      self_clear_bit0, false),
@@ -4391,6 +4432,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         qdev_prop_set_uint32(smmu_dev, "size", 0x10000);
         qdev_prop_set_bit(smmu_dev, "smmu-idr", true);
         qdev_prop_set_bit(smmu_dev, "hyp-smmu", true);
+        qdev_prop_set_uint32(smmu_dev, "numpagendxb", 6);
         object_property_set_str(OBJECT(smmu_dev), "ack-name",
                                 "sm8250-hyp-smmu", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(smmu_dev), &error_fatal);
@@ -4405,6 +4447,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         qdev_prop_set_uint32(smmu_dev, "size", 0x10000);
         qdev_prop_set_bit(smmu_dev, "smmu-idr", true);
         qdev_prop_set_bit(smmu_dev, "hyp-smmu", true);
+        qdev_prop_set_uint32(smmu_dev, "numpagendxb", 3);
         object_property_set_str(OBJECT(smmu_dev), "ack-name",
                                 "sm8250-hyp-gpu-smmu", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(smmu_dev), &error_fatal);

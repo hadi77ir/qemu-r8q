@@ -2508,3 +2508,44 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     checkout; fetch it), CPAS version register,
     VIDEOCC-fix resume re-verify, then late
     initcalls -> free_initmem.
+71. **SMMU IDR identity; cam_smmu root cause found, new
+    stop HYP CB-aperture fault at IPA attach
+    (2026-12-21)**: camera source fetched into the
+    Samsung sparse checkout (techpack/camera).  Stage-70
+    NULL strcmp is cam_smmu_get_handle (lr
+    cam_smmu_get_handle+0x78, cam_hw_cdm_probe calling
+    with "cpas-cdm0"): cb_info[i].name is NULL for
+    unpopulated banks because cam_populate_smmu_context_
+    banks failed -- arm-smmu itself probed -ENODEV
+    ("no translation support!") since our IDR0 lacked
+    S1TS/S2TS (arm-smmu-regs.h bits 30/29), so no iommu
+    domain existed for any camera CB.  Modelled, cited:
+    IDR0 S1TS|S2TS|NTS|SMS, NUMSIDB 13 (Kona DT stream
+    IDs to 0x1830; 6 gave mask 0x3f and most masters
+    were rejected "stream ID out of range"), IDR2
+    IAS/OAS/UBS 48-bit + PTFS_4K, IDR1 NUMPAGENDXB
+    per instance (apps 6 for the 1 MiB reg split,
+    GPU 3; exact NUMCB/NUMS2CB split unverified).
+    Verified resume: arm-smmu probes both instances
+    (stream matching 81/6 groups, no address-space
+    warning for apps), kernel advances to IPA SMMU
+    attach (guest t~2400-2700, far earlier than the
+    stage-70 cam panic at t=67408 because attach now
+    actually happens).  New exact stop: HYP exception
+    dump loop 0x80040f98, ESR_EL2 0x93880047 (data
+    abort, write), FAR 0xffffff8012d90010, HPFAR IPA
+    0x15090010 = apps CB16 aperture +0x10 with
+    NUMS2CB=16; CB0 faults the same way with
+    NUMS2CB=0, and S1TS-only IDR0 faults identically.
+    So HYP does not map the CB aperture page the
+    kernel allocates -- aperture groups/devcfg vs our
+    invented NUMCB=96/NUMSMRG=128 is the next surface
+    (HYP strings: "Picked up de-centralized aperture",
+    "SMMU Virt: Invalid CBARn").  cam_cdm/free_initmem/
+    init/zygote NOT reached.  Runner: R8Q_QEMU_EXTRA,
+    R8Q_LOG_INT_AT, R8Q_INFO_REGS_AT/R8Q_HMP debug
+    hooks, hyp_deadloop breakpoint.  qtest 34/34.
+    Next: HYP SMMU aperture/devcfg model -- which CB
+    pages HYP maps for HLOS and why; then cam_cdm,
+    late initcalls, free_initmem, first-stage init,
+    zygote watch (Augustus: tell him at zygote).
