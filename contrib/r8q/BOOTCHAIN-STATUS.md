@@ -3272,3 +3272,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next: timer-window batching, then longer/faster-host
     resume to system_server/boot_completed.
     qtest 36/36 incl. ack-ram-quirks negatives.
+88. APSS timer RAM batching measured; wall moved, not
+    removed. apss-timer-ram-batch quirk (slowhost/all):
+    timer frame pages 0x17c21000/0x17c25000 RAM-backed
+    priority 1 over apss-clk ack window, host timer
+    batch-updates count/CNTFRQ every 50 us, prefill
+    ones lock bits + exact dilation CNTFRQ.  qtest
+    37/37 incl. negatives (neighbour page ack MMIO,
+    quirk-off CNTFRQ/ones).  Capture slowhost88 695 s
+    wall (quirk set vmstate-pinned, recapture required).
+    Resume persistent slowhost smp4 shift3 cap2400,
+    profile on: zygote t=225.8, SF t=279.1, bootanim
+    ctl.start t=290.0, guest log to t=334.0 then frozen
+    to cap; comms at cap zygote/app_process64 +
+    surfaceflinger + BootAnimation alive, no preload
+    timeout in log, system_server/boot_completed NOT
+    reached.  Profile: apss-clk reads 10.25M -> 485k;
+    remainder +0x3000/+0x3004 paired reads 242659 each
+    (third timer frame page, not yet batched), catch-all
+    391k/428k, gpu 210k/103k.  Exact stop: preload
+    phase, guest log frozen t=334, host throughput.
+    Next: batch 0x17c23000 frame page; faster-host
+    resume per HOST-BRINGUP.md section 9.  Stock
+    30000 ms timeout untouched; guest unmodified.
