@@ -3161,3 +3161,41 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     or MTTCG/no-icount experiment; do not patch stock
     timeout.  Quirks vmstate truncation fixed cac9592ad9;
     smp4 kernel-entry snapshot recaptured 632 s wall.
+86. Preload throughput avenues measured (stage 85 wall).
+    MTTCG/no-icount smp4 (thread=multi,tb-size=1024):
+    worse -- guest clock tracks wall, delay loops burn
+    real time, early-init exec service hung, guest
+    t=238 at 246 s wall still early-init; killed.
+    icount shift2 smp4: timer starvation, guest frozen
+    t=279 in bpfloader at 928 s wall; killed.  Shift3
+    remains the working point.  Persistent whole disk:
+    boot1 zygote start guest t=531, SF t=606, cap guest
+    t=728, no system_server; boot2 (caches persist,
+    APEX decompress 22 -> 0) zygote main t=427, SF
+    t=480 -- persistent cache moves preload start
+    ~117 guest s earlier, preload itself unchanged.
+    Boot2 interrupted by host restart at guest t=515.
+    virtual-time-dilation quirk (CNTFRQ 19.2 -> 9.6 MHz,
+    preset stock-hyj1-slowhost, own kernel-entry capture
+    655 s because quirk set is vmstate-pinned): boot3/4
+    persistent zygote t=225/227, SF t=265/264,
+    bootanim t=276, guest t=321/325 at 1500/1700 s cap,
+    zygote64 + BootAnimation alive, system_server and
+    boot_completed NOT reached.  Dilation doubles
+    instructions per guest second and moves every
+    marker ~2x earlier in guest time; wall throughput
+    is still the wall.  Stock 30000 ms timeout never
+    patched.  MMIO profile (R8Q_MMIO_PROFILE=1, boot4):
+    catch-all ack 95.4M reads + 17.5M writes, apss-clk
+    10.5M reads (timer count +0x5000: 10.0M), GPU
+    214k/104k, rpmh 147k/187k; hot catch-all offsets
+    0x185913c8 (1.1M reads) and 0x1c873f7c..0x1c873fb0
+    cluster (~361k each) -- polling loops against the
+    catch-all, each trap a single-instruction TB under
+    icount.  Batching/RAM-backing plain ack windows is
+    the next model-side lever; snapshot-at-preload +
+    MTTCG was not tried (host 1.5-CPU cap makes MTTCG
+    gain doubtful, no-icount already worse).  Faster
+    host package: HOST-BRINGUP.md section 9 (EliteDesk/
+    x86 resume persistent disk, exact commands).
+    qtest 35/35 with slowhost expansion assertion.

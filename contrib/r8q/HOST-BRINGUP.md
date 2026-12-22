@@ -227,3 +227,75 @@ Stock boot chain (PBL/XBL/TZ/HYP/ABL), RPMh, GENI UART, DWC3 gadget,
 PCIe Wi-Fi/modem, KGSL — separate tracks; the machine stubs those
 truthfully (`-d unimp` logs) and this checklist only covers building
 and running what exists today.
+
+## 9. Stock boot to system_server (stage 85, faster host)
+
+The dev cell (1.5 CPU) cannot finish zygote preload inside
+Samsung's 30000 ms guest timeout: SF/bootanim stable, zygote
+preload still running at cap.  Do not patch the stock timeout.
+On the EliteDesk (i5-10400, 32 GiB) or x86_64/16 GiB host the
+same resume has several times the single-thread TCG budget.
+
+Ingredients are user-supplied stock material, never in this
+repo.  Copy privately (rsync/scp over Tailscale), preserving
+sparseness for the disk container:
+
+```sh
+# on the host, after clone+build (section 4)
+mkdir -p ~/ingredients/r8q-stock/bl
+rsync -aS --info=progress2 \
+  <dev>:~/workspace/ingredients/r8q-stock/ufs-disk-32g-persist \
+  <dev>:~/workspace/ingredients/r8q-stock/kernel-entry-smp4.vmstate.gz \
+  ~/ingredients/r8q-stock/
+rsync -a <dev>:~/workspace/ingredients/r8q-stock/bl/xbl.elf \
+  ~/ingredients/r8q-stock/bl/
+sha256sum ~/ingredients/r8q-stock/kernel-entry-smp4.vmstate.gz
+# dc1c94852bb5ca91b826238dc2656b1f8a5949c8337d074a1bbd7cbec2c3db7b
+```
+
+The persistent disk already carries first-boot caches
+(decompressed APEXes, dexopt/FBE state): boot2 reached zygote
+main at guest t=427 vs t=544 on boot1, SF t=480 vs t=606.
+Resume it persistent so caches keep compounding; snapshot
+mode discards them.
+
+```sh
+cd ~/qemu-r8q
+# Fast host: plain stock preset first.
+timeout 1800 python3 contrib/r8q/r8q-snapshot.py resume \
+  --qemu $PWD/build/qemu-system-aarch64 \
+  --ingredients ~/ingredients/r8q-stock \
+  --snapshot ~/ingredients/r8q-stock/kernel-entry-smp4.vmstate.gz \
+  --ufs-disk ~/ingredients/r8q-stock/ufs-disk-32g-persist \
+  --ufs-mode persistent --smp 4 --icount-shift 3 \
+  --no-breakpoints --poll 15 --cap 1700 --after-init 100000
+```
+
+Success markers in the runner output / scratch mean log:
+`starting service 'surfaceflinger'`, BootAnimation comm,
+then `sys.boot_completed=1` (runner stops itself there).
+Report guest t of zygote start, SF start and boot_completed,
+plus wall time.
+
+If preload still times out, the labelled slow-host preset
+halves CNTFRQ (guest monotonic at half rate; stock timeout
+untouched).  It needs its own kernel-entry capture because
+the resolved quirk set is pinned in vmstate:
+
+```sh
+timeout 1700 python3 contrib/r8q/r8q-snapshot.py capture \
+  --qemu $PWD/build/qemu-system-aarch64 \
+  --ingredients ~/ingredients/r8q-stock \
+  --snapshot ~/ingredients/r8q-stock/kernel-entry-smp4-slowhost.vmstate.gz \
+  --ufs-disk ~/ingredients/r8q-stock/ufs-disk-32g-persist \
+  --ufs-mode snapshot --smp 4 --quirks stock-hyj1-slowhost \
+  --cap 1600
+# then resume as above with that snapshot and
+# --quirks stock-hyj1-slowhost
+```
+
+MTTCG note: `-accel tcg,thread=multi,tb-size=1024` needs
+`--no-icount`; on the dev cell that was worse (guest clock
+tracks wall, delay loops burn real time, early-init exec
+service hung past guest t=238).  Try it on the fast host
+only as a measured variant, not the default path.
