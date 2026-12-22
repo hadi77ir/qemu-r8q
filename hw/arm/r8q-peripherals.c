@@ -290,6 +290,22 @@ static uint64_t r8q_mdss_read(void *opaque, hwaddr offset, unsigned size)
         default:   return 0;
         }
     }
+    if (offset == 0) {
+        /*
+         * SDE HW revision at MDSS base +0 (Samsung
+         * techpack/display/msm/sde/sde_kms.c
+         * _sde_kms_core_hw_rev_init: readl(mmio + 0)).
+         * Kona is SDE_HW_VER_600 (sde_hw_catalog.h:
+         * SDE_HW_VER(6,0,0) = 0x60000000, IS_KONA_TARGET
+         * matches major/minor); exact silicon step
+         * unverified, reads 0.  Stage 79: stub read 0,
+         * "unsupported chipset id:0", catalog init -22,
+         * msm_drm_bind error path NULL-derefed in
+         * msm_drm_uninit and panicked.  Read-only
+         * identity; writes to +0 ignored below.
+         */
+        return 0x60000000U;
+    }
     qemu_log_mask(LOG_UNIMP,
                   "r8q-mdss-dsi (S6E3FC3): read off=0x%" HWADDR_PRIx
                   " size=%u (stub)\n", offset, size);
@@ -330,7 +346,8 @@ static void r8q_mdss_write(void *opaque, hwaddr offset, uint64_t val,
                   "r8q-mdss-dsi (S6E3FC3): write off=0x%" HWADDR_PRIx
                   " size=%u val=0x%" PRIx64 " (stub)\n",
                   offset, size, val);
-    if (offset < sizeof(s->mdss_regs) && size == 4 && !(offset & 3)) {
+    if (offset && offset < sizeof(s->mdss_regs) && size == 4 &&
+        !(offset & 3)) {
         s->mdss_regs[offset / 4] = val;
     }
 }

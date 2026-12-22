@@ -865,6 +865,42 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
             0x00040800U, 0x10000000U, 0
         };
         val = ver[(offset - 0x0ac40000) / 4];
+    } else if (!strcmp(s->name, "sm8250-mmio-ack") &&
+               (offset == 0x0af2000c || offset == 0x0af21c18 ||
+                offset == 0x0af21eb8)) {
+        /*
+         * Display RPMh RSC (disp_rsc, kona.dtsi rsc@af20000,
+         * drv-id 0, tcs-offset 0x1c00, tcs-config ACTIVE 0 /
+         * SLEEP 1 / WAKE 1 / CONTROL 0).  In the catch-all,
+         * so DRV_PRNT_CHLD_CONFIG (+0xc) read 0, max_tcs 0,
+         * rpmh_probe_tcs_config returned -EINVAL
+         * (drivers/soc/qcom/rpmh-rsc.c: sleep+wake 2 > 0),
+         * "rpmh: probe of af20000.rsc failed -22", the
+         * sde_rsc_rpmh child never populated rpmh_dev, and
+         * sde_rsc probe failed "rpmh device node is not
+         * available" (techpack/display/msm/sde_rsc.c).
+         * Report exactly the TCS slots the DT configures
+         * (drv0 field bits 5:0 = 2) and NCPT 16 in bits
+         * 31:27, as the APSS RSC model does; exact silicon
+         * NCPT unverified.  TCS STATUS (+0x1c00 + tcs*0x2a0
+         * + 0x18, RSC_DRV_STATUS) bit0 idle for both TCS:
+         * sleep/wake votes complete synchronously here and
+         * there is no active TCS to raise SPI 129.
+         * Read-only config; status writes stick in the
+         * sparse regfile and read back ORed.  Keyed by
+         * absolute address, no new ack device (snapshot
+         * vmstate compat, stage 75).
+         */
+        if (offset == 0x0af2000c) {
+            val = (16U << 27) | 2U;
+        } else {
+            val = 1U;
+            if (s->sparse) {
+                val |= GPOINTER_TO_UINT(g_hash_table_lookup(
+                    s->sparse,
+                    GUINT_TO_POINTER((guint)(offset / 4))));
+            }
+        }
     } else if (s->is_prng && offset == 0) {
         uint32_t x = s->prng_state;
 
@@ -1236,8 +1272,20 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
                (!strcmp(s->name, "sm8250-videocc") &&
                 sm8250_videocc_rcg_cmd(offset)) ||
                (!strcmp(s->name, "sm8250-npucc") &&
-                sm8250_npucc_rcg_cmd(offset))) {
-        /* CAMCC/VIDEOCC/NPUCC RCG2 CMD: see helpers. */
+                sm8250_npucc_rcg_cmd(offset)) ||
+               (!strcmp(s->name, "sm8250-gpucc") &&
+                offset == 0x1120)) {
+        /*
+         * CAMCC/VIDEOCC/NPUCC RCG2 CMD: see helpers.
+         * GPUCC gpu_cc_gmu_clk_src cmd_rcgr 0x1120
+         * (Samsung gpucc-kona.c) same semantics:
+         * stage 79 SF kgsl_open -> gmu_start ->
+         * gmu_enable_clks failed "fail to enable
+         * gpucc clk idx 0" / "GMU doesn't boot"
+         * because CMD_UPDATE bit0 stuck in plain
+         * regfile (clk-rcg2.c update_config -EBUSY),
+         * and SF aborted (signal 6) in a loop.
+         */
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000001U) |
               ((val & 2U) ? 0 : 0x80000000U);
@@ -1266,7 +1314,12 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
                0 : 0x80000000U);
     } else if ((!strcmp(s->name, "sm8250-gpucc") &&
                 (offset == 0x100c || offset == 0x106c ||
-                 offset == 0x2000 || offset == 0x2004)) ||
+                 offset == 0x2000 || offset == 0x2004 ||
+                 /* BRANCH_HALT CBCRs (gpucc-kona.c):
+                  * gx_gmu 0x1064, cx_gmu 0x1098,
+                  * cxo 0x109c; CLK_OFF = !enable. */
+                 offset == 0x1064 || offset == 0x1098 ||
+                 offset == 0x109c)) ||
                (!strcmp(s->name, "sm8250-dispcc") &&
                 (offset == 0x2080 || offset == 0x3000 ||
                  offset == 0x10000)) ||
@@ -1366,10 +1419,30 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * VIDEOCC PLL0/PLL1 0x42c/0x7d0 (Samsung
          * npucc/gpucc/videocc-kona.c alpha PLL offsets)
          * follow the same lock rule.
+         *
+         * Stage 79: the kernel's lucid alpha-PLL
+         * set_rate (Samsung clk-alpha-pll.c
+         * alpha_pll_lucid_set_rate) sets MODE
+         * PLL_UPDATE bit22 with PLL_UPDATE_BYPASS
+         * bit23 (set by clk_lucid_pll_configure) and
+         * requires ALPHA_PLL_ACK_LATCH bit29, else
+         * "PLL latch failed" -EINVAL.  disp_cc_pll1
+         * set_rate to 600 MHz (core_clk 300 MHz =
+         * PLL1/2, dispcc-kona.c ftbl) failed that
+         * way, so sde_power_resource_init failed
+         * -22, msm_drm master bind failed -22, no
+         * DRM card/connector existed, and the QTI
+         * composer null-derefed in
+         * HWCSession::InitSupportedDisplaySlots
+         * ("Failed to create CoreInterface"),
+         * crash-looping SurfaceFlinger.  ACK_LATCH
+         * follows UPDATE synchronously, as CAMCC
+         * stage 67; guest bits honoured.
          */
         val = s->regs ? s->regs[offset / 4] : 0;
-        val = (val & ~0x80000000U) |
-              ((val & 4U) ? 0x80000000U : 0);
+        val = (val & ~0xa0000000U) |
+              ((val & 4U) ? 0x80000000U : 0) |
+              ((val & (1U << 22)) ? (1U << 29) : 0);
     } else if (!strcmp(s->name, "sm8250-aop-shared") && offset == 0xc) {
         /* AOP DALCFG pointer; see r8q_aop_dalcfg_build(). */
         val = s->regs ? s->regs[offset / 4] : 0;
@@ -3401,7 +3474,9 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 (!strcmp(s->name, "sm8250-videocc") &&
                  sm8250_videocc_rcg_cmd(offset)) ||
                 (!strcmp(s->name, "sm8250-npucc") &&
-                 sm8250_npucc_rcg_cmd(offset))) {
+                 sm8250_npucc_rcg_cmd(offset)) ||
+                (!strcmp(s->name, "sm8250-gpucc") &&
+                 offset == 0x1120)) {
                 /* RCG2 CMD_UPDATE completes synchronously. */
                 s->regs[offset / 4] &= ~1U;
             }

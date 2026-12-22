@@ -702,6 +702,47 @@ def cmd_resume(args):
         print(f"end reason={reason} wall={time.time()-t0:.0f}s "
               f"bp_hits={bp_hits} comms={sorted(comms)}",
               flush=True)
+        if os.environ.get("R8Q_RAM_STRINGS"):
+            # Logcat/tombstone surface: sec_log carries only
+            # printk, so native-crash reasons (composer/SF)
+            # live in logd buffers / tombstone pages in RAM.
+            # Dump DRAM in chunks via our own QMP (sole
+            # client; a second QMP connection queues behind
+            # the runner) and keep printable strings matching
+            # crash/display markers, deduped, to scratch.
+            # RAM contents are a local ingredient: the output
+            # stays in scratch, never committed.
+            qmp.cmd("stop")
+            # 16 MiB chunks + capped string length: a
+            # 256 MiB chunk beside the 8 GiB guest OOM-
+            # killed the runner at cap (stage 79).
+            pat = re.compile(
+                rb"[\x20-\x7e]{12,512}")
+            mark = re.compile(
+                rb"Fatal signal|Abort message|tombstone|"
+                rb"surfaceflinger|hwcomposer|composer|"
+                rb"gralloc|EGL|drm|display", re.I)
+            hits = []
+            seen_s = set()
+            chunk = os.path.join(args.scratch, "ram-chunk.bin")
+            for base in range(0x80000000, 0x280000000,
+                              0x1000000):
+                qmp.cmd("pmemsave",
+                        {"val": base, "size": 0x1000000,
+                         "filename": chunk})
+                with open(chunk, "rb") as fh:
+                    data = fh.read()
+                for m in pat.finditer(data):
+                    s = m.group(0).strip()
+                    if mark.search(s) and s not in seen_s:
+                        seen_s.add(s)
+                        hits.append(s.decode(errors="replace"))
+            os.unlink(chunk)
+            out = os.path.join(args.scratch, "ram-strings.txt")
+            with open(out, "w") as fh:
+                fh.write("\n".join(hits) + "\n")
+            print(f"ram-strings: {len(hits)} hits -> {out}",
+                  flush=True)
     finally:
         try:
             qmp.cmd("quit")

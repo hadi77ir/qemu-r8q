@@ -2033,6 +2033,30 @@ static void test_rpmh_config(void)
     g_assert_cmphex(readl(base + 0x94094), ==, 0x4U);
     writel(base + 0x94090, 0U);
     g_assert_cmphex(readl(base + 0x94094), ==, 0);
+    /*
+     * Display RSC (disp_rsc af20000, drv-id 0): config
+     * drv0 TCS 2 (DT sleep 1 + wake 1), NCPT 16, read-only;
+     * both TCS STATUS idle.  Reading config 0 failed
+     * rpmh_probe_tcs_config -EINVAL and sde_rsc probe.
+     */
+    cfg = readl(0x0af2000cULL);
+    g_assert_cmpuint(cfg & 0x3f, ==, 2);
+    g_assert_cmpuint(cfg >> 27, ==, 16);
+    writel(0x0af2000cULL, 0xffffffffU);
+    g_assert_cmphex(readl(0x0af2000cULL), ==, cfg);
+    g_assert_cmpuint(readl(0x0af21c18ULL) & 1, ==, 1);
+    g_assert_cmpuint(readl(0x0af21eb8ULL) & 1, ==, 1);
+    /*
+     * SDE HW revision at MDSS base: Kona
+     * SDE_HW_VER_600 = 0x60000000, read-only; reading
+     * 0 failed catalog init -22 (stage 79).  Negative:
+     * neighbouring MDSS register is plain regfile.
+     */
+    g_assert_cmphex(readl(MDSS_BASE), ==, 0x60000000U);
+    writel(MDSS_BASE, 0xffffffffU);
+    g_assert_cmphex(readl(MDSS_BASE), ==, 0x60000000U);
+    writel(MDSS_BASE + 4, 0x12345678U);
+    g_assert_cmphex(readl(MDSS_BASE + 4), ==, 0x12345678U);
     qtest_end();
 }
 
@@ -2178,6 +2202,28 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x03d9100cULL), ==, 0x80000000U);
     writel(0x03d91508ULL, 0x10U);
     g_assert_cmphex(readl(0x03d91508ULL), ==, 0x10U);
+    /*
+     * Stage 79 GPUCC: gpu_cc_gmu_clk_src RCG CMD
+     * 0x1120 UPDATE bit0 self-clears, ROOT_OFF bit31
+     * = !ROOT_EN bit1; BRANCH_HALT CBCRs gx_gmu
+     * 0x1064 / cx_gmu 0x1098 / cxo 0x109c CLK_OFF =
+     * !enable.  Negative: CFG_RCGR 0x1124 plain.
+     */
+    g_assert_cmphex(readl(0x03d91120ULL), ==, 0x80000000U);
+    writel(0x03d91120ULL, 3U);
+    g_assert_cmphex(readl(0x03d91120ULL), ==, 2U);
+    writel(0x03d91120ULL, 0U);
+    g_assert_cmphex(readl(0x03d91120ULL), ==, 0x80000000U);
+    writel(0x03d91124ULL, 0x100602U);
+    g_assert_cmphex(readl(0x03d91124ULL), ==, 0x100602U);
+    g_assert_cmphex(readl(0x03d91098ULL), ==, 0x80000000U);
+    writel(0x03d91098ULL, 1U);
+    g_assert_cmphex(readl(0x03d91098ULL), ==, 1U);
+    writel(0x03d91098ULL, 0U);
+    writel(0x03d91064ULL, 1U);
+    g_assert_cmphex(readl(0x03d91064ULL), ==, 1U);
+    writel(0x03d91064ULL, 0U);
+    g_assert_cmphex(readl(0x03d9109cULL), ==, 0x80000000U);
     /* CX GDSC hw-ctrl PWR_ON follows SW_COLLAPSE (stage 76:
      * gdsc-regulator polls bit31 at 0x3d91540, not GDSCR). */
     writel(0x03d9106cULL, 0U);
@@ -2211,6 +2257,20 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x0af00000ULL), ==, 1U);
     writel(0x0af01000ULL, 4U);
     g_assert_cmphex(readl(0x0af01000ULL), ==, 0x80000004U);
+    /*
+     * Stage 79: DISPCC PLL1 MODE ACK_LATCH bit29
+     * follows UPDATE bit22 (clk-alpha-pll.c
+     * alpha_pll_lucid_set_rate requires it with
+     * UPDATE_BYPASS bit23); negative: guest-written
+     * ACK_LATCH alone does not stick, UPDATE clear
+     * drops it.
+     */
+    writel(0x0af01000ULL, (1U << 22) | (1U << 23));
+    g_assert_cmphex(readl(0x0af01000ULL), ==,
+                    (1U << 22) | (1U << 23) | (1U << 29));
+    writel(0x0af01000ULL, 1U << 29);
+    g_assert_cmphex(readl(0x0af01000ULL), ==, 0U);
+    writel(0x0af01000ULL, 0U);
     /* Negative: PLL +0x38 opmode is plain regfile. */
     writel(0x0af00038ULL, 1U);
     g_assert_cmphex(readl(0x0af00038ULL), ==, 1U);

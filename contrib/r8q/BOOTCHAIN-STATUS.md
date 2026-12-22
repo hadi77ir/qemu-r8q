@@ -2871,3 +2871,80 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     never committed).  Next: SurfaceFlinger crash
     reason (tombstone/hwcomposer/DRM), then
     system_server/boot completion.
+
+79. Display RSC / DISPCC PLL latch / SDE rev / GPUCC
+    GMU clock: composer survives, SF reaches EGL
+    (2026-12-22).
+    Stage 78 SF crash was composer-first: QTI
+    composer SIGSEGV null deref,
+    HWCSession::InitSupportedDisplaySlots
+    "Failed to create CoreInterface", SF killed
+    on composer onrestart, IDisplayConfig never
+    registered.  Root chain, three stacked model
+    gaps, each Samsung-source cited:
+    (1) disp_rsc af20000 in catch-all read
+    DRV_PRNT_CHLD_CONFIG 0, max_tcs 0 <
+    DT sleep1+wake1, rpmh_probe_tcs_config
+    -EINVAL (rpmh-rsc.c), sde_rsc probe failed
+    rpmh_dev null.  Catch-all absolute-address
+    model: config drv0 TCS 2 / NCPT 16
+    (unverified), both TCS STATUS idle; no
+    active TCS, no SPI 129.  sde_rsc then probes
+    ("sde rsc init successfully done").
+    (2) msm_drm master bind -22:
+    sde_power_resource_init clock set rate
+    failed, disp_cc_pll1 lucid set_rate
+    "PLL latch failed" -EINVAL
+    (clk-alpha-pll.c alpha_pll_lucid_set_rate
+    requires ACK_LATCH bit29 with UPDATE bit22
+    + UPDATE_BYPASS bit23).  DISPCC/NPUCC/
+    GPUCC/VIDEOCC PLL MODE ACK_LATCH now
+    follows UPDATE synchronously (CAMCC stage
+    67 rule).  core_clk 300 MHz = PLL1/2 binds.
+    (3) SDE catalog init -22: MDSS stub read
+    HW revision 0 at ae00000+0, "unsupported
+    chipset id:0", bind error path NULL-derefed
+    in msm_drm_uninit, kernel panic.  Display
+    harness now reports Kona SDE_HW_VER_600
+    0x60000000 read-only (step unverified).
+    Panel binds: "Successfully bind display
+    panel ss_dsi_panel_S6E3FC3_AMS646YD01_FHD"
+    (earlier panel_node-empty warn is the
+    secondary display, not primary).
+    (4) GPUCC gpu_cc_gmu_clk_src RCG CMD 0x1120
+    (gpucc-kona.c) plain regfile: CMD_UPDATE
+    stuck, update_config -EBUSY, "fail to
+    enable gpucc clk idx 0".  RCG CMD semantics
+    (UPDATE self-clears, ROOT_OFF=!ROOT_EN)
+    plus BRANCH_HALT CBCRs gx_gmu 0x1064 /
+    cx_gmu 0x1098 / cxo 0x109c CLK_OFF=!enable.
+    Runner: R8Q_RAM_STRINGS=1 dumps DRAM via
+    runner QMP in 16 MiB chunks (256 MiB chunk
+    OOM-killed runner beside 8 GiB guest),
+    deduped crash/display strings to scratch
+    only, never committed.
+    Verified: qtest 34/34 PASS (new disp RSC,
+    DISPCC PLL latch, SDE rev, GPUCC RCG/CBCR
+    assertions incl. negatives).  Resume
+    shift 4 cap 1500: composer t=1186 stays up
+    (vendor.qti.hard pid 950 at cap), SF
+    t=1221, zygote/preload as stage 78, no
+    composer crash, no IDisplayConfig loop.
+    New exact stop: SF kgsl_open ->
+    a6xx_gmu_start "GMU doesn't boot"
+    (CM3_FW_INIT_RESULT never 0x100, GBIF halt
+    ack timeouts on unwind), EGL abort
+    'no suitable EGLConfig found, giving up'
+    signal 6 loop, zygote restarted on SF
+    onrestart; system_server/boot completion
+    NOT reached.  Next: GMU boot/HFI handshake
+    model (adreno_a6xx_gmu.c) or EGL fallback
+    surface, then SF stable/system_server.
+    Queued after this stage (Augustus
+    2026-12-22): whole-UFS-disk allocation,
+    configurable nominal capacity profiles
+    32/64/128/256 GB + exact-blocks override
+    (his phone 256 GB, not default), sparse
+    container with LUN slices, userdata
+    remainder/GPT/geometry derived, current
+    LUN set preserved until verified.
