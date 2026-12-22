@@ -1027,6 +1027,45 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * so report 0x60080200, not just the version.
          */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x60080200U;
+    } else if ((s->ack_base + offset == 0x0c2630e4ULL ||
+                s->ack_base + offset == 0x0c2650e4ULL ||
+                s->ack_base + offset == 0x0c2630ecULL ||
+                s->ack_base + offset == 0x0c2650ecULL ||
+                (s->ack_base + offset >= 0x0c2630a0ULL &&
+                 s->ack_base + offset < 0x0c2630e0ULL) ||
+                (s->ack_base + offset >= 0x0c2650a0ULL &&
+                 s->ack_base + offset < 0x0c2650e0ULL)) &&
+               !strcmp(s->name, "sm8250-mmio-ack")) {
+        /*
+         * TSENS TM status (Samsung tsens2xxx.c, kona.dtsi
+         * tsens0/1 TM bases 0x0c263000/0x0c265000; in the
+         * catch-all, so keyed by absolute address -- a new
+         * ack window would break snapshot vmstate compat).
+         * TRDY (+0xe4) BIT(3) is FIRST_ROUND_COMPLETE:
+         * reading 0 made every tsens2xxx_get_temp() take
+         * the controller-reset path -- 145-line bus-id
+         * register dump, SCM TSENS re-init call, hw_init,
+         * -EAGAIN -- on every thermal poll (stage 74:
+         * 159 dumps in one sec_log ring, "first round not
+         * complete0x0" throughout, initcall crawl).
+         * SN_STATUS (+0xa0 + hw_id*4) BIT(21) is VALID
+         * with a 12-bit temp code in bits11:0 (driver
+         * converts code*100 mC); MIN_TEMP (+0xec) valid
+         * is BIT(16) with the same code.  Report a fixed
+         * 30.0 C (code 300); no thermal model, exact
+         * silicon temp is whatever the die is.  Other
+         * TRDY/status bits read 0 (no upper/lower/
+         * critical trip asserted, consistent with 30 C).
+         */
+        hwaddr addr = s->ack_base + offset;
+
+        if ((addr & 0xffU) == 0xe4U) {
+            val = 1U << 3;
+        } else if ((addr & 0xffU) == 0xecU) {
+            val = (1U << 16) | 300U;
+        } else {
+            val = (1U << 21) | 300U;
+        }
     } else if (!strcmp(s->name, "sm8250-sec-watchdog") &&
                (offset == 0xc || offset == 0x10)) {
         /*

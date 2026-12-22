@@ -2052,6 +2052,19 @@ static void test_apss_timer(void)
     g_assert_cmphex(readl(0x17c21010ULL), ==, 19200000U);
     g_assert_cmphex(readl(0x17c25010ULL), ==, 19200000U);
     g_assert_cmphex(readl(0x0c221010ULL), ==, 19200000U);
+    /*
+     * TSENS TM TRDY first-round-complete (BIT(3) at
+     * TM+0xe4, bases 0x0c263000/0x0c265000) and sensor
+     * status valid+temp (BIT(21)|code at TM+0xa0+n*4,
+     * BIT(16)|code at MIN_TEMP TM+0xec): reading 0 put
+     * every kernel get_temp() into the dump+SCM-reinit
+     * path (stage 74 initcall crawl).
+     */
+    g_assert_cmphex(readl(0x0c2630e4ULL), ==, 1U << 3);
+    g_assert_cmphex(readl(0x0c2650e4ULL), ==, 1U << 3);
+    g_assert_cmphex(readl(0x0c2630a0ULL), ==, (1U << 21) | 300U);
+    g_assert_cmphex(readl(0x0c2650dcULL), ==, (1U << 21) | 300U);
+    g_assert_cmphex(readl(0x0c2630ecULL), ==, (1U << 16) | 300U);
     qtest_end();
 }
 

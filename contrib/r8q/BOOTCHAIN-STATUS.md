@@ -2610,3 +2610,51 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     qtest 34/34.  Next: initcall speed / late
     initcalls, free_initmem, first-stage init,
     zygote watch (Augustus: tell him at zygote).
+74. **TSENS TRDY/status model + runner sample race;
+    long resume to guest t=163013, net initcall crawl
+    is the stop (2026-12-22)**: initcall crawl root
+    cause (first layer): TSENS TM TRDY (+0xe4, bases
+    0x0c263000/0x0c265000, kona.dtsi) read 0, so
+    FIRST_ROUND_COMPLETE BIT(3) never set and every
+    tsens2xxx_get_temp() (Samsung tsens2xxx.c) took
+    the controller-reset path: 145-line bus-id dump
+    (tsens-dbg.c), SCM TSENS re-init, hw_init,
+    -EAGAIN, on every thermal poll (159 dumps in one
+    sec_log ring, "first round not complete0x0").
+    Modelled in the catch-all by absolute address
+    (new ack window would break snapshot vmstate):
+    TRDY BIT(3), SN_STATUS (+0xa0+n*4) VALID BIT(21)
+    + temp code 300, MIN_TEMP (+0xec) BIT(16)+300
+    (fixed 30.0 C, code*100 mC per driver; no thermal
+    model).  Effect: sec_log lines/poll 23170 -> ~1400,
+    deferred_probe_initcall 14329 s -> 60 s guest,
+    ipa_module_init 1925 s -> 10 s, populate_rootfs
+    done, tsens temps read [n:300].  Runner: PC
+    sample QMP stop/cont raced the gdb watcher cont
+    and left the guest stopped a whole 30 s sample
+    interval (identical max_ts/log_lines at
+    consecutive samples; --no-breakpoints ~35%
+    faster in guest time); sample now reads info
+    registers on the running vCPU.  Hw breakpoints
+    beyond do_execve did not fire in diagnostic runs
+    (do_one_initcall/bonding/ipa_save_registers set
+    first, zero hits) -- treat BP absence as
+    unverified, log is the boundary evidence; PC
+    samples sit in ipa_save_registers+0x93c most
+    samples (aliasing vs hot loop unresolved, LR
+    pairs inconsistent).  Long resume --cap 5400
+    (killed by host service restart at 4999 s wall):
+    guest max_ts 163013, bp_hits do_execve only, no
+    panic, free_initmem/init/zygote NOT reached.
+    Exact stop: level-6 net initcalls -- spmi debug
+    returned t=622, bonding_init returned t=22862
+    after 21718 s guest, dummy/net_olddevs by
+    t=23240, Fixed MDIO probed t=47382, then no
+    further initcall return logged to t=163013
+    (phy/tun/rmnet/cnss region; rtnl/IPA-netdev
+    contention suspected, unproven).  qtest 34/34
+    (TSENS TRDY/status/min-temp pinned).  Next:
+    pin the blocked net initcall + rtnl holder
+    (software breakpoints or stack sample), then
+    late initcalls, free_initmem, first-stage init,
+    zygote watch (Augustus: tell him at zygote).

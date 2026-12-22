@@ -522,11 +522,18 @@ def cmd_resume(args):
                     reason = "init-observed"
                     break
                 continue
-            qmp.cmd("stop")
+            # No QMP stop/cont around the sample: with the
+            # gdb watcher also cont-ing on the T02 stop
+            # packet, the race left the guest stopped for a
+            # whole sample interval (stage 74: identical
+            # max_ts/log_lines at consecutive samples, and
+            # --no-breakpoints ran ~35% faster in guest
+            # time).  info registers on the running vCPU
+            # is approximate, which the PC sample already
+            # was (PC/LR pairs are not always consistent).
             regs = qmp.cmd("human-monitor-command",
                            {"command-line":
                             "info registers"})["return"]
-            qmp.cmd("cont")
             m = re.search(r"PC=([0-9a-f]+)", regs)
             lr = re.search(r"X30=([0-9a-f]+)", regs)
             max_ts = max((x[0] for x in lines), default=0)
