@@ -2767,3 +2767,49 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     caller (kallsyms from stock boot.img) and
     pin what waits at t~4098 (keymaster/
     vaultkeeper/vold region), then zygote watch.
+77. **t~4098 delay symbolized (die after page fault);
+    shift 4 resume to post-fs-data, zygote blocked
+    on TZ apps + 1.8 GiB RAM (2026-12-22)**: stock
+    kernel kallsyms extracted from local boot.img
+    (contrib/r8q/kallsym.py; base-relative offsets,
+    names misaligned by 42 leading symbols, slide
+    0x170000 for the stage-73 snapshot).  Stage-76
+    stall: PC arch_counter_get_cntvct+0x24, LR
+    __const_udelay, stack die+0x294 <-
+    do_page_fault+0x284 -- kernel died and waited
+    in udelay for a watchdog bite/reset that is
+    not modelled.  Runner log regex fixed
+    (<\d+> priorities; init service lines were
+    invisible), stack dump on breakpoint hit,
+    zygote/surfaceflinger comm markers.  Resume
+    default icount shift 6 -> 4 (guest time ~10x
+    wall at 6, ~3.5x at 4).  Verified shift-4
+    resume, die/panic breakpoints armed: init
+    guest t=85.2, late-init/early-fs/fs/post-fs/
+    late-fs complete, post-fs-data reached, no
+    die/panic to guest t=997 (killed there).
+    Exact stop: init blocked in post-fs-data
+    exec /system/bin/vdc --wait cryptfs
+    enablefilecrypto (t=717) waiting vold;
+    class_start main / zygote never reached,
+    SurfaceFlinger not started.  Userspace
+    blockers: kernel sees only 1.8 GiB RAM
+    ("Memory: 1226884K/1810708K", camera/
+    secure-display CMA pools fail) although the
+    machine has 8 GiB -- SBL1/ABL DDR size
+    reporting under nullified training is wrong
+    (ddr.bin absent from package, DDR partition
+    zero-filled); TZ secure apps fail to load
+    (vaultkeeper "Loading app vaultkee failed.
+    Err = [-12]", gatekeeper/keymaster-sb abort
+    loop, keystore2 never registers, vold
+    enablefilecrypto never completes);
+    efs/sec_efs zero-filled partitions fail
+    mount (invalid ext4 superblock), /efs
+    read-only.  Zygote NOT reached.  qtest
+    unchanged (tooling only).  Next: DDR size
+    reporting (SBL1 "ddr size = %dGB" path /
+    SMEM DDR info ABL builds the memory map
+    from), then QSEE TA load -12, efs/sec_efs
+    provisioning, post-fs-data completion,
+    zygote watch.

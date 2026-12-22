@@ -84,7 +84,7 @@ INIT_BREAKPOINTS = {
 }
 EXTRA_BREAKPOINTS = {}
 LINE = re.compile(
-    rb"<\d>\[\s*(\d+\.\d+)\]\s*\[\d+:\s*(.+):\s+(\d+)\]\s*(.*)")
+    rb"<\d+>\[\s*(\d+\.\d+)\]\s*\[\d+:\s*([^:\]]+):\s+(\d+)\]\s*(.*)")
 NOISE = re.compile(
     r"tsens|ctrl:|cntrl:|ctl:|bus-id|pet_watchdog|"
     r"Start of .*dump|TM dump|thermal_sys|virt zone|"
@@ -544,6 +544,25 @@ def cmd_resume(args):
                       f"x1={regs[1]:#x} lr={regs[30]:#x} "
                       f"sp={regs[31]:#x} hits={bp_hits}",
                       flush=True)
+                # Stack qwords that look like kernel text:
+                # symbolize offline (contrib/r8q/kallsym.py,
+                # runtime VA minus KASLR slide).  Stage 77:
+                # die/do_page_fault stack pinned the t=4098
+                # stall; regs alone did not.
+                try:
+                    mem = gdb.send(f"m{regs[31]:x},400")
+                    raw = bytes.fromhex(mem)
+                    words = []
+                    for off in range(0, len(raw) - 7, 8):
+                        w = struct.unpack_from(
+                            "<Q", raw, off)[0]
+                        if w >> 40 == 0xffffff:
+                            words.append(f"{w:#x}")
+                    print("    bp-stack: " + " ".join(words),
+                          flush=True)
+                except Exception as e:
+                    print(f"bp stack dump failed: {e!r}",
+                          flush=True)
                 if name == "hyp_deadloop":
                     print("hyp regs " + " ".join(
                         f"x{i}={regs[i]:#x}" for i in range(31)) +
@@ -590,6 +609,13 @@ def cmd_resume(args):
                     print(f"    t={x[0]:.1f} [{x[1]}:{x[2]}] "
                           f"{x[3][:200]}", flush=True)
             mean.flush()
+            for x in new:
+                if x[1].startswith(("zygote", "surfaceflinger")):
+                    print(f"[{time.time()-t0:.0f}s] "
+                          f"ZYGOTE/SF comm {x[1]}:{x[2]} "
+                          f"t={x[0]:.1f} {x[3][:160]}",
+                          flush=True)
+                    break
             if poll % 6:
                 # PC sampling stops the guest; do it every
                 # ~30 s, log polling stays at --poll cadence.
@@ -703,8 +729,8 @@ def main():
     ap.add_argument("--cap", type=int, default=7000,
                     help="wall cap seconds (capture needs ~1500)")
     ap.add_argument("--icount-shift", type=int, default=None,
-                    help="default: capture 10, resume/verify 8 "
-                         "(stage 64/65)")
+                    help="default: capture 10, resume/verify 4 "
+                         "(stage 77)")
     ap.add_argument("--poll", type=int, default=5,
                     help="resume sec_log poll seconds")
     ap.add_argument("--no-icount", action="store_true",
@@ -731,16 +757,16 @@ def main():
                          "(use with --no-breakpoints)")
     args = ap.parse_args()
     if args.icount_shift is None:
-        # Stage 75: resume shift 6, not 8.  At shift 8
-        # guest time races ~30x wall; periodic work
-        # (sec_debug_partition, fps, Long Runnable)
-        # fires 30x too often and starves initcalls:
-        # bonding_init held rtnl in
-        # net_rx_queue_update_kobjects ~720 s wall /
-        # 21718 s guest.  At shift 6 bonding returns
-        # in 0.64 s guest and boot reaches cam_cpas
-        # in 25 s wall.  Capture stays shift 10.
-        args.icount_shift = 10 if args.mode == "capture" else 6
+        # Stage 75: resume shift 6, not 8 (guest time
+        # ~30x wall starved initcalls).  Stage 77:
+        # shift 4, not 6.  Shift 6 still races guest
+        # time ~10x wall in userspace; boot died in
+        # do_page_fault -> die -> udelay waiting a
+        # watchdog bite at guest t~4098.  Shift 4 is
+        # ~3.5x wall: init at guest t=85, post-fs-data
+        # reached, no die/panic to guest t=997.
+        # Capture stays shift 10.
+        args.icount_shift = 10 if args.mode == "capture" else 4
     os.makedirs(args.scratch, exist_ok=True)
     {"capture": cmd_capture, "resume": cmd_resume,
      "verify": cmd_verify}[args.mode](args)
