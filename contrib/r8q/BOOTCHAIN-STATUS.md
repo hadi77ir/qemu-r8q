@@ -2948,3 +2948,52 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     container with LUN slices, userdata
     remainder/GPT/geometry derived, current
     LUN set preserved until verified.
+
+80. Whole-UFS-disk allocation, configurable capacity
+    (2026-12-22, Augustus direction).
+    One sparse container instead of four LUN drives:
+    make-stock-ufs-disk.py builds disk.img +
+    geometry.json; LUNs are raw blockdev slices
+    (offset/size) inside it, partitions at PIT LBAs,
+    USERDATA fills LUN0 remainder, backup GPT at
+    each slice end, geometry descriptor total =
+    chosen total (sum of slices).  Capacity
+    profiles 32/64/128/256 nominal decimal GB
+    (default 32 class for boot work; Augustus's
+    phone is 256, not default allocation) plus
+    --total-blocks/--total-bytes exact override;
+    real UFS raw capacity is part-specific and
+    nominal profiles do not claim it.  Boot LUN
+    slices 1099 blocks, LUN3 12491 blocks (PIT
+    partition end + GPT tail, exactly the verified
+    LUN image sizes; PIT SGPT starts are not slice
+    ends, silicon allocation rounding unverified).
+    Validation refuses totals where stock
+    partitions + minimum userdata (default 16 GiB,
+    stock userdata sparse size) do not fit.
+    Userdata remainder: 32G 17.86 GiB, 64G 47.66,
+    128G 107.27, 256G 226.47.  Runner
+    --ufs-disk DIR --ufs-mode snapshot|persistent:
+    snapshot = per-LUN qcow2 overlays in scratch
+    over read-only slices (container untouched;
+    slices sharing one parent node conflict on
+    write permission, each opens the container
+    separately), persistent = slices write the
+    container (Odin/installer).  Legacy
+    luns-samsung drives remain default and
+    preserved; superseded luns-alias/luns-guid
+    (~11 GiB allocated each, verified unused)
+    deleted.
+    Verified: plan unit tests 3/3 (profiles,
+    too-small refusal, exact-blocks shape);
+    32G container apparent 32000000000 B,
+    allocated 11595567104 B; runner verify
+    round-trip PASS on slices; resume shift 4
+    cap 1500 on the stage-78 kernel-entry
+    snapshot (captured on old LUN set; recapture
+    on disk owed for capacity-exact paths):
+    userdata F2FS resized 4032000 -> 4507136
+    4K blocks and mounted, zygote + composer
+    (vendor.qti.hard) + SF reached, same GMU/EGL
+    exact stop as stage 79.  Next: GMU boot/HFI
+    handshake, recapture on whole disk.

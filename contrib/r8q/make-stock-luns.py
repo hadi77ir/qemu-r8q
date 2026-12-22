@@ -233,7 +233,13 @@ def gpt_header(my_lba, alt_lba, first_usable, last_usable, disk_guid,
     struct.pack_into("<I", hdr, 16, crc)
     return bytes(hdr)
 
-def build_lun(lun, parts, dirs, out_path, userdata_blocks):
+def build_lun(lun, parts, dirs, out_path, userdata_blocks,
+              total_blocks_override=None, base_offset=0,
+              out_file=None):
+    # Whole-disk mode (make-stock-ufs-disk.py): the LUN is a
+    # slice of one container file at base_offset with an exact
+    # total_blocks_override; GPT/userdata derive from it and
+    # overflow is an error, never a silent resize.
     # Resolve partition contents first so failures happen before writing.
     resolved, missing, formatted = [], [], []
     for p in parts:
@@ -272,6 +278,13 @@ def build_lun(lun, parts, dirs, out_path, userdata_blocks):
     last = max(p["start"] + b for p, b, _, _ in resolved)
     gpt_blocks = GPT_ENTRIES * GPT_ENTRY_SIZE // BLOCK
     total_blocks = last + gpt_blocks + 1  # backup entries + header
+    if total_blocks_override is not None:
+        if total_blocks_override < total_blocks:
+            raise SystemExit(
+                f'LUN{lun}: partitions end at block {last}, need '
+                f'{total_blocks} blocks with backup GPT, slice is '
+                f'{total_blocks_override} blocks')
+        total_blocks = total_blocks_override
     first_usable = 2 + gpt_blocks
     last_usable = total_blocks - gpt_blocks - 2
 
@@ -288,28 +301,32 @@ def build_lun(lun, parts, dirs, out_path, userdata_blocks):
     entries_crc = binascii.crc32(bytes(entries)) & 0xffffffff
     disk_guid = uuid.uuid5(NS, f"r8q-stock:lun{lun}:disk")
 
-    if os.path.exists(out_path):
+    if out_file is None and os.path.exists(out_path):
         raise SystemExit(f"refusing to overwrite {out_path}")
-    with open(out_path, "wb") as f:
-        f.truncate(total_blocks * BLOCK)
+    f = out_file if out_file is not None else open(out_path, "wb")
+    try:
+        if out_file is None:
+            f.truncate(total_blocks * BLOCK)
         # Protective MBR
         mbr = bytearray(BLOCK)
         mbr[446 + 4] = 0xEE
         struct.pack_into("<II", mbr, 446 + 8, 1, min(total_blocks - 1, 0xffffffff))
         mbr[510:512] = b"\x55\xaa"
-        f.seek(0); f.write(mbr)
-        f.seek(BLOCK)
+        f.seek(base_offset); f.write(mbr)
+        f.seek(base_offset + BLOCK)
         f.write(gpt_header(1, total_blocks - 1, first_usable, last_usable,
                            disk_guid, 2, entries_crc))
-        f.seek(2 * BLOCK); f.write(entries)
-        f.seek((total_blocks - 1 - gpt_blocks) * BLOCK); f.write(entries)
-        f.seek((total_blocks - 1) * BLOCK)
+        f.seek(base_offset + 2 * BLOCK); f.write(entries)
+        f.seek(base_offset + (total_blocks - 1 - gpt_blocks) * BLOCK)
+        f.write(entries)
+        f.seek(base_offset + (total_blocks - 1) * BLOCK)
         f.write(gpt_header(total_blocks - 1, 1, first_usable, last_usable,
                            disk_guid, total_blocks - 1 - gpt_blocks,
                            entries_crc))
         for p, blocks, path, is_lz4 in resolved:
             if path:
-                size, sha = write_image(f, p["start"] * BLOCK, path, is_lz4)
+                size, sha = write_image(f, base_offset + p["start"] * BLOCK,
+                                        path, is_lz4)
                 if size > blocks * BLOCK:
                     raise SystemExit(
                         f"LUN{lun} {p['name']}: image {path} expanded "
@@ -317,8 +334,11 @@ def build_lun(lun, parts, dirs, out_path, userdata_blocks):
                 p["_size"], p["_sha"] = size, sha
             elif p["name"] in FORMAT_EMPTY_EXT4:
                 size, sha = format_empty_ext4(
-                    f, p["start"] * BLOCK, blocks, p["name"])
+                    f, base_offset + p["start"] * BLOCK, blocks, p["name"])
                 p["_size"], p["_sha"] = size, sha
+    finally:
+        if out_file is None:
+            f.close()
     print(f"LUN{lun}: {out_path} {total_blocks * BLOCK} B "
           f"({len(resolved)} partitions, zero-filled: "
           f"{', '.join(missing) if missing else 'none'}; "

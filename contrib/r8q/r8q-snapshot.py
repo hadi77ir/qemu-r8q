@@ -182,11 +182,76 @@ def launch(args, tag, extra, paused=True, gdb=True):
                 if gdb else []) + \
           (["-S"] if paused else []) + \
           shlex.split(os.environ.get("R8Q_QEMU_EXTRA", "")) + extra
-    for i in range(4):
-        cmd += ["-drive",
-                f"file={args.ingredients}/luns-samsung/lun{i}.img,"
-                f"format=raw,snapshot=on,if=none,id=lun{i}",
-                "-device", f"ufs-lu,bus=ufs0,drive=lun{i},lun={i}"]
+    if getattr(args, "ufs_disk", None):
+        # Whole-UFS-disk container (stage 80,
+        # make-stock-ufs-disk.py): one sparse disk.img,
+        # LUNs are raw blockdev slices at geometry.json
+        # offsets.  Snapshot mode (default) puts a qcow2
+        # qcow2 overlays over each slice in scratch
+        # (guest writes discarded, container untouched);
+        # persistent mode writes the container itself
+        # (Odin/installer work).  Drive ids stay lun0..3.
+        # Resume compat: a kernel-entry snapshot captured
+        # on the old LUN set resumes on slices (ABL had
+        # only read; kernel probes geometry fresh), but
+        # recapture on the disk for exactness before
+        # trusting capacity-sensitive paths.
+        geo = json.load(open(os.path.join(
+            args.ufs_disk, "geometry.json")))
+        disk = os.path.join(args.ufs_disk, "disk.img")
+        # Per-LUN stack, each opening the container
+        # separately: slices sharing one parent node
+        # conflict on write permission in the block
+        # layer.  Snapshot: file(ro) -> raw slice ->
+        # qcow2 overlay (scratch, discarded).
+        # Persistent: file(rw) -> raw slice.
+        for lun in geo["luns"]:
+            i = lun["lun"]
+            if args.ufs_mode == "snapshot":
+                overlay = os.path.join(
+                    args.scratch, f"ufs-overlay-lun{i}.qcow2")
+                if os.path.exists(overlay):
+                    os.unlink(overlay)
+                qemu_img = os.path.join(
+                    os.path.dirname(args.qemu), "qemu-img")
+                subprocess.run(
+                    [qemu_img, "create", "-q", "-f", "qcow2",
+                     overlay, str(lun["size_bytes"])],
+                    check=True)
+                cmd += [
+                    "-blockdev",
+                    f"driver=file,filename={disk},"
+                    f"node-name=ufsfile{i},read-only=on",
+                    "-blockdev",
+                    f"driver=raw,file=ufsfile{i},"
+                    f"offset={lun['offset_bytes']},"
+                    f"size={lun['size_bytes']},"
+                    f"node-name=lun{i}back,read-only=on",
+                    "-blockdev",
+                    f"driver=file,filename={overlay},"
+                    f"node-name=lun{i}ovfile",
+                    "-blockdev",
+                    f"driver=qcow2,file=lun{i}ovfile,"
+                    f"backing=lun{i}back,node-name=lun{i}"]
+            else:
+                cmd += [
+                    "-blockdev",
+                    f"driver=file,filename={disk},"
+                    f"node-name=ufsfile{i}",
+                    "-blockdev",
+                    f"driver=raw,file=ufsfile{i},"
+                    f"offset={lun['offset_bytes']},"
+                    f"size={lun['size_bytes']},"
+                    f"node-name=lun{i}"]
+            cmd += ["-device",
+                    f"ufs-lu,bus=ufs0,drive=lun{i},lun={i}"]
+    else:
+        for i in range(4):
+            cmd += ["-drive",
+                    f"file={args.ingredients}/luns-samsung/lun{i}.img,"
+                    f"format=raw,snapshot=on,if=none,id=lun{i}",
+                    "-device",
+                    f"ufs-lu,bus=ufs0,drive=lun{i},lun={i}"]
     log = open(os.path.join(args.scratch, f"{tag}.qemu.log"), "wb")
     proc = subprocess.Popen(cmd, stdout=log, stderr=log)
     time.sleep(2)
@@ -792,6 +857,14 @@ def main():
                          "(stale-snapshot compat, stage 73)")
     ap.add_argument("--after-init", type=int, default=300,
                     help="resume: seconds to observe after init")
+    ap.add_argument("--ufs-disk", default=None,
+                    help="whole-UFS-disk dir (disk.img + "
+                         "geometry.json, make-stock-ufs-disk.py); "
+                         "default: legacy luns-samsung drives")
+    ap.add_argument("--ufs-mode", choices=["snapshot", "persistent"],
+                    default="snapshot",
+                    help="whole-disk writes: qcow2 overlay "
+                         "discarded (default) or container itself")
     ap.add_argument("--stop-samples", action="store_true",
                     help="resume: QMP-stop at each PC sample and "
                          "dump kernel-text stack qwords "
