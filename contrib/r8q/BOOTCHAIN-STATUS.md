@@ -3295,3 +3295,20 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next: batch 0x17c23000 frame page; faster-host
     resume per HOST-BRINGUP.md section 9.  Stock
     30000 ms timeout untouched; guest unmodified.
+89. Third APSS timer frame batched; wall is pure TCG.
+    0x17c23000 added to apss-timer-ram-batch, ack
+    count/CNTFRQ specials at +0x3000/+0x3010 for
+    quirk-off parity.  qtest 37/37 incl. negatives.
+    Capture slowhost89 684 s wall.  Resume persistent
+    slowhost smp4 shift3 cap2400, profile on: zygote
+    t=225.4, SF t=278.5, bootanim t=289.2, guest log
+    frozen t=333.4 to cap; comms zygote64/app_process64
+    + surfaceflinger + BootAnimation alive, no preload
+    timeout, system_server/boot_completed NOT reached.
+    Profile: apss-clk reads 485k -> 2 (paired +0x3000/
+    +0x3004 traps gone), catch-all 392k/428k, gpu
+    209k/103k.  No MMIO hotspot remains at scale;
+    exact stop is zygote preload under single-thread
+    icount TCG on 1.5-CPU cell.  Next: faster-host
+    resume per HOST-BRINGUP.md section 9.  Stock
+    30000 ms timeout untouched; guest unmodified.
