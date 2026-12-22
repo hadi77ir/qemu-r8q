@@ -2737,6 +2737,61 @@ static void test_apss_pdc(void)
     qtest_end();
 }
 
+
+static char *quirks_qom_get(void)
+{
+    QDict *resp = qtest_qmp(global_qtest,
+        "{'execute': 'qom-get', 'arguments': "
+        "{'path': '/machine', 'property': 'quirks'}}");
+    const char *ret = qdict_get_str(resp, "return");
+    char *out = g_strdup(ret);
+
+    qobject_unref(resp);
+    return out;
+}
+
+static void test_quirks(void)
+{
+    g_autofree char *resolved = NULL;
+
+    /* Default preset stock-hyj1 expands exactly. */
+    r8q_start(NULL);
+    resolved = quirks_qom_get();
+    g_assert_cmpstr(resolved, ==,
+        "adc-nullify,cp-pm4-executor,ddr-geometry,"
+        "devcfg-counts,gmu-hfi-responder,icb-nullify,"
+        "pbl-auth-stub");
+    qtest_end();
+
+    /* none: clean machine, empty resolved set. */
+    qtest_start("-machine r8q,quirks=none -m 512M -smp 2 "
+                "-display none");
+    g_free(resolved);
+    resolved = quirks_qom_get();
+    g_assert_cmpstr(resolved, ==, "");
+    qtest_end();
+
+    /* Preset composition + override after preset. */
+    qtest_start("-machine "
+                "r8q,quirks=stock-hyj1/-cp-pm4-executor/+ack-window "
+                "-m 512M -smp 2 -display none");
+    g_free(resolved);
+    resolved = quirks_qom_get();
+    g_assert_cmpstr(resolved, ==,
+        "ack-window,adc-nullify,ddr-geometry,devcfg-counts,"
+        "gmu-hfi-responder,icb-nullify,pbl-auth-stub");
+    qtest_end();
+
+    /* all includes unmigrated registered quirks. */
+    qtest_start("-machine r8q,quirks=all -m 512M -smp 2 "
+                "-display none");
+    g_free(resolved);
+    resolved = quirks_qom_get();
+    g_assert_true(strstr(resolved, "invented-harness") != NULL);
+    g_assert_true(strstr(resolved, "snapshot-compat") != NULL);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -2784,5 +2839,6 @@ int main(int argc, char **argv)
                    test_strict_ufs_conformance);
     qtest_add_func("/r8q/strict-assert-mode-and-inject-plumbing",
                    test_strict_assert_mode_and_inject_plumbing);
+    qtest_add_func("/r8q/quirks", test_quirks);
     return g_test_run();
 }

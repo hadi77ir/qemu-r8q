@@ -3096,3 +3096,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     then quirks subsystem (Augustus direction), then
     workable gate (persistent second boot, display/
     input evidence, adb/userspace services).
+83. Quirks subsystem (Augustus direction: every quirk
+    behind a feature flag; presets are aliases expanding
+    to whole combinations; shared + machine-specific).
+    Common subsystem hw/core/quirks.c +
+    include/hw/quirks.h: registry entries {id, scope
+    generic|soc:sm8250|board:r8q|firmware:stock-hyj1,
+    category, evidence}, presets as data table
+    (none|mainline|stock-hyj1|stock-gsi|installer|all,
+    presets include presets), spec tokens left-to-right
+    preset|+id|-id (separators ; or /; machine option
+    values cannot carry , or ;), unknown/cycle/
+    inapplicable-scope loud errors, resolved set logged
+    at startup, queryable via machine property quirks
+    getter, pinned in vmstate (mismatch on load is an
+    error).  Machine registers its table+presets+scopes;
+    default stock-hyj1; runner explicitly sets
+    quirks=stock-hyj1.  Migrated gates: pbl-auth-stub
+    (stock-boot without it fails truthfully at startup
+    naming the quirk), devcfg-counts, adc-nullify,
+    icb-nullify, ddr-geometry (HYJ1 cave stubs
+    individually toggleable), gmu-hfi-responder,
+    cp-pm4-executor (off: CP never executes, idle check
+    fails truthfully).  Registered but UNMIGRATED
+    (code sites not gated yet): ack-window,
+    aop-dalcfg-blob, invented-harness, snapshot-compat.
+    Verified: qtest 35/35 (default expansion exact,
+    none empty, preset+override composition, all
+    includes unmigrated); manual quirks=bogus loud
+    error, quirks=none+stock-boot truthful failure.
+    Cycle/scope error paths exist but are not reachable
+    from the r8q table (no cyclic preset, all scopes
+    apply) -- untested by construction, labelled.

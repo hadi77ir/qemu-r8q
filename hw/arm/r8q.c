@@ -22,6 +22,7 @@
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/r8q-strict.h"
+#include "hw/quirks.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "system/address-spaces.h"
@@ -118,6 +119,89 @@ static void r8q_set_strict_inject(Object *obj, const char *value,
 static char *r8q_get_strict_summary(Object *obj, Error **errp)
 {
     return r8q_strict_summary();
+}
+
+/*
+ * Quirks registry (stage 83, Augustus direction): every quirk
+ * behind a flag; presets are aliases expanding to whole
+ * combinations, composable left-to-right with +id/-id.  Entries
+ * marked unmigrated are registered for transparency but their
+ * code sites are not gated yet (see BOOTCHAIN-STATUS.md).
+ */
+static const QuirkInfo r8q_quirks[] = {
+    { "pbl-auth-stub", "firmware:stock-hyj1", "pbl-auth",
+      "PBL mask ROM absent; stub loads xbl.elf, fabricates "
+      "shared data, auth unmodelled (dev-fused)" },
+    { "devcfg-counts", "firmware:stock-hyj1", "devcfg-nullify",
+      "devcfg SMPS/LDO counts under default CDT; HYJ1 cave stub" },
+    { "adc-nullify", "firmware:stock-hyj1", "devcfg-nullify",
+      "DAL ADC read under default CDT; HYJ1 cave stub" },
+    { "icb-nullify", "firmware:stock-hyj1", "devcfg-nullify",
+      "icbcfg attach chipinfo match; HYJ1 cave stub" },
+    { "ddr-geometry", "firmware:stock-hyj1", "ddr-geometry",
+      "DSF training nullified; geometry from ram_size, "
+      "HYJ1 cave stub (stage 78)" },
+    { "gmu-hfi-responder", "soc:sm8250", "gmu-hfi-responder",
+      "CM3 firmware not emulated; HFI queue responder "
+      "(stage 81)" },
+    { "cp-pm4-executor", "soc:sm8250", "cp-executor",
+      "CP PM4 walk/fence completion, no rendering "
+      "(stage 82)" },
+    { "ack-window", "soc:sm8250", "ack-window",
+      "UNMIGRATED: ACK regfile windows with modelled bits" },
+    { "aop-dalcfg-blob", "soc:sm8250", "aop-stub",
+      "UNMIGRATED: AOP DALCFG blob construction" },
+    { "invented-harness", "board:r8q", "invented-harness",
+      "UNMIGRATED: synthetic peripherals (camera/sensors)" },
+    { "snapshot-compat", "generic", "snapshot-compat",
+      "UNMIGRATED: stale-snapshot compatibility shims" },
+    { NULL, NULL, NULL, NULL },
+};
+
+static const char *const r8q_preset_none[] = { NULL };
+static const char *const r8q_preset_mainline[] = {
+    "gmu-hfi-responder", "cp-pm4-executor", NULL
+};
+static const char *const r8q_preset_stock_hyj1[] = {
+    "mainline", "pbl-auth-stub", "devcfg-counts", "adc-nullify",
+    "icb-nullify", "ddr-geometry", NULL
+};
+static const char *const r8q_preset_stock_gsi[] = {
+    "stock-hyj1", NULL
+};
+static const char *const r8q_preset_installer[] = {
+    "stock-hyj1", NULL
+};
+static const char *const r8q_preset_all[] = {
+    "stock-hyj1", "ack-window", "aop-dalcfg-blob",
+    "invented-harness", "snapshot-compat", NULL
+};
+
+static const QuirkPreset r8q_quirk_presets[] = {
+    { "none", "no quirks; stock chain fails truthfully",
+      r8q_preset_none },
+    { "mainline", "mainline kernel GPU path", r8q_preset_mainline },
+    { "stock-hyj1", "stock HYJ1 boot chain", r8q_preset_stock_hyj1 },
+    { "stock-gsi", "stock chain + GSI", r8q_preset_stock_gsi },
+    { "installer", "GSI installer on stock chain",
+      r8q_preset_installer },
+    { "all", "every registered quirk", r8q_preset_all },
+    { NULL, NULL, NULL },
+};
+
+static const char *const r8q_quirk_scopes[] = {
+    "soc:sm8250", "board:r8q", "firmware:stock-hyj1", NULL
+};
+
+static char *r8q_get_quirks(Object *obj, Error **errp)
+{
+    return quirks_resolved_string();
+}
+
+static void r8q_set_quirks(Object *obj, const char *value,
+                           Error **errp)
+{
+    quirks_resolve(value, errp);
 }
 
 
@@ -1055,6 +1139,14 @@ static void r8q_init(MachineState *machine)
                     "(4x cortex-a55 + 4x cortex-a77/cortex-a76)");
     }
 
+    if (s->stock_boot && !quirks_enabled("pbl-auth-stub")) {
+        error_report("r8q: stock-boot requires quirk "
+                     "'pbl-auth-stub' (PBL ROM not emulated); "
+                     "resolved quirks {%s}",
+                     quirks_resolved_string());
+        exit(1);
+    }
+    quirks_register_vmstate();
     r8q_strict_set_poll_limit(s->strict_poll_limit);
     object_initialize_child(OBJECT(machine), "soc", &s->soc, TYPE_SM8250);
     object_property_set_bool(OBJECT(&s->soc), "guest-el2", s->guest_el2,
@@ -1143,6 +1235,13 @@ static void r8q_machine_class_init(ObjectClass *oc, const void *data)
         "strict-validation-inject",
         "Error injection: <peripheral>:<point>[:<count>] "
         "(count 0 = unlimited; default: none; e.g. ufs:is-error:1)");
+    object_class_property_add_str(oc, "quirks",
+                                  r8q_get_quirks, r8q_set_quirks);
+    object_class_property_set_description(oc, "quirks",
+        "Quirk presets/overrides, semicolon-separated left-to-right: "
+        "none|mainline|stock-hyj1|stock-gsi|installer|all, "
+        "+id/-id overrides; getter returns the resolved set "
+        "(default: stock-hyj1)");
     object_class_property_add_str(oc, "strict-validation-summary",
                                   r8q_get_strict_summary, NULL);
     object_class_property_set_description(oc,
@@ -1155,6 +1254,8 @@ static void r8q_machine_instance_init(Object *obj)
 {
     R8qMachineState *s = R8Q_MACHINE(obj);
 
+    quirks_register(r8q_quirks, r8q_quirk_presets, r8q_quirk_scopes);
+    quirks_resolve("stock-hyj1", &error_abort);
     object_property_add_uint64_ptr(obj, "strict-validation-poll-limit",
                                    &s->strict_poll_limit,
                                    OBJ_PROP_FLAG_READWRITE);

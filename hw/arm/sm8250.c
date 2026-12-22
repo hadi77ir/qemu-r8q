@@ -22,6 +22,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/misc/r8q-strict.h"
+#include "hw/quirks.h"
 #include "hw/misc/unimp.h"
 #include "crypto/hash.h"
 #include "qemu/log.h"
@@ -2175,13 +2176,21 @@ static void sm8250_devcfg_counts_install(void)
         };
         uint32_t orig = 0, branch = 0x1401313b;
         sm8250_devcfg_counts_installed = true;
+        if (!quirks_enabled("devcfg-counts") &&
+            !quirks_enabled("adc-nullify") &&
+            !quirks_enabled("icb-nullify") &&
+            !quirks_enabled("ddr-geometry")) {
+            return;
+        }
         physical_memory_read(0x1482a314ULL, &orig,
                              sizeof(orig));
         if (orig == 0xa9be4ff4U) {
+            if (quirks_enabled("devcfg-counts")) {
             physical_memory_write(0x14876800ULL, stub,
                                   sizeof(stub));
             physical_memory_write(0x1482a314ULL, &branch,
                                   sizeof(branch));
+            }
             /*
              * ADC voltage-read nullification: DAL ADC
              * attach selects the PM855 BSP config under
@@ -2189,7 +2198,7 @@ static void sm8250_devcfg_counts_install(void)
              * pm_driver_init DVDD reset, its only caller).
              * Stub the read to return 0; outputs unused.
              */
-            {
+            if (quirks_enabled("adc-nullify")) {
                 static const uint32_t adc_stub[] = {
                     0x52800000, 0xd65f03c0,
                 };
@@ -2256,7 +2265,7 @@ static void sm8250_devcfg_counts_install(void)
              * would select the real entry; that remains
              * open.  HYJ1 exact first-word match required.
              */
-            {
+            if (quirks_enabled("icb-nullify")) {
                 static const uint32_t icb_stub[] = {
                     0x90000008, /* adrp x8, 0x14876000 */
                     0x91260108, /* add x8, x8, #0x980 */
@@ -2341,7 +2350,7 @@ static void sm8250_devcfg_counts_install(void)
              * zero, as before; HBB consumers are the
              * next surface if they bite.
              */
-            {
+            if (quirks_enabled("ddr-geometry")) {
                 uint32_t ddr_orig = 0, ddr_ret = 0xd65f03c0;
                 uint64_t ram = MACHINE(qdev_get_machine())->ram_size;
                 uint64_t rank0 = ram;
@@ -3560,6 +3569,9 @@ static void sm8250_cp_submit(Sm8250AckState *s, uint32_t wptr)
     uint32_t rptr = s->regs[SM8250_GPU_RB_RPTR / 4] % rb_dwords;
     uint32_t span;
 
+    if (!quirks_enabled("cp-pm4-executor")) {
+        return; /* CP never executes: idle check fails truthfully */
+    }
     wptr %= rb_dwords;
     span = (wptr + rb_dwords - rptr) % rb_dwords;
     if (getenv("R8Q_CP_DEBUG")) {
@@ -4148,7 +4160,9 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 GUINT_TO_POINTER(cur | 0x800U));
         } else if (offset == 0x03d7e650 && (val & 1U)) {
             /* HOST2GMU HFI command queue doorbell. */
-            sm8250_gmu_hfi_process(s);
+            if (quirks_enabled("gmu-hfi-responder")) {
+                sm8250_gmu_hfi_process(s);
+            }
         }
         if (offset == 0x03d7e650 && val) {
             /*

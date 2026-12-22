@@ -169,7 +169,7 @@ def launch(args, tag, extra, paused=True, gdb=True):
     cmd = [args.qemu,
            "-machine",
            "r8q,stock-boot=on,stock-entry=0x1469b000,"
-           "strict-validation=warn",
+           "strict-validation=warn,quirks=stock-hyj1",
            "-smp", str(getattr(args, "smp", 1)), "-m", "8G",
            ] + ([] if getattr(args, "no_icount", False)
                 else ["-icount",
