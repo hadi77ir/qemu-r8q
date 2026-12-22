@@ -1,4 +1,4 @@
-subsystem: imperative summary, at most 75 chars, no period
+subsystem(module): imperative summary, at most 75 chars, no period
 
 Body wrapped at about 75 columns.  Explain why first: the
 problem, the exact stop, the evidence from stock code or
@@ -7,6 +7,10 @@ verified (qtest count, stock run guest times), and the new
 exact stop or next surface if relevant.  Stage numbers live
 here and in BOOTCHAIN-STATUS.md, never in the subject.
 One logical change per commit.
+
+Examples: hw/arm(cp): model ringbuffer PM4 fence and
+preemption switch; hw/core(quirks): add registry, presets
+and migrated gates.
 
 Fixes: <hash> (subject of the commit being fixed)
 Signed-off-by: Julius <julius@droidius.local>

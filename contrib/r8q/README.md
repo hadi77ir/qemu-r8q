@@ -14,8 +14,11 @@ only scripts, manifests (names/sizes) and hashes are recorded here.
 
 ## Commit style
 
-Linux style, as Linus Torvalds would accept: `subsystem:
-imperative summary` (at most 75 chars, no stage prefix, no
+Linux style, as Linus Torvalds would accept:
+`subsystem(module): imperative summary` (e.g.
+`hw/arm(cp): model ringbuffer PM4 fence and preemption
+switch`, `hw/core(quirks): add registry, presets and
+migrated gates`) (at most 75 chars, no stage prefix, no
 trailing period), blank line, body wrapped at about 75
 explaining why/problem first, then what changed, evidence
 and verification, exact stop/next if relevant; trailers

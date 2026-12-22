@@ -3138,3 +3138,7 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     pushed when the drift was caught; pushed history
     is not rewritten, so their stage-prefix subjects
     stand as the labelled exception.
+    Exact subject form (Augustus): subsystem(module):
+    imperative summary, e.g. hw/arm(cp): ...,
+    hw/core(quirks): ...; template/checker/README
+    updated.  Pushed 82/83 subjects stand.

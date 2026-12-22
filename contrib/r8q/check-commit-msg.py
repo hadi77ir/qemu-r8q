@@ -4,7 +4,7 @@
 Usage: check-commit-msg.py <file>   (commit-msg hook shape)
        check-commit-msg.py --range <rev-range>
 
-Rules (Augustus): subsystem: imperative summary <=75 chars,
+Rules (Augustus): subsystem(module): imperative summary <=75 chars,
 no stage prefix, no trailing period; blank line; body
 wrapped ~75; Signed-off-by trailer present.  Pushed history
 is not rewritten; this gates new commits only.
@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 
-SUBJECT = re.compile(r"^[\w./-]+(\([\w./-]+\))?: \S")
+SUBJECT = re.compile(r"^[\w./-]+\([\w./-]+\): \S")
 STAGE = re.compile(r"^\d+\(r8q\):")
 
 
@@ -33,7 +33,7 @@ def check(msg):
     if STAGE.match(subject):
         errors.append("stage prefix in subject; stage goes in body")
     if not SUBJECT.match(subject):
-        errors.append("subject must be 'subsystem: summary'")
+        errors.append("subject must be 'subsystem(module): summary'")
     if len(lines) > 1 and lines[1]:
         errors.append("second line must be blank")
     for line in lines[2:]:
