@@ -674,6 +674,14 @@ def cmd_resume(args):
                     print(f"    t={x[0]:.1f} [{x[1]}:{x[2]}] "
                           f"{x[3][:200]}", flush=True)
             mean.flush()
+            # Stage 85: a long resume aimed at boot
+            # completion should not burn the rest of its
+            # cap once init reports the property set.
+            if any(re.search(r"sys\.boot_completed.*\b1\b|"
+                             r"boot_completed=1", x[3])
+                   for x in new):
+                reason = "boot-completed"
+                break
             for x in new:
                 if x[1].startswith(("zygote", "surfaceflinger")):
                     print(f"[{time.time()-t0:.0f}s] "
@@ -786,7 +794,9 @@ def cmd_resume(args):
             mark = re.compile(
                 rb"Fatal signal|Abort message|tombstone|"
                 rb"surfaceflinger|hwcomposer|composer|"
-                rb"gralloc|EGL|drm|display", re.I)
+                rb"gralloc|EGL|drm|display|system_server|"
+                rb"boot_completed|BootAnimation|"
+                rb"ActivityManager", re.I)
             hits = []
             seen_s = set()
             chunk = os.path.join(args.scratch, "ram-chunk.bin")
