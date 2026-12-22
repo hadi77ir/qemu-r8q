@@ -2813,3 +2813,61 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     from), then QSEE TA load -12, efs/sec_efs
     provisioning, post-fs-data completion,
     zygote watch.
+
+78. DDR geometry / QSEE TA / zygote (2026-12-22).
+    Root cause of 1.8 GiB: bare-ret nullification of
+    DSF DDR training init removed the code that reads
+    density and fills DSF geometry; SBL1 faithfully
+    built SMEM 402 with 2x1 GiB SYS banks (available
+    0x7ee00000) from 256 MiB/channel/rank defaults,
+    ABL built DTB /memory from it, kernel saw
+    1810708K.  QSEE TA Err=[-12] was downstream:
+    camera (500 MiB) and secure_display (216 MiB)
+    CMA pools failed in the fragmented 2 GiB map,
+    msm_ion probe aborted -22, QSEECom clients got
+    ENOMEM allocating the ION shared buffer before
+    any TZ call.  Fix: geometry stubs in the SBL1
+    BSS cave write per-channel rank sizes (MiB,
+    DSF +0x30/+0x50, derived from machine ram_size)
+    at three entries, all HYJ1 first-word gated:
+    geometry builder 0x1482e994 (runs before
+    training init -- breakpoint-verified, sizes
+    still default there), training init 0x1483bab0
+    (nullified, as before), training restore
+    0x1483be44 (warm sec-data-reset boot takes
+    restore, not init; original restore runs first
+    via trampoline, sizes written after, return
+    value preserved).  Bases and DSF +0x19 left
+    alone.  Split matters: 2 GiB rank0 + 6 GiB
+    rank1 put rank1 at 0x180000000 with a 2 GiB
+    hole and ABL data-faulted FAR 0x2fd800000 in a
+    reset loop; all RAM in rank0 (rank1 zero)
+    gives contiguous 402 banks 0x80000000+1 GiB
+    (avail 0x3bb00000) and 0xc0000000+7 GiB.
+    603 density/manufacturer/HBB still zero.
+    efs/sec_efs: make-stock-luns formats empty
+    ext4 (deterministic UUID, label efs/sec_efs)
+    for EFS/SEC_EFS only -- labelled provisioning,
+    no per-device data faked; SPU excluded
+    (Samsung block magic).  LUNs rebuilt to
+    luns-samsung78 and swapped in (old set kept
+    as luns-samsung-pre78).
+    Verified: fresh kernel-entry capture 577s,
+    resume shift 4: "Memory: 6614300K/8049940K",
+    no CMA/ION failure, QSEECOM loaded apps
+    1/1 -> 2/2 -> 3/3 (vaultkeeper id 17 loaded),
+    enablefilecrypto completes, post-fs-data
+    completes, zygote-start t=1050.8, zygote +
+    zygote_secondary started t=1051.5/1051.8,
+    app_process64 "start zygote from appmain"
+    t=1081, boot_progress_preload_start t=1114.6.
+    ZYGOTE REACHED.  SurfaceFlinger starts
+    t=1213.9 then native-crash loops (crash_dump64,
+    binder ioctl -22, zygote restarted on SF
+    onrestart) -- display/hwcomposer surface is
+    the next wall.  qtest r8q-test PASS.
+    Snapshot kernel-entry78 installed as
+    kernel-entry.vmstate.gz (local ingredient,
+    never committed).  Next: SurfaceFlinger crash
+    reason (tombstone/hwcomposer/DRM), then
+    system_server/boot completion.

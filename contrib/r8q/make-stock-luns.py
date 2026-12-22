@@ -9,8 +9,15 @@ count (4096-byte blocks); this writes sparse raw LUN images with a
 GPT whose entries sit at exactly those LBAs, populated with the
 decompressed partition images where present and zero-filled (with a
 printed list) where the package has no image for a partition
-(e.g. EFS/KEYSTORE are provisioned per-device, USERDATA is sized
-by --userdata-gib).
+(e.g. KEYSTORE is provisioned per-device, USERDATA is sized
+by --userdata-gib).  Exception, stage 78: EFS/SEC_EFS with no
+image are formatted empty ext4 (labelled in the printout and
+manifest as formatted-empty) -- stock fstab mounts them as
+provisioned filesystems and never formats them itself, so
+zero-fill left /efs read-only and init's mkdir/copy steps
+failing.  Empty ext4 is honest provisioning, not faked
+per-device data: IMEI/factory/carrier contents stay absent
+and fail soft exactly as with zero-fill.
 
 GPT partition names are the PIT names lower-cased, matching the
 on-device GPT (xbl, abl, boot, ...); ABL/XBL look partitions up by
@@ -25,7 +32,8 @@ Example:
       --images ~/workspace/ingredients/r8q-stock/csc \
       -o ~/workspace/ingredients/r8q-stock/luns
 """
-import argparse, binascii, hashlib, json, os, struct, sys, uuid
+import argparse, binascii, hashlib, json, os, struct, subprocess
+import sys, tempfile, uuid
 
 BLOCK = 4096
 GPT_ENTRIES = 128
@@ -75,6 +83,37 @@ TYPE_GUIDS = {k: uuid.UUID(v) for k, v in {
     "persist": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
 }.items()}
 NS = uuid.UUID("72685f71-0000-4000-8000-000000000001")
+# Partitions stock mounts as provisioned ext4 and never formats
+# itself; formatted empty when the package has no image (above).
+# SPU is deliberately not here: ABL expects a Samsung block
+# magic there, empty ext4 would not satisfy it.
+FORMAT_EMPTY_EXT4 = {"EFS", "SEC_EFS"}
+
+def format_empty_ext4(f, offset, blocks, name):
+    """Write a fresh empty ext4 of blocks*BLOCK at offset in f.
+
+    Returns (size, sha256).  Deterministic UUID from the same
+    namespace as the GPT entries; mke2fs timestamps are not
+    pinned, the manifest sha256 records what was written.
+    """
+    label = name.lower()
+    fs_uuid = uuid.uuid5(NS, f"r8q-stock:formatted-empty:{label}")
+    with tempfile.NamedTemporaryFile(suffix=".ext4") as tmp:
+        tmp.truncate(blocks * BLOCK)
+        subprocess.run(
+            ["mke2fs", "-q", "-F", "-t", "ext4", "-b", str(BLOCK),
+             "-L", label, "-U", str(fs_uuid), tmp.name, str(blocks)],
+            check=True)
+        h = hashlib.sha256()
+        tmp.seek(0)
+        f.seek(offset)
+        while True:
+            chunk = tmp.read(8 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+            f.write(chunk)
+    return blocks * BLOCK, h.hexdigest()
 
 def parse_pit(path):
     d = open(path, "rb").read()
@@ -196,7 +235,7 @@ def gpt_header(my_lba, alt_lba, first_usable, last_usable, disk_guid,
 
 def build_lun(lun, parts, dirs, out_path, userdata_blocks):
     # Resolve partition contents first so failures happen before writing.
-    resolved, missing = [], []
+    resolved, missing, formatted = [], [], []
     for p in parts:
         if p["name"].startswith(("PGPT", "SGPT")):
             continue
@@ -224,6 +263,8 @@ def build_lun(lun, parts, dirs, out_path, userdata_blocks):
                 raise SystemExit(
                     f"LUN{lun} {p['name']}: image {path} expands to "
                     f"{size} B, partition is {blocks * BLOCK} B")
+        elif p["name"] in FORMAT_EMPTY_EXT4:
+            formatted.append(p["name"])
         else:
             missing.append(p["name"])
         resolved.append((p, blocks, path, is_lz4))
@@ -274,11 +315,19 @@ def build_lun(lun, parts, dirs, out_path, userdata_blocks):
                         f"LUN{lun} {p['name']}: image {path} expanded "
                         f"to {size} B, partition is {blocks * BLOCK} B")
                 p["_size"], p["_sha"] = size, sha
+            elif p["name"] in FORMAT_EMPTY_EXT4:
+                size, sha = format_empty_ext4(
+                    f, p["start"] * BLOCK, blocks, p["name"])
+                p["_size"], p["_sha"] = size, sha
     print(f"LUN{lun}: {out_path} {total_blocks * BLOCK} B "
           f"({len(resolved)} partitions, zero-filled: "
-          f"{', '.join(missing) if missing else 'none'})")
+          f"{', '.join(missing) if missing else 'none'}; "
+          f"formatted-empty ext4: "
+          f"{', '.join(formatted) if formatted else 'none'})")
     return [dict(lun=lun, name=p["name"].lower(), start=p["start"],
                  blocks=b, populated=path is not None,
+                 formatted_empty=(path is None and
+                                  p["name"] in FORMAT_EMPTY_EXT4),
                  sha256=p.get("_sha"), image_size=p.get("_size", 0))
             for p, b, path, _ in resolved]
 

@@ -2212,18 +2212,211 @@ static void sm8250_devcfg_counts_install(void)
              * logging, and SMEM/IMEM population after
              * training stays SBL1's.  HYJ1 exact
              * first-word match required.
+             *
+             * Stage 78: a bare ret left the DSF shared
+             * struct (pointer global 0x148b8698) at its
+             * minimum-density defaults, so SBL1's own
+             * boot_populate_ram_partition_table
+             * (0x1483834c) built a 2 GiB SMEM item 402
+             * (banks 0x80000000+1 GiB, 0x100000000+
+             * 1 GiB, available 2032 MiB) and ABL gave
+             * the kernel a 2 GiB /memory on an 8 GiB
+             * machine ("Memory: .../1810708K",
+             * androidboot.dram_info=...,2G).  The stub
+             * therefore also writes the per-channel
+             * sizes DSF training would have measured
+             * into that struct before returning:
+             * rank0 sizes MiB u32[4] +0x30, rank1
+             * +0x50 (field layout from the geometry
+             * builders 0x1482e994/0x1482ea40 and the
+             * partition struct builder 0x1483810c).
+             * Bases (+0x80/+0xc0, observed 0 /
+             * 0x40000000 at training entry) and the
+             * +0x19 byte (observed 8, not the final
+             * num_channels 4) are left alone: SBL1
+             * code after training transforms them
+             * into the 402 bank bases itself.  Bank split
+             * is a design choice, not observed stock.
+             * A 2 GiB rank0 + 6 GiB rank1 split was
+             * tried first: SBL1's base transform put
+             * rank1 at 0x180000000 (a 2 GiB hole at
+             * 0x100000000) and ABL data-faulted at
+             * FAR 0x2fd800000 in a reset loop.  All
+             * RAM in rank0 (rank1 sizes zero, skipped
+             * by the struct builder) yields contiguous
+             * banks from 0x80000000.  Sizes derive from
+             * ram_size; a RAM size that does not split
+             * into whole MiB per channel keeps the
+             * bare ret (and the 2 GiB default).
+             * 603 density/manufacturer fields stay
+             * zero, as before; HBB consumers are the
+             * next surface if they bite.
              */
             {
                 uint32_t ddr_orig = 0, ddr_ret = 0xd65f03c0;
+                uint64_t ram = MACHINE(qdev_get_machine())->ram_size;
+                uint64_t rank0 = ram;
+                uint64_t rank1 = 0;
 
                 physical_memory_read(0x1483bab0ULL, &ddr_orig,
                                      sizeof(ddr_orig));
-                if (ddr_orig == 0xd10383ffU) {
+                if (ddr_orig == 0xd10383ffU &&
+                    !(rank0 % (4 * MiB)) && !(rank1 % (4 * MiB))) {
+                    /* Cave 0x14876a00 (BSS gap after the
+                     * icb entry, before globals at
+                     * 0x14877000); literals at +0x38. */
+                    uint32_t ddr_stub[] = {
+                        0xd0000208, /* adrp x8, 0x148b8000 */
+                        0xf9434d08, /* ldr x8, [x8, #0x698] */
+                        0xb4000168, /* cbz x8, done */
+                        0x18000169, /* ldr w9, rank0_mib */
+                        0x1800016a, /* ldr w10, rank1_mib */
+                        0x9100c10e, /* add x14, x8, #0x30 */
+                        0x9101410f, /* add x15, x8, #0x50 */
+                        0x5280000d, /* mov w13, #0 */
+                        0xb82d79c9, /* loop: str w9, [x14,x13,lsl2] */
+                        0xb82d79ea, /* str w10, [x15,x13,lsl2] */
+                        0x110005ad, /* add w13, w13, #1 */
+                        0x710011bf, /* cmp w13, #4 */
+                        0x54ffff81, /* b.ne loop */
+                        0xd65f03c0, /* done: ret */
+                        0, 0,       /* rank0_mib, rank1_mib */
+                    };
+                    uint32_t ddr_branch = 0x1400ebd4; /* b 0x14876a00 */
+
+                    ddr_stub[14] = rank0 / (4 * MiB);
+                    ddr_stub[15] = rank1 / (4 * MiB);
+                    physical_memory_write(0x14876a00ULL, ddr_stub,
+                                          sizeof(ddr_stub));
+                    physical_memory_write(0x1483bab0ULL,
+                                          &ddr_branch,
+                                          sizeof(ddr_branch));
+                    /*
+                     * Warm boot (sec-data reset) takes the
+                     * DDR training *restore* callback
+                     * (table +0xb30, 0x1483be44), not init,
+                     * and DSF sizes are back at the
+                     * 256 MiB/channel defaults there --
+                     * geometry written on the cold init
+                     * path alone still produced a 2 GiB
+                     * 402 (verified capture78c).  Wrap
+                     * restore: run the original restore
+                     * first (trampoline replays its
+                     * prologue), then write the same
+                     * sizes, preserving its return value.
+                     * Cave 0x14876a40, literals at +0x4c.
+                     */
+                    {
+                        uint32_t restore_stub[] = {
+                            0xa9bf7bfd, /* stp x29,x30,[sp,#-0x10]! */
+                            0x94000010, /* bl trampoline */
+                            0xd0000208, /* adrp x8, 0x148b8000 */
+                            0xf9434d08, /* ldr x8, [x8, #0x698] */
+                            0xb4000168, /* cbz x8, done */
+                            0x180001c9, /* ldr w9, rank0_mib */
+                            0x180001ca, /* ldr w10, rank1_mib */
+                            0x9100c10e, /* add x14, x8, #0x30 */
+                            0x9101410f, /* add x15, x8, #0x50 */
+                            0x5280000d, /* mov w13, #0 */
+                            0xb82d79c9, /* loop: str w9,[x14,x13,lsl2] */
+                            0xb82d79ea, /* str w10,[x15,x13,lsl2] */
+                            0x110005ad, /* add w13, w13, #1 */
+                            0x710011bf, /* cmp w13, #4 */
+                            0x54ffff81, /* b.ne loop */
+                            0xa8c17bfd, /* done: ldp x29,x30,[sp],#0x10 */
+                            0xd65f03c0, /* ret */
+                            0xa9be53f5, /* trampoline: stp x21,x20,[sp,#-0x20]! */
+                            0x17ff14f0, /* b 0x1483be48 */
+                            0, 0,       /* rank0_mib, rank1_mib */
+                        };
+                        uint32_t restore_orig = 0;
+                        uint32_t restore_branch = 0x1400eaff;
+
+                        restore_stub[19] = rank0 / (4 * MiB);
+                        restore_stub[20] = rank1 / (4 * MiB);
+                        physical_memory_read(0x1483be44ULL,
+                                             &restore_orig,
+                                             sizeof(restore_orig));
+                        if (restore_orig == 0xa9be53f5U) {
+                            physical_memory_write(0x14876a40ULL,
+                                                  restore_stub,
+                                                  sizeof(restore_stub));
+                            physical_memory_write(0x1483be44ULL,
+                                                  &restore_branch,
+                                                  sizeof(restore_branch));
+                        } else {
+                            fprintf(stderr, "spmi: DDR restore "
+                                    "orig=%#010x, geometry wrap "
+                                    "skipped\n", restore_orig);
+                        }
+                    }
+                    /*
+                     * The geometry builders run before DDR
+                     * training init (breakpoint-verified:
+                     * 0x1482e994 hit with sizes still at
+                     * defaults, training init not yet
+                     * called), so sizes must also be
+                     * written on entry to the 603-source
+                     * builder 0x1482e994, before it copies
+                     * DSF geometry into the globals the
+                     * 402 partition struct is built from.
+                     * Cave 0x14876a98, literals at +0x3c;
+                     * trampoline replays the prologue.
+                     */
+                    {
+                        uint32_t geom_stub[] = {
+                            0xd0000208, /* adrp x8, 0x148b8000 */
+                            0xf9434d08, /* ldr x8, [x8, #0x698] */
+                            0xb4000168, /* cbz x8, orig */
+                            0x18000189, /* ldr w9, rank0_mib */
+                            0x1800018a, /* ldr w10, rank1_mib */
+                            0x9100c10e, /* add x14, x8, #0x30 */
+                            0x9101410f, /* add x15, x8, #0x50 */
+                            0x5280000d, /* mov w13, #0 */
+                            0xb82d79c9, /* loop: str w9,[x14,x13,lsl2] */
+                            0xb82d79ea, /* str w10,[x15,x13,lsl2] */
+                            0x110005ad, /* add w13, w13, #1 */
+                            0x710011bf, /* cmp w13, #4 */
+                            0x54ffff81, /* b.ne loop */
+                            0xd103c3ff, /* orig: sub sp, sp, #0xf0 */
+                            0x17fedfb2, /* b 0x1482e998 */
+                            0, 0,       /* rank0_mib, rank1_mib */
+                        };
+                        uint32_t geom_orig = 0;
+                        uint32_t geom_branch = 0x14012041;
+
+                        geom_stub[15] = rank0 / (4 * MiB);
+                        geom_stub[16] = rank1 / (4 * MiB);
+                        physical_memory_read(0x1482e994ULL,
+                                             &geom_orig,
+                                             sizeof(geom_orig));
+                        if (geom_orig == 0xd103c3ffU) {
+                            physical_memory_write(0x14876a98ULL,
+                                                  geom_stub,
+                                                  sizeof(geom_stub));
+                            physical_memory_write(0x1482e994ULL,
+                                                  &geom_branch,
+                                                  sizeof(geom_branch));
+                        } else {
+                            fprintf(stderr, "spmi: DDR geometry "
+                                    "builder orig=%#010x, wrap "
+                                    "skipped\n", geom_orig);
+                        }
+                    }
+                    fprintf(stderr, "spmi: DDR training "
+                            "nullification + geometry "
+                            "(rank0 %" PRIu64 " MiB, rank1 %"
+                            PRIu64 " MiB) installed\n",
+                            rank0 / MiB, rank1 / MiB);
+                } else if (ddr_orig == 0xd10383ffU) {
                     physical_memory_write(0x1483bab0ULL,
                                           &ddr_ret,
                                           sizeof(ddr_ret));
                     fprintf(stderr, "spmi: DDR training "
-                            "nullification installed\n");
+                            "nullification installed "
+                            "(ram %" PRIu64 " does not split "
+                            "per channel, geometry left "
+                            "default)\n", ram);
                 } else {
                     fprintf(stderr, "spmi: DDR training "
                             "orig=%#010x, nullification "
