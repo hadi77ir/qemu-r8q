@@ -3199,3 +3199,44 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     host package: HOST-BRINGUP.md section 9 (EliteDesk/
     x86 resume persistent disk, exact commands).
     qtest 35/35 with slowhost expansion assertion.
+87. Ack fast-path + RAM-backed windows measured; wall
+    moved, not removed. a0a90da305 fast-paths plain
+    catch-all ack accesses; f133057ba0 RAM-backs plain
+    ack windows behind ack-ram-cpufreq-hw /
+    ack-ram-1c873000 / ack-ram-catchall quirks (slowhost
+    and all presets; qtest 36/36 in that commit).
+    Resume smp4 shift3, quirks
+    stock-hyj1-slowhost/-ack-ram-catchall (named windows
+    RAM-backed, catch-all still MMIO), persistent disk,
+    cap 900: end reason=cap wall=910 s, guest t=223.3.
+    Init reached post-fs-data and load_bpf_programs
+    (bpfloader exec_start t=220.8) and then crawled:
+    guest t=220.8 at 368 s wall to t=223.3 at 910 s
+    wall.  zygote, SurfaceFlinger, BootAnimation,
+    system_server and boot_completed NOT reached; no
+    preload started, so no preload timeout this run.
+    Comms at cap: init, apexd, bpfloader, vold,
+    servicemanager/hwservicemanage, keymaster/keystore2
+    alive.  MMIO profile (R8Q_MMIO_PROFILE=1): ack
+    window 158.2M reads + 26.5M writes (stage 86 boot4:
+    95.4M + 17.5M over a longer run that reached
+    zygote/SF); apss-clk reads fell 10.5M -> 351k.
+    Stage 86 hot offsets 0x185913c8 and
+    0x1c873f7c..0x1c873fb0 no longer appear in the ack
+    profile at all -- RAM-backing removed those traps.
+    New hot cluster 0x1caacf7c..0x1caacfb0, 14 offsets
+    at ~979k reads each (~13.7M), plus 0x1cabdd08 at
+    522k; identity unverified, no DT node claimed.
+    Earlier same-night resume with the full slowhost
+    preset froze at guest t=35.5 (kernel PCs, no log
+    progress); a fresh full-preset kernel-entry capture
+    (slowhost87c) was running at ledger time, so
+    ack-ram-catchall early-boot behaviour is not yet
+    isolated -- do not enable it blind.  Exact stop:
+    post-fs-data crawl after load_bpf_programs, host
+    throughput plus remaining catch-all polling.
+    Next: identify 0x1caacf7c window from DT/kernel
+    source before modelling or RAM-backing it; isolate
+    ack-ram-catchall freeze; longer/faster-host resume
+    per HOST-BRINGUP.md section 9.  Stock 30000 ms
+    preload timeout never patched; guest unmodified.
