@@ -1241,6 +1241,29 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000001U) |
               ((val & 2U) ? 0 : 0x80000000U);
+    } else if (!strcmp(s->name, "sm8250-gpucc") &&
+               offset == 0x1540) {
+        /*
+         * GPU CX GDSC hw-ctrl status at 0x3d91540
+         * (kona.dtsi gpu_cx_hw_ctrl, the only Kona GDSC
+         * with hw-ctrl-addr): gdsc-regulator.c
+         * poll_gdsc_status() polls PWR_ON BIT(31) at the
+         * hw-ctrl register, not the GDSCR, when hw_ctrl
+         * is present.  Plain regfile read 0, so every
+         * gpu_cx_gdsc enable timed out (500 us x2,
+         * "GDS_HW_CTRL: 0x0"), arm_smmu_power_on failed
+         * and gmu_user attach failed; gmu_remove then
+         * detached the freed domain and panicked
+         * (stage 76).  PWR_ON follows the CX GDSCR
+         * SW_COLLAPSE bit0 at +0x106c synchronously,
+         * as the GDSCR's own PWR_ON below does; other
+         * hw-ctrl bits are guest regfile (exact layout
+         * unverified).
+         */
+        val = s->regs ? s->regs[offset / 4] : 0;
+        val = (val & ~0x80000000U) |
+              ((s->regs && (s->regs[0x106c / 4] & 1U)) ?
+               0 : 0x80000000U);
     } else if ((!strcmp(s->name, "sm8250-gpucc") &&
                 (offset == 0x100c || offset == 0x106c ||
                  offset == 0x2000 || offset == 0x2004)) ||

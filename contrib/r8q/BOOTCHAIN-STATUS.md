@@ -2724,3 +2724,46 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     first-stage init, zygote watch (Augustus:
     tell him at zygote).  Recapture changes slide;
     remeasure R8Q_KASLR_SLIDE.
+76. **GPU CX GDSC hw-ctrl PWR_ON; gmu attach fixed,
+    stock boot to init/servicemanager/vold, stall
+    before zygote (2026-12-22)**: stage-75
+    "gmu iommu fail to attach gmu_user" root cause
+    was not CB allocation: arm_smmu_attach_dev ->
+    arm_smmu_power_on -> regulator gpu_cx_gdsc
+    enable timed out.  gdsc-regulator.c
+    poll_gdsc_status() polls PWR_ON BIT(31) at the
+    hw-ctrl register (kona.dtsi gpu_cx_hw_ctrl
+    0x3d91540, the only Kona GDSC with
+    hw-ctrl-addr), not the GDSCR; plain GPUCC
+    regfile read 0 ("gpu_cx_gdsc final state:
+    0x80008000, GDS_HW_CTRL: 0x0", 500 us x2, at
+    SMMU probe t=98 and attach t=149.3).
+    gmu_remove then detached the domain
+    gmu_iommu_cb_probe had already freed
+    (ctx->domain not nulled, kgsl_gmu.c) --
+    the stage-75 NULL+0x38 panic was that
+    use-after-free, secondary.  Model: GPUCC
+    +0x1540 PWR_ON = !CX GDSCR (+0x106c)
+    SW_COLLAPSE bit0, other bits regfile (exact
+    hw-ctrl layout unverified), qtested in
+    gpucc-pll.  Verified resume shift 6:
+    gmu_user/gmu_kernel/gfx3d_user/gfx3d_secure
+    attach (groups 32-35; AOP mailbox chan -11
+    non-fatal), late initcalls return,
+    "Run /init as init process" t=170.8,
+    "Freeing unused kernel memory" t=171.1,
+    first/second-stage init, apexd, ueventd,
+    servicemanager, hwservicemanager, vold,
+    keystore2, vaultkeeperd, vendor.samsung.*,
+    ipacm, spdaemon (comms at cap).  Exact stop:
+    guest log freezes t~4098 (two runs), PC in
+    CNTVCT delay loop 0xffffff8009391f40, LR
+    0xffffff8009e0d144, stack returns
+    0xffffff8008201e28/0xffffff8008218c50,
+    CNTVCT advancing; unimp tail shows watchdog/
+    tcsr-scratch/SPMI writes.  Zygote NOT
+    reached (Augustus: tell him at zygote).
+    qtest 34/34.  Next: symbolize the delay
+    caller (kallsyms from stock boot.img) and
+    pin what waits at t~4098 (keymaster/
+    vaultkeeper/vold region), then zygote watch.

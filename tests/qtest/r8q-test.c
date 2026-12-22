@@ -2178,6 +2178,13 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x03d9100cULL), ==, 0x80000000U);
     writel(0x03d91508ULL, 0x10U);
     g_assert_cmphex(readl(0x03d91508ULL), ==, 0x10U);
+    /* CX GDSC hw-ctrl PWR_ON follows SW_COLLAPSE (stage 76:
+     * gdsc-regulator polls bit31 at 0x3d91540, not GDSCR). */
+    writel(0x03d9106cULL, 0U);
+    g_assert_cmphex(readl(0x03d91540ULL), ==, 0x80000000U);
+    writel(0x03d9106cULL, 1U);
+    g_assert_cmphex(readl(0x03d91540ULL), ==, 0U);
+    writel(0x03d9106cULL, 0U);
     /* DISPCC CBCRs: same CLK_OFF semantics (probe161 poll). */
     g_assert_cmphex(readl(0x0af03000ULL), ==, 0x80000000U);
     writel(0x0af02080ULL, 1U);
