@@ -2792,6 +2792,8 @@ static void test_quirks(void)
     g_assert_true(strstr(resolved, "ack-ram-cpufreq-hw") != NULL);
     g_assert_true(strstr(resolved, "ack-ram-1c873000") != NULL);
     g_assert_true(strstr(resolved, "ack-ram-catchall") != NULL);
+    g_assert_true(strstr(resolved,
+                         "apss-timer-ram-batch") != NULL);
     qtest_end();
 
     /* all includes unmigrated registered quirks. */
@@ -2846,6 +2848,44 @@ static void test_ack_ram_quirks(void)
     qtest_end();
 }
 
+static void test_timer_ram_batch(void)
+{
+    uint32_t a, b;
+
+    /* slowhost: timer frames RAM-backed, batch-updated. */
+    qtest_start("-machine r8q,quirks=stock-hyj1-slowhost "
+                "-m 512M -smp 2 -display none");
+    a = readl(0x17c25000ULL);
+    g_assert_cmphex(a & 0xc0000000U, ==, 0xc0000000U);
+    g_usleep(5000);
+    b = readl(0x17c25000ULL);
+    g_assert_cmpuint(((b - a) & 0x3fffffffU), >, 0);
+    /* CNTFRQ exact, dilation-aware; updater owns it. */
+    g_assert_cmphex(readl(0x17c21010ULL), ==, 9600000U);
+    writel(0x17c21010ULL, 0xdeadbeefU);
+    g_usleep(5000);
+    g_assert_cmphex(readl(0x17c21010ULL), ==, 9600000U);
+    /* Plain word: prefill ones, guest write sticks (RAM). */
+    g_assert_cmphex(readl(0x17c21100ULL), ==, 0xc0000000U);
+    writel(0x17c21100ULL, 0x12345678U);
+    g_assert_cmphex(readl(0x17c21100ULL), ==, 0x12345678U);
+    /* Negative: neighbouring apss-clk page stays ack MMIO
+     * (ones ORed into readback). */
+    writel(0x17c22000ULL, 0x12345678U);
+    g_assert_cmphex(readl(0x17c22000ULL), ==, 0xd2345678U);
+    qtest_system_reset(global_qtest);
+    g_assert_cmphex(readl(0x17c21100ULL), ==, 0xc0000000U);
+    g_assert_cmphex(readl(0x17c21010ULL), ==, 9600000U);
+    qtest_end();
+
+    /* Quirk off: ack MMIO, CNTFRQ 19.2 MHz, ones ORed. */
+    r8q_start(NULL);
+    g_assert_cmphex(readl(0x17c21010ULL), ==, 19200000U);
+    writel(0x17c21100ULL, 0x12345678U);
+    g_assert_cmphex(readl(0x17c21100ULL), ==, 0xd2345678U);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -2895,5 +2935,7 @@ int main(int argc, char **argv)
                    test_strict_assert_mode_and_inject_plumbing);
     qtest_add_func("/r8q/quirks", test_quirks);
     qtest_add_func("/r8q/ack-ram-quirks", test_ack_ram_quirks);
+    qtest_add_func("/r8q/timer-ram-batch",
+                   test_timer_ram_batch);
     return g_test_run();
 }

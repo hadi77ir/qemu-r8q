@@ -972,6 +972,23 @@ static void sm8250_sparse_store(Sm8250AckState *s, hwaddr offset,
     }
 }
 
+/*
+ * APSS timer count: host time at 1/4 of nominal 19.2 MHz
+ * (see ack_read timer frame).  Shared with the RAM batch
+ * updater so both paths report the same count.
+ */
+static uint32_t sm8250_timer_count(void)
+{
+    static int64_t timer_epoch_ns;
+    int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_HOST);
+
+    if (!timer_epoch_ns) {
+        timer_epoch_ns = now_ns;
+    }
+    return (uint32_t)((now_ns - timer_epoch_ns) / 208) &
+           0x3fffffffU;
+}
+
 static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 {
     Sm8250AckState *s = opaque;
@@ -1245,15 +1262,7 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * (qupv3 Stall phase never completed in 1800 s), so
          * the 1/4 rate stays.
          */
-        static int64_t timer_epoch_ns;
-        int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_HOST);
-
-        if (!timer_epoch_ns) {
-            timer_epoch_ns = now_ns;
-        }
-        val = s->ones |
-              ((uint32_t)((now_ns - timer_epoch_ns) / 208) &
-               0x3fffffffU);
+        val = s->ones | sm8250_timer_count();
     } else if (!strcmp(s->name, "sm8250-tcsr") && offset == 0x8000) {
         /*
          * TCSR HW-version register SBL1 chipinfo init reads at
@@ -5157,6 +5166,93 @@ static void sm8250_ack_ram_create(Sm8250State *s)
     }
 }
 
+/*
+ * APSS timer RAM batching, behind apss-timer-ram-batch
+ * (slowhost preset only).  Stage 87b profile: apss-clk
+ * timer reads 10.25M, the dominant device after ack RAM
+ * ranges; each poll traps out of its TB under icount.
+ * RAM-back the two timer frame pages (0x17c21000 SBL1
+ * delay, 0x17c25000 TZ delay) at priority 1 over the
+ * apss-clk ack window and batch-update count (+0) and
+ * CNTFRQ (+0x10) from a host timer every 50 us; polls
+ * become RAM reads.  Page prefill keeps ack semantics:
+ * every word ones=0xc0000000 (clock lock bits), CNTFRQ
+ * exact (dilation-aware), count ones|count.  Guest
+ * writes stick except count/CNTFRQ, which the updater
+ * owns -- same read-only effect as ack_read specials.
+ * Guest-visible differences: count granularity 50 us
+ * host (was per-read), 8-byte/atomic access,
+ * executability.  Labelled quirk, not default.
+ */
+#define SM8250_TIMER_BATCH_NS (50 * 1000)
+
+static void sm8250_timer_ram_fill(Sm8250State *s)
+{
+    unsigned i, w;
+
+    for (i = 0; i < ARRAY_SIZE(s->timer_ram); i++) {
+        uint32_t *page = memory_region_get_ram_ptr(
+            &s->timer_ram[i]);
+
+        for (w = 0; w < 0x1000 / 4; w++) {
+            page[w] = 0xc0000000U;
+        }
+        page[0] = 0xc0000000U | sm8250_timer_count();
+        page[0x10 / 4] = quirks_enabled(
+            "virtual-time-dilation") ? 9600000U : 19200000U;
+    }
+}
+
+static void sm8250_timer_batch_cb(void *opaque)
+{
+    Sm8250State *s = opaque;
+    unsigned i;
+
+    for (i = 0; i < ARRAY_SIZE(s->timer_ram); i++) {
+        uint32_t *page = memory_region_get_ram_ptr(
+            &s->timer_ram[i]);
+
+        page[0] = 0xc0000000U | sm8250_timer_count();
+        page[0x10 / 4] = quirks_enabled(
+            "virtual-time-dilation") ? 9600000U : 19200000U;
+    }
+    timer_mod(s->timer_batch,
+              qemu_clock_get_ns(QEMU_CLOCK_HOST) +
+              SM8250_TIMER_BATCH_NS);
+}
+
+static void sm8250_timer_ram_reset(void *opaque)
+{
+    sm8250_timer_ram_fill(opaque);
+}
+
+static void sm8250_timer_ram_create(Sm8250State *s)
+{
+    static const hwaddr frames[] = { 0x17c21000, 0x17c25000 };
+    unsigned i;
+
+    if (!quirks_enabled("apss-timer-ram-batch")) {
+        return;
+    }
+    for (i = 0; i < ARRAY_SIZE(frames); i++) {
+        g_autofree char *name = g_strdup_printf(
+            "sm8250-apss-timer-ram-%#" HWADDR_PRIx, frames[i]);
+
+        memory_region_init_ram(&s->timer_ram[i], OBJECT(s),
+                               name, 0x1000, &error_fatal);
+        memory_region_add_subregion_overlap(
+            get_system_memory(), frames[i],
+            &s->timer_ram[i], 1);
+    }
+    sm8250_timer_ram_fill(s);
+    qemu_register_reset(sm8250_timer_ram_reset, s);
+    s->timer_batch = timer_new_ns(QEMU_CLOCK_HOST,
+                                  sm8250_timer_batch_cb, s);
+    timer_mod(s->timer_batch,
+              qemu_clock_get_ns(QEMU_CLOCK_HOST) +
+              SM8250_TIMER_BATCH_NS);
+}
+
 static void sm8250_realize(DeviceState *dev, Error **errp)
 {
     MachineState *ms = MACHINE(qdev_get_machine());
@@ -5368,6 +5464,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     sm8250_ack_create_prio(0x00000000, 0x20000000, "sm8250-mmio-ack",
                            0, false, -1000);
     sm8250_ack_ram_create(s);
+    sm8250_timer_ram_create(s);
 
     /* Blocks the stock chain polls: ACK models (see above). */
     sm8250_ack_create_prio(0x00791000, 0x1000, "sm8250-prng", 0, true, 1);

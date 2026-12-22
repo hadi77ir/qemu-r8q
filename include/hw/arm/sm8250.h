@@ -135,6 +135,9 @@ struct Sm8250State {
     /* RAM-backed plain ack windows (ack-ram-* quirks). */
     MemoryRegion ack_ram[16];
     unsigned ack_ram_count;
+    /* APSS timer frame pages (apss-timer-ram-batch quirk). */
+    MemoryRegion timer_ram[2];
+    struct QEMUTimer *timer_batch;
 };
 
 /*

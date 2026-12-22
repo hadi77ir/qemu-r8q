@@ -168,6 +168,10 @@ static const QuirkInfo r8q_quirks[] = {
       "(profile hot clusters; low range RAM stalled "
       "kernel initcalls, measured); plain regfile "
       "semantics, no MMIO trap" },
+    { "apss-timer-ram-batch", "soc:sm8250", "timer-ram",
+      "RAM-back APSS timer frames 0x17c21000/0x17c25000, "
+      "host batch-updates count/CNTFRQ; profile 10.25M "
+      "timer reads dominant (stage 87b)" },
     { "virtual-time-dilation", "generic", "timing",
       "CNTFRQ halved (9.6 MHz): guest monotonic time runs "
       "at half rate so slow hosts get twice the instructions "
@@ -193,13 +197,14 @@ static const char *const r8q_preset_installer[] = {
 static const char *const r8q_preset_stock_hyj1_slowhost[] = {
     "stock-hyj1", "virtual-time-dilation",
     "ack-ram-cpufreq-hw", "ack-ram-1c873000",
-    "ack-ram-catchall", NULL
+    "ack-ram-catchall", "apss-timer-ram-batch", NULL
 };
 static const char *const r8q_preset_all[] = {
     "stock-hyj1", "ack-window", "aop-dalcfg-blob",
     "invented-harness", "snapshot-compat",
     "virtual-time-dilation", "ack-ram-cpufreq-hw",
-    "ack-ram-1c873000", "ack-ram-catchall", NULL
+    "ack-ram-1c873000", "ack-ram-catchall",
+    "apss-timer-ram-batch", NULL
 };
 
 static const QuirkPreset r8q_quirk_presets[] = {
