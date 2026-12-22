@@ -2658,3 +2658,69 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (software breakpoints or stack sample), then
     late initcalls, free_initmem, first-stage init,
     zygote watch (Augustus: tell him at zygote).
+75. **Net initcall pinned: bonding holds rtnl, icount
+    shift 8 guest-time race starves it; shift 6 +
+    CAMCC GDSCR + CPAS version + SMMU NUMSIDB 14,
+    boot to msm_vidc/gmu panic (2026-12-22)**:
+    KASLR slide for the stage-73 snapshot is
+    0x170000 (sec_log set_dload_mode caller vs
+    kallsyms call sites, two independent diffs;
+    panic log confirms "Kernel Offset: 0x170000").
+    Stage-69/74 INIT hw breakpoints at unslid VAs
+    never hit; do_execve hit was coincidental.
+    Stage-74 PC samples symbolize (minus slide) to
+    arch_counter_get_cntvct/sched_clock, not
+    ipa_save_registers.  Runner gains
+    R8Q_KASLR_SLIDE, R8Q_EXTRA_BPS (kept armed,
+    step-over), R8Q_STACK_AT, --stop-samples.
+    BP pinning: rtnl holder is bonding itself --
+    bond_create takes rtnl, register_netdevice ->
+    netdev_register_kobject ->
+    net_rx_queue_update_kobjects, each rx-queue
+    kobject_init_and_add/kobject_uevent taking
+    ~30-45 s wall at icount shift 8.  Root cause
+    is not rtnl contention or CNTVCT traps
+    (exception counts: hypervisor traps ~9.7k/90 s,
+    not dominant): at shift 8 guest time races
+    ~30x wall, periodic work (sec_debug_partition,
+    fps_gw9558, Long Runnable) fires 30x too often
+    and starves the single vCPU.  Resume default
+    icount shift 8 -> 6: bonding_init returns in
+    0.64 s guest (~1 s wall), boot reaches cam_cpas
+    in 25 s wall, guest t realistic (~127).
+    Then three latent model bugs, each qtested:
+    (a) CAMCC GDSCRs (bps/ipe_0/sbi/ife_0/ife_1/
+    titan_top 0xc144) + VIDEOCC mvs1c were plain
+    regfile; titan_top_gdsc enable timed out 0x0,
+    cam_cpas error path NULL-derefed.  GDSCR
+    PWR_ON bit31 = !SW_COLLAPSE bit0 (kona.dtsi
+    qcom,gdsc list).  (b) CPAS top version at
+    0xac40000 read 0.0.0 in catch-all;
+    cam_cpastop_init_hw_version rejected it,
+    camnoc_info NULL, cam_cpastop_poweron
+    NULL-derefed.  Kona camera is cam480
+    (kona-camera.dtsi), so +0 = 0x00040800,
+    +4 = 0x10000000 (cam_cpas_api.h TITAN_480_V100),
+    capability +8 = 0 unverified.  Keyed by
+    absolute address in catch-all: a new ack
+    device broke snapshot load (vmstate section
+    footer mismatch).  (c) Apps SMMU IDR0 NUMSIDB
+    13 (mask 0x1fff) rejected vidc stream 0x2100
+    (camera reaches 0x2480); domain NULL,
+    msm_vidc_probe BUGged in
+    iommu_set_fault_handler.  NUMSIDB 14.
+    Verified resume shift 6, cap 900: bonding,
+    cam_cpas, cam_vfe (reset timeouts, non-fatal),
+    msm_vidc_init all return; guest t=149.
+    Exact stop: deferred adreno/gmu probe --
+    "gmu iommu fail to attach gmu_user device",
+    gmu_remove -> iommu_detach_device ->
+    arm_smmu_detach_dev -> arm_smmu_power_on ->
+    mutex_lock NULL+0x38 (pwr NULL), panic
+    t=151.  free_initmem/init/zygote NOT reached.
+    qtest 34/34.  Next: why gmu_user attach fails
+    on kgsl-smmu (CB allocation / domain smmu /
+    pwr), then late initcalls, free_initmem,
+    first-stage init, zygote watch (Augustus:
+    tell him at zygote).  Recapture changes slide;
+    remeasure R8Q_KASLR_SLIDE.

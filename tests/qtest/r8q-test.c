@@ -1174,6 +1174,9 @@ static void test_tz_smmu_idr(void)
      * or it probes -ENODEV and camera CB populate fails,
      * leaving NULL cb names for cam_smmu_get_handle. */
     g_assert_cmphex(readl(0x15000020) >> 27, ==, 0xf);
+    /* NUMSIDB bits 9..12 = 14: vidc stream 0x2100 and
+     * camera 0x2480 must fit the stream-ID mask. */
+    g_assert_cmphex((readl(0x15000020) >> 9) & 0xf, ==, 14);
     g_assert_cmphex(readl(0x03da0020) >> 27, ==, 0xf);
     g_assert_cmphex(readl(0x15000028), ==, 0x1555);
     writel(0x15000024, 0);
@@ -2248,6 +2251,32 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x0ad0c0f4ULL), ==, 1U);
     writel(0x0ad0c150ULL, 0U);
     g_assert_cmphex(readl(0x0ad0c150ULL), ==, 0U);
+    /*
+     * Stage 75 CAMCC GDSCRs (kona.dtsi): titan_top
+     * 0xc144 PWR_ON bit31 = !SW_COLLAPSE bit0; enable
+     * clears bit0, disable sets it.  Negative: plain
+     * regfile read 0x0 and cam_cpas enable timed out.
+     * bps_gdsc 0x7004 and VIDEOCC mvs1c 0xc98 same.
+     */
+    writel(0x0ad0c144ULL, 1U);
+    g_assert_cmphex(readl(0x0ad0c144ULL), ==, 1U);
+    writel(0x0ad0c144ULL, 0U);
+    g_assert_cmphex(readl(0x0ad0c144ULL), ==, 0x80000000U);
+    writel(0x0ad07004ULL, 0U);
+    g_assert_cmphex(readl(0x0ad07004ULL), ==, 0x80000000U);
+    writel(0x0abf0c98ULL, 1U);
+    g_assert_cmphex(readl(0x0abf0c98ULL), ==, 1U);
+    writel(0x0abf0c98ULL, 0U);
+    g_assert_cmphex(readl(0x0abf0c98ULL), ==, 0x80000000U);
+    /*
+     * Stage 75 CPAS top version identity: camera 480
+     * at +0, CPAS 1.0.0 at +4 (cam_cpas_api.h);
+     * negative: writes do not change identity.
+     */
+    g_assert_cmphex(readl(0x0ac40000ULL), ==, 0x00040800U);
+    g_assert_cmphex(readl(0x0ac40004ULL), ==, 0x10000000U);
+    writel(0x0ac40000ULL, 0U);
+    g_assert_cmphex(readl(0x0ac40000ULL), ==, 0x00040800U);
     /* GCC camera HF/SF AXI CBCR CLK_OFF follows enable. */
     g_assert_cmphex(readl(0x0010b02cULL), ==, 0x80000000U);
     writel(0x0010b02cULL, 1U);

@@ -839,7 +839,33 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         physical_memory_write(0x01fd3000ULL, &scratch, sizeof(scratch));
         sm8250_scratch_bit4_pending = false;
     }
-    if (s->is_prng && offset == 0) {
+    if (!strcmp(s->name, "sm8250-mmio-ack") &&
+        offset >= 0x0ac40000 && offset < 0x0ac4000c) {
+        /*
+         * CPAS top HW version (Samsung cam_cpastop_hw.c
+         * cam_cpastop_get_hw_info): +0 camera version,
+         * +4 CPAS version, +8 capability.  Kona camera
+         * is cam480 (kona-camera.dtsi cam480-cpas-cdm,
+         * vfe480/csid480), so CAM_CPAS_CAMERA_VERSION_480
+         * 0x00040800 / CAM_CPAS_VERSION_100 0x10000000
+         * (cam_cpas_api.h), the only 480 mapping
+         * (TITAN_480_V100).  Capability bits unverified:
+         * read 0, driver only records it.  Stage 75:
+         * catch-all read 0.0.0, init_hw_version rejected
+         * it (but returns 0), camnoc_info stayed NULL and
+         * cam_cpastop_poweron NULL-derefed at +0x30.
+         * Read-only identity; guest writes ignored here
+         * by read override, rest plain regfile.  Keyed
+         * by absolute address in the catch-all, not a
+         * new ack device: a new vmstate section breaks
+         * loading the kernel-entry snapshot (section
+         * footer mismatch, observed stage 75).
+         */
+        static const uint32_t ver[3] = {
+            0x00040800U, 0x10000000U, 0
+        };
+        val = ver[(offset - 0x0ac40000) / 4];
+    } else if (s->is_prng && offset == 0) {
         uint32_t x = s->prng_state;
 
         x ^= x << 13;
@@ -1226,7 +1252,21 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
                (!strcmp(s->name, "sm8250-npucc") &&
                 sm8250_npucc_branch_cbcr(offset)) ||
                (!strcmp(s->name, "sm8250-camcc") &&
-                sm8250_camcc_branch_cbcr(offset))) {
+                (sm8250_camcc_branch_cbcr(offset) ||
+                 /* CAMCC GDSCRs (kona.dtsi qcom,gdsc):
+                  * bps 0x7004, ipe_0 0x8004, sbi 0x9004,
+                  * ife_0 0xa004, ife_1 0xb004, titan_top
+                  * 0xc144.  GDSCR bit0 SW_COLLAPSE, bit31
+                  * PWR_ON = !SW_COLLAPSE -- same read
+                  * formula as CBCR CLK_OFF = !enable.
+                  * Stage 75: titan_top was plain regfile,
+                  * cam_cpas regulator enable timed out
+                  * 0x0, error path NULL-derefed. */
+                 offset == 0x7004 || offset == 0x8004 ||
+                 offset == 0x9004 || offset == 0xa004 ||
+                 offset == 0xb004 || offset == 0xc144)) ||
+               (!strcmp(s->name, "sm8250-videocc") &&
+                offset == 0xc98)) { /* mvs1c_gdsc, as above */
         /*
          * GPUCC branch CBCRs at +0x100c/+0x106c and the
          * GPU SMMU clock CBCR/CMD at +0x2000/+0x2004
@@ -1264,7 +1304,8 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * 10000 times for CLK_OFF; plain regfile never
          * sets it, so DXE dispatch burned >1800 s in
          * Stall loops and cold capture never reached
-         * kernel entry.  Same CBCR semantics there.
+         * kernel entry.  0xc144 is titan_top GDSCR
+         * (above), not a CBCR; PWR_ON formula coincides.
          */
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000000U) |
@@ -1554,11 +1595,19 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * stage-2 (HYP), hence S1TS|S2TS|NTS (bit28);
          * bit27 is SMS, as HYP's scan already required.
          */
-        /* NUMSIDB (bits 9..12) must cover Kona stream IDs
-         * (DT iommus cells up to 0x1830); 6 gave mask 0x3f
-         * and arm-smmu rejected most masters ("stream ID
-         * out of range").  13 bits covers 0x1830. */
-        val = 128U | (13U << 9) | (0xfu << 27);
+        /* NUMSIDB (bits 9..12) must cover Kona stream IDs;
+         * 6 gave mask 0x3f and arm-smmu rejected most
+         * masters ("stream ID out of range").  Stage 71
+         * used 13 bits for DT cells up to 0x1830, but
+         * vidc non_secure_cb is stream 0x2100 and camera
+         * iommus reach 0x2480 (kona-camera.dtsi), so
+         * 13 bits (mask 0x1fff) rejected vidc, its iommu
+         * domain stayed NULL and msm_vidc_probe BUGged in
+         * iommu_set_fault_handler (stage 75).  14 bits
+         * covers 0x3fff.  Exact silicon NUMSIDB
+         * unverified; HYP aperture split is IDR1, not
+         * IDR0, so resume needs no recapture for this. */
+        val = 128U | (14U << 9) | (0xfu << 27);
     } else if (s->hyp_smmu && offset == 0x24) {
         /* IDR1 NUMCB | NUMS2CB<<16 | NUMPAGENDXB<<28.
          * NUMPAGENDXB sets the global/CB aperture split
@@ -4261,6 +4310,9 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                       0, false);
     sm8250_ack_create(0x09980000, 0x10000, "sm8250-npucc",
                       0, false);
+    /* Camera CPAS top version identity is keyed by
+     * absolute address in the catch-all (see ack_read);
+     * no new ack device, snapshot vmstate compat. */
     /*
      * APSS PDC at 0x0b200000: TZ programs the apss LPM
      * sequences here after RPMH init (allocator capacity

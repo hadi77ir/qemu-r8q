@@ -82,6 +82,7 @@ INIT_BREAKPOINTS = {
     0xffffff80082e776c: "do_execve",
     0x80040f98: "hyp_deadloop",
 }
+EXTRA_BREAKPOINTS = {}
 LINE = re.compile(
     rb"<\d>\[\s*(\d+\.\d+)\]\s*\[\d+:\s*(.+):\s+(\d+)\]\s*(.*)")
 NOISE = re.compile(
@@ -422,8 +423,42 @@ def cmd_resume(args):
         gdb = Gdb(args.gdb_port)
         print(gdb.send("qSupported:multiprocess+"), flush=True)
         if not args.no_breakpoints:
+            # Stock kernel KASLR: runtime VA = kallsyms VA +
+            # slide (stage 75: slide 0x170000 for the current
+            # snapshot, measured from set_dload_mode caller
+            # addresses in sec_log vs kallsyms call sites;
+            # unslid BPs never hit except a coincidental
+            # do_execve-address hit).  Slide is per-capture;
+            # pass R8Q_KASLR_SLIDE for the snapshot in use.
+            slide = int(os.environ.get("R8Q_KASLR_SLIDE", "0"), 0)
+            if slide:
+                INIT_BREAKPOINTS.update({
+                    addr + slide: name
+                    for addr, name in list(
+                        INIT_BREAKPOINTS.items())
+                    if addr > 0xffffff8000000000})
+                for addr in [a for a in INIT_BREAKPOINTS
+                             if a > 0xffffff8000000000
+                             and a - slide in INIT_BREAKPOINTS]:
+                    del INIT_BREAKPOINTS[addr - slide]
             for addr, name in INIT_BREAKPOINTS.items():
                 r = gdb.send(f"Z1,{addr:x},4")
+                print(f"hw breakpoint {name} at {addr:#x}: {r}",
+                      flush=True)
+            # R8Q_EXTRA_BPS=name:hexaddr,name:hexaddr -- extra
+            # hw breakpoints kept armed across hits (stage 75:
+            # do_one_initcall pins the current initcall fn in
+            # x0; rtnl_lock/unlock pin the holder by LR).
+            # Addresses from stock kallsyms, never guessed.
+            for spec in os.environ.get(
+                    "R8Q_EXTRA_BPS", "").split(","):
+                if not spec:
+                    continue
+                name, addr = spec.rsplit(":", 1)
+                addr = int(addr, 16)
+                EXTRA_BREAKPOINTS[addr] = name
+                kind = os.environ.get("R8Q_BP_KIND", "1")
+                r = gdb.send(f"Z{kind},{addr:x},4")
                 print(f"hw breakpoint {name} at {addr:#x}: {r}",
                       flush=True)
         if args.patch_stale_smmu_aperture:
@@ -452,25 +487,78 @@ def cmd_resume(args):
         # QMP reply pending, nobody to cont).  Own QMP
         # connection for cont.
         def watch():
+            # R8Q_STACK_AT=sec,sec: interrupt the guest at
+            # those wall times and dump regs + stack qwords
+            # (stage 75: pin what the bonding/initcall task
+            # is doing mid-stall; symbolize offline with
+            # kallsyms + KASLR slide).
+            stack_at = sorted(
+                float(x) for x in os.environ.get(
+                    "R8Q_STACK_AT", "").split(",") if x)
             while True:
                 try:
-                    print("watcher stop:", gdb.recv_pkt(timeout=None), flush=True)
+                    pkt = gdb.recv_pkt(timeout=2)
+                except (TimeoutError, socket.timeout):
+                    if stack_at and \
+                            time.time() - t0 >= stack_at[0]:
+                        stack_at.pop(0)
+                        try:
+                            gdb.interrupt()
+                            regs = gdb.regs()
+                            sp = regs[31]
+                            mem = gdb.send(f"m{sp:x},400")
+                            words = []
+                            raw = bytes.fromhex(mem)
+                            for off in range(0, len(raw) - 7, 8):
+                                w = struct.unpack_from(
+                                    "<Q", raw, off)[0]
+                                if w >> 40 == 0xffffff:
+                                    words.append(f"{w:#x}")
+                            print(f"[{time.time()-t0:.0f}s] "
+                                  f"STACK pc={regs[32]:#x} "
+                                  f"lr={regs[30]:#x} "
+                                  f"sp={sp:#x} x0={regs[0]:#x} "
+                                  f"x1={regs[1]:#x}\n"
+                                  f"    stack: "
+                                  + " ".join(words), flush=True)
+                        except Exception as e:
+                            print(f"stack capture failed: {e!r}",
+                                  flush=True)
+                        gdb.cont()
+                    continue
+                except Exception as e:
+                    print(f'watcher died: {e!r}', flush=True)
+                    return
+                try:
+                    print("watcher stop:", pkt, flush=True)
                     regs = gdb.regs()
                 except Exception as e:
                     print(f'watcher died: {e!r}', flush=True)
                     return
                 pc = regs[32]
-                name = INIT_BREAKPOINTS.get(pc, "?")
+                name = INIT_BREAKPOINTS.get(
+                    pc, EXTRA_BREAKPOINTS.get(pc, "?"))
                 bp_hits[name] = bp_hits.get(name, 0) + 1
                 print(f"[{time.time()-t0:.0f}s] BREAKPOINT "
                       f"{name} pc={pc:#x} x0={regs[0]:#x} "
-                      f"hits={bp_hits}", flush=True)
+                      f"x1={regs[1]:#x} lr={regs[30]:#x} "
+                      f"sp={regs[31]:#x} hits={bp_hits}",
+                      flush=True)
                 if name == "hyp_deadloop":
                     print("hyp regs " + " ".join(
                         f"x{i}={regs[i]:#x}" for i in range(31)) +
                         f" sp={regs[31]:#x}", flush=True)
                 if pc in INIT_BREAKPOINTS:
                     gdb.send(f"z1,{pc:x},4")
+                elif pc in EXTRA_BREAKPOINTS:
+                    # Hw BP re-hits on cont without step-over
+                    # (stage 75: do_one_initcall hit 1410x at
+                    # same PC/x0).  Remove, single-step,
+                    # re-add, then cont.
+                    kind = os.environ.get("R8Q_BP_KIND", "1")
+                    gdb.send(f"z{kind},{pc:x},4")
+                    gdb.send("s")
+                    gdb.send(f"Z{kind},{pc:x},4")
                 gdb.cont()
         threading.Thread(target=watch, daemon=True).start()
     reason = "cap"
@@ -531,17 +619,45 @@ def cmd_resume(args):
             # time).  info registers on the running vCPU
             # is approximate, which the PC sample already
             # was (PC/LR pairs are not always consistent).
+            # --stop-samples: QMP stop syncs CPU state before
+            # reading it.  info registers on the running vCPU
+            # returns a stale PC (stage 75: identical
+            # ipa_save_registers+0x93c in 120/170 samples with
+            # inconsistent LRs -- aliasing, not a hot loop).
+            # With the guest stopped, also dump stack qwords
+            # that look like kernel text return addresses so
+            # the blocked initcall / lock holder can be
+            # symbolized offline against stock kallsyms.
+            # Use with --no-breakpoints: the gdb watcher
+            # cont-ing on stop packets would race this.
+            if args.stop_samples:
+                qmp.cmd("stop")
             regs = qmp.cmd("human-monitor-command",
                            {"command-line":
                             "info registers"})["return"]
             m = re.search(r"PC=([0-9a-f]+)", regs)
             lr = re.search(r"X30=([0-9a-f]+)", regs)
+            sp = re.search(r"SP=([0-9a-f]+)", regs)
             max_ts = max((x[0] for x in lines), default=0)
             print(f"[{time.time()-t0:.0f}s] sample "
                   f"pc={m.group(1) if m else '?'} "
                   f"lr={lr.group(1) if lr else '?'} "
+                  f"sp={sp.group(1) if sp else '?'} "
                   f"log_lines={len(lines)} max_ts={max_ts:.1f}",
                   flush=True)
+            if args.stop_samples and sp:
+                dump = qmp.cmd(
+                    "human-monitor-command",
+                    {"command-line":
+                     f"x /96gx 0x{sp.group(1)}"})["return"]
+                addrs = [a for a in re.findall(
+                    r"0x([0-9a-f]{16})", dump)
+                    if a.startswith("ffffff8008")
+                    or a.startswith("ffffff8009")
+                    or a.startswith("ffffff800a")]
+                print("    stack-text: " +
+                      " ".join(addrs), flush=True)
+                qmp.cmd("cont")
             if any("Kernel panic" in x[3] for x in lines):
                 reason = "kernel-panic"
                 break
@@ -609,9 +725,22 @@ def main():
                          "(stale-snapshot compat, stage 73)")
     ap.add_argument("--after-init", type=int, default=300,
                     help="resume: seconds to observe after init")
+    ap.add_argument("--stop-samples", action="store_true",
+                    help="resume: QMP-stop at each PC sample and "
+                         "dump kernel-text stack qwords "
+                         "(use with --no-breakpoints)")
     args = ap.parse_args()
     if args.icount_shift is None:
-        args.icount_shift = 10 if args.mode == "capture" else 8
+        # Stage 75: resume shift 6, not 8.  At shift 8
+        # guest time races ~30x wall; periodic work
+        # (sec_debug_partition, fps, Long Runnable)
+        # fires 30x too often and starves initcalls:
+        # bonding_init held rtnl in
+        # net_rx_queue_update_kobjects ~720 s wall /
+        # 21718 s guest.  At shift 6 bonding returns
+        # in 0.64 s guest and boot reaches cam_cpas
+        # in 25 s wall.  Capture stays shift 10.
+        args.icount_shift = 10 if args.mode == "capture" else 6
     os.makedirs(args.scratch, exist_ok=True)
     {"capture": cmd_capture, "resume": cmd_resume,
      "verify": cmd_verify}[args.mode](args)
