@@ -2782,6 +2782,15 @@ static void test_quirks(void)
         "gmu-hfi-responder,icb-nullify,pbl-auth-stub");
     qtest_end();
 
+    /* slowhost preset = stock-hyj1 + time dilation. */
+    qtest_start("-machine r8q,quirks=stock-hyj1-slowhost "
+                "-m 512M -smp 2 -display none");
+    g_free(resolved);
+    resolved = quirks_qom_get();
+    g_assert_true(strstr(resolved, "pbl-auth-stub") != NULL);
+    g_assert_true(strstr(resolved, "virtual-time-dilation") != NULL);
+    qtest_end();
+
     /* all includes unmigrated registered quirks. */
     qtest_start("-machine r8q,quirks=all -m 512M -smp 2 "
                 "-display none");

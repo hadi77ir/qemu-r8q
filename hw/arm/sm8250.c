@@ -153,6 +153,11 @@ struct Sm8250AckState {
     uint32_t vm_nregs;    /* vmstate: regs[] length (0 = sparse) */
     uint32_t vm_custom;   /* vmstate: sparse + SPMI globals anchor */
     uint64_t cp_save_addr; /* CP preemption record (stage 82) */
+    /* MMIO profile (R8Q_MMIO_PROFILE=1): host-side only,
+     * never guest-visible, not in vmstate. */
+    uint64_t prof_reads;
+    uint64_t prof_writes;
+    GHashTable *prof_offsets; /* offset<<1|write -> count */
 };
 
 /*
@@ -821,10 +826,105 @@ static void sm8250_snapshot_retained(void);
  * after SBL1 consumption (see ack reset/write). */
 static bool sm8250_scratch_bit4_pending;
 
+static bool sm8250_mmio_profile(void)
+{
+    static int enabled = -1;
+
+    if (enabled < 0) {
+        enabled = getenv("R8Q_MMIO_PROFILE") != NULL;
+    }
+    return enabled;
+}
+
+static GSList *sm8250_prof_devices;
+static void sm8250_prof_print(void);
+
+static void sm8250_prof_access(Sm8250AckState *s, hwaddr offset,
+                               bool write)
+{
+    gpointer key;
+    uintptr_t count;
+
+    if (write) {
+        s->prof_writes++;
+    } else {
+        s->prof_reads++;
+    }
+    if (!sm8250_mmio_profile()) {
+        return;
+    }
+    if (!s->prof_offsets) {
+        s->prof_offsets = g_hash_table_new(NULL, NULL);
+        if (!sm8250_prof_devices) {
+            atexit(sm8250_prof_print);
+        }
+        sm8250_prof_devices =
+            g_slist_prepend(sm8250_prof_devices, s);
+    }
+    key = GUINT_TO_POINTER((offset << 1) | write);
+    count = (uintptr_t)g_hash_table_lookup(s->prof_offsets, key);
+    g_hash_table_insert(s->prof_offsets, key,
+                        GUINT_TO_POINTER(count + 1));
+}
+
+typedef struct Sm8250ProfEntry {
+    uintptr_t key;
+    uintptr_t count;
+} Sm8250ProfEntry;
+
+static int sm8250_prof_cmp(const void *a, const void *b)
+{
+    const Sm8250ProfEntry *ea = a;
+    const Sm8250ProfEntry *eb = b;
+
+    return ea->count < eb->count ? 1 :
+           ea->count > eb->count ? -1 : 0;
+}
+
+static void sm8250_prof_print(void)
+{
+    GSList *l;
+
+    for (l = sm8250_prof_devices; l; l = l->next) {
+        Sm8250AckState *s = l->data;
+        GHashTableIter iter;
+        gpointer k, v;
+        Sm8250ProfEntry *entries;
+        guint n, i;
+
+        fprintf(stderr, "mmio-profile: %s base=%#" PRIx64
+                " reads=%" PRIu64 " writes=%" PRIu64 "\n",
+                s->name, s->ack_base, s->prof_reads,
+                s->prof_writes);
+        if (!s->prof_offsets) {
+            continue;
+        }
+        n = g_hash_table_size(s->prof_offsets);
+        entries = g_new(Sm8250ProfEntry, n ? n : 1);
+        i = 0;
+        g_hash_table_iter_init(&iter, s->prof_offsets);
+        while (g_hash_table_iter_next(&iter, &k, &v)) {
+            entries[i].key = (uintptr_t)k;
+            entries[i].count = (uintptr_t)v;
+            i++;
+        }
+        qsort(entries, n, sizeof(*entries), sm8250_prof_cmp);
+        for (i = 0; i < 20 && i < n; i++) {
+            fprintf(stderr, "mmio-profile:   %s %s +%#" PRIxPTR
+                    " count=%" PRIuPTR "\n", s->name,
+                    entries[i].key & 1 ? "write" : "read",
+                    entries[i].key >> 1, entries[i].count);
+        }
+        g_free(entries);
+    }
+}
+
 static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 {
     Sm8250AckState *s = opaque;
     uint32_t val;
+
+    sm8250_prof_access(s, offset, false);
 
     if (offset == 0 && s->name && !strcmp(s->name, "sm8250-apcs") &&
         sm8250_scratch_bit4_pending) {
@@ -1052,7 +1152,8 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * the real 19.2 MHz CNTFRQ (machine CNTFRQ, DTB
          * timer clock-frequency).
          */
-        val = 19200000U;
+        val = quirks_enabled("virtual-time-dilation") ?
+              9600000U : 19200000U;
     } else if (s->is_timer && (offset == 0x1000 || offset == 0x5000)) {
         /*
          * APSS timer count SBL1 delay loops poll at 0x17c21000;
@@ -3670,6 +3771,8 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
     Sm8250AckState *s = opaque;
     const char *strict_kind = sm8250_ack_strict_kind(s);
 
+    sm8250_prof_access(s, offset, true);
+
     if (strict_kind) {
         /*
          * Validation only; spmi:status-error injection is
@@ -4937,9 +5040,17 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 sm8250_cpu_type(i));
         object_property_set_int(OBJECT(&s->cpu[i]), "mp-affinity",
                                 (uint64_t)i << 8, &error_abort);
-        /* Architected timer runs at 19.2 MHz on SM8250. */
-        object_property_set_int(OBJECT(&s->cpu[i]), "cntfrq", 19200000,
-                                &error_abort);
+        /*
+         * Architected timer runs at 19.2 MHz on SM8250.
+         * virtual-time-dilation quirk (stage 85) halves
+         * CNTFRQ so guest monotonic time runs at half
+         * rate on slow hosts; labelled, guest-visible,
+         * stock timeouts themselves are never patched.
+         */
+        object_property_set_int(OBJECT(&s->cpu[i]), "cntfrq",
+                                quirks_enabled(
+                                    "virtual-time-dilation") ?
+                                9600000 : 19200000, &error_abort);
         if (object_property_find(OBJECT(&s->cpu[i]), "reset-cbar")) {
             object_property_set_int(OBJECT(&s->cpu[i]), "reset-cbar",
                                     SM8250_GIC_DIST_BASE, &error_abort);

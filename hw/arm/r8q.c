@@ -155,6 +155,11 @@ static const QuirkInfo r8q_quirks[] = {
       "UNMIGRATED: synthetic peripherals (camera/sensors)" },
     { "snapshot-compat", "generic", "snapshot-compat",
       "UNMIGRATED: stale-snapshot compatibility shims" },
+    { "virtual-time-dilation", "generic", "timing",
+      "CNTFRQ halved (9.6 MHz): guest monotonic time runs "
+      "at half rate so slow hosts get twice the instructions "
+      "per guest second; guest-visible, never patches stock "
+      "timeouts (stage 85)" },
     { NULL, NULL, NULL, NULL },
 };
 
@@ -172,9 +177,13 @@ static const char *const r8q_preset_stock_gsi[] = {
 static const char *const r8q_preset_installer[] = {
     "stock-hyj1", NULL
 };
+static const char *const r8q_preset_stock_hyj1_slowhost[] = {
+    "stock-hyj1", "virtual-time-dilation", NULL
+};
 static const char *const r8q_preset_all[] = {
     "stock-hyj1", "ack-window", "aop-dalcfg-blob",
-    "invented-harness", "snapshot-compat", NULL
+    "invented-harness", "snapshot-compat",
+    "virtual-time-dilation", NULL
 };
 
 static const QuirkPreset r8q_quirk_presets[] = {
@@ -185,6 +194,9 @@ static const QuirkPreset r8q_quirk_presets[] = {
     { "stock-gsi", "stock chain + GSI", r8q_preset_stock_gsi },
     { "installer", "GSI installer on stock chain",
       r8q_preset_installer },
+    { "stock-hyj1-slowhost",
+      "stock HYJ1 with virtual-time dilation",
+      r8q_preset_stock_hyj1_slowhost },
     { "all", "every registered quirk", r8q_preset_all },
     { NULL, NULL, NULL },
 };
