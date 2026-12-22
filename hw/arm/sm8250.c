@@ -33,6 +33,7 @@
 #include "qobject/qlist.h"
 #include "system/address-spaces.h"
 #include "system/physmem.h"
+#include "system/reset.h"
 #include "system/system.h"
 #include "target/arm/cpu-qom.h"
 #include "target/arm/cpu.h"
@@ -5068,6 +5069,94 @@ static void sm8250_init(Object *obj)
     object_initialize_child(obj, "gic", &s->gic, gicv3_class_name());
 }
 
+/*
+ * RAM-backed plain ack windows, behind ack-ram-* quirks
+ * (slowhost preset only).  A plain window's whole model is
+ * the catch-all sparse regfile: writes stick, unwritten
+ * reads 0.  Backing it with RAM keeps those semantics and
+ * removes the MMIO trap per access under icount; the
+ * guest-visible differences are 8-byte/atomic access and
+ * executability, which is why this is a labelled quirk and
+ * not the default.  Priority -1: named ack windows, real
+ * models and unimplemented stubs (priority >= 0) win over
+ * the RAM, the catch-all (-1000) loses to it.  No
+ * modelled catch-all page (GMU, CPAS, display RSC,
+ * TSENS) lies in a RAM range, so specials keep their
+ * device.
+ * Reset clears the RAM like ack reset clears the sparse
+ * file, so a guest warm reset sees reset state.
+ */
+typedef struct Sm8250AckRamWindow {
+    hwaddr base;
+    hwaddr size;
+    const char *quirk;
+    const char *evidence;
+} Sm8250AckRamWindow;
+
+static const Sm8250AckRamWindow sm8250_ack_ram_windows[] = {
+    /* DT devfreq-l3 0x18590000/0x18590100/0x18590320 +
+     * cpufreq-hw EPSS 0x18591000/0x18592000/0x18593000;
+     * profile hot read 0x185913c8, 1.1M reads. */
+    { 0x18590000, 0x4000, "ack-ram-cpufreq-hw",
+      "devfreq-l3/cpufreq-hw-epss, DT regs" },
+    /* Profile cluster 0x1c873f7c..0x1c873fb0, ~361k reads
+     * each; no DT node, identity unverified, plain
+     * regfile today.  One page, evidence-bound. */
+    { 0x1c873000, 0x1000, "ack-ram-1c873000",
+      "profile cluster, no DT node" },
+    /* Plain catch-all above 0x18000000: profile hot
+     * clusters land here (0x185913c8, 0x1c873f7c,
+     * 0x1caacf7c across boots), no modelled pages in
+     * range.  RAM-backing the low catch-all instead
+     * stalled the stock kernel at guest t=35.5 in
+     * initcalls (measured); the low range stays a
+     * device with the fast path. */
+    { 0x18000000, 0x18590000 - 0x18000000,
+      "ack-ram-catchall", "plain, profile clusters" },
+    { 0x18594000, 0x1c873000 - 0x18594000,
+      "ack-ram-catchall", "plain, profile clusters" },
+    { 0x1c874000, 0x20000000 - 0x1c874000,
+      "ack-ram-catchall", "plain, profile clusters" },
+};
+
+static void sm8250_ack_ram_reset(void *opaque)
+{
+    Sm8250State *s = opaque;
+    unsigned i;
+
+    for (i = 0; i < s->ack_ram_count; i++) {
+        memset(memory_region_get_ram_ptr(&s->ack_ram[i]), 0,
+               memory_region_size(&s->ack_ram[i]));
+    }
+}
+
+static void sm8250_ack_ram_create(Sm8250State *s)
+{
+    unsigned i;
+
+    for (i = 0; i < ARRAY_SIZE(sm8250_ack_ram_windows); i++) {
+        const Sm8250AckRamWindow *w =
+            &sm8250_ack_ram_windows[i];
+        MemoryRegion *mr;
+        char *name;
+
+        if (!quirks_enabled(w->quirk)) {
+            continue;
+        }
+        mr = &s->ack_ram[s->ack_ram_count++];
+        name = g_strdup_printf("sm8250-ack-ram-%#" HWADDR_PRIx,
+                               w->base);
+        memory_region_init_ram(mr, OBJECT(s), name, w->size,
+                               &error_fatal);
+        g_free(name);
+        memory_region_add_subregion_overlap(get_system_memory(),
+                                            w->base, mr, -1);
+    }
+    if (s->ack_ram_count) {
+        qemu_register_reset(sm8250_ack_ram_reset, s);
+    }
+}
+
 static void sm8250_realize(DeviceState *dev, Error **errp)
 {
     MachineState *ms = MACHINE(qdev_get_machine());
@@ -5278,6 +5367,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      */
     sm8250_ack_create_prio(0x00000000, 0x20000000, "sm8250-mmio-ack",
                            0, false, -1000);
+    sm8250_ack_ram_create(s);
 
     /* Blocks the stock chain polls: ACK models (see above). */
     sm8250_ack_create_prio(0x00791000, 0x1000, "sm8250-prng", 0, true, 1);

@@ -2782,13 +2782,16 @@ static void test_quirks(void)
         "gmu-hfi-responder,icb-nullify,pbl-auth-stub");
     qtest_end();
 
-    /* slowhost preset = stock-hyj1 + time dilation. */
+    /* slowhost preset = stock-hyj1 + dilation + ack RAM. */
     qtest_start("-machine r8q,quirks=stock-hyj1-slowhost "
                 "-m 512M -smp 2 -display none");
     g_free(resolved);
     resolved = quirks_qom_get();
     g_assert_true(strstr(resolved, "pbl-auth-stub") != NULL);
     g_assert_true(strstr(resolved, "virtual-time-dilation") != NULL);
+    g_assert_true(strstr(resolved, "ack-ram-cpufreq-hw") != NULL);
+    g_assert_true(strstr(resolved, "ack-ram-1c873000") != NULL);
+    g_assert_true(strstr(resolved, "ack-ram-catchall") != NULL);
     qtest_end();
 
     /* all includes unmigrated registered quirks. */
@@ -2798,6 +2801,48 @@ static void test_quirks(void)
     resolved = quirks_qom_get();
     g_assert_true(strstr(resolved, "invented-harness") != NULL);
     g_assert_true(strstr(resolved, "snapshot-compat") != NULL);
+    qtest_end();
+}
+
+static void test_ack_ram_quirks(void)
+{
+    /* RAM-backed plain windows: writes stick, unwritten 0,
+     * sub-word lanes merge, reset clears. */
+    qtest_start("-machine r8q,quirks=stock-hyj1-slowhost "
+                "-m 512M -smp 2 -display none");
+    g_assert_cmphex(readl(0x185913c8), ==, 0);
+    writel(0x185913c8, 0xdeadbeefU);
+    g_assert_cmphex(readl(0x185913c8), ==, 0xdeadbeefU);
+    writel(0x1c873f7c, 0x12345678U);
+    g_assert_cmphex(readl(0x1c873f7c), ==, 0x12345678U);
+    writel(0x1caacf80, 0xa5a5a5a5U);
+    g_assert_cmphex(readl(0x1caacf80), ==, 0xa5a5a5a5U);
+    writeb(0x1caacf81, 0x3c);
+    g_assert_cmphex(readl(0x1caacf80), ==, 0xa5a53ca5U);
+    /* Negative: modelled catch-all pages are not shadowed
+     * by the RAM ranges. */
+    g_assert_cmphex(readl(0x0ac40000), ==, 0x00040800U);
+    g_assert_cmphex(readl(0x0af2000c), ==, (16U << 27) | 2U);
+    g_assert_cmphex(readl(0x0c2630e4) & 8U, ==, 8U);
+    writel(0x03d7e000, 0);
+    g_assert_cmphex(readl(0x03d7e070), ==, 0x100U);
+    /* Named windows still win over the RAM ranges and
+     * keep their regfile: TCSR at 0x01fc0000. */
+    writel(0x01fc1000, 0x11111111U);
+    g_assert_cmphex(readl(0x01fc1000), ==, 0x11111111U);
+    qtest_system_reset(global_qtest);
+    g_assert_cmphex(readl(0x185913c8), ==, 0);
+    g_assert_cmphex(readl(0x1caacf80), ==, 0);
+    qtest_end();
+
+    /* Quirks off: same plain semantics via the sparse
+     * regfile, specials identical. */
+    r8q_start(NULL);
+    writel(0x185913c8, 0xdeadbeefU);
+    g_assert_cmphex(readl(0x185913c8), ==, 0xdeadbeefU);
+    g_assert_cmphex(readl(0x0ac40000), ==, 0x00040800U);
+    writel(0x03d7e000, 0);
+    g_assert_cmphex(readl(0x03d7e070), ==, 0x100U);
     qtest_end();
 }
 
@@ -2849,5 +2894,6 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/strict-assert-mode-and-inject-plumbing",
                    test_strict_assert_mode_and_inject_plumbing);
     qtest_add_func("/r8q/quirks", test_quirks);
+    qtest_add_func("/r8q/ack-ram-quirks", test_ack_ram_quirks);
     return g_test_run();
 }

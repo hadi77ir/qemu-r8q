@@ -132,6 +132,9 @@ struct Sm8250State {
     MemoryRegion sram;    /* IMEM/OCMEM window holding XBL/TZ */
     MemoryRegion tz_ram;  /* TZ secure-memory window */
     MemoryRegion sbl1_heap; /* SBL1 heap window at 0x0b000000 */
+    /* RAM-backed plain ack windows (ack-ram-* quirks). */
+    MemoryRegion ack_ram[16];
+    unsigned ack_ram_count;
 };
 
 /*

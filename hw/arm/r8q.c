@@ -155,6 +155,19 @@ static const QuirkInfo r8q_quirks[] = {
       "UNMIGRATED: synthetic peripherals (camera/sensors)" },
     { "snapshot-compat", "generic", "snapshot-compat",
       "UNMIGRATED: stale-snapshot compatibility shims" },
+    { "ack-ram-cpufreq-hw", "soc:sm8250", "ack-ram",
+      "RAM-back devfreq-l3/cpufreq-hw EPSS window "
+      "0x18590000/0x4000 (DT regs; profile hot read "
+      "0x185913c8); plain regfile semantics, no MMIO trap" },
+    { "ack-ram-1c873000", "soc:sm8250", "ack-ram",
+      "RAM-back 0x1c873000/0x1000 (profile cluster "
+      "0x1c873f7c..0x1c873fb0; no DT node, identity "
+      "unverified); plain regfile semantics" },
+    { "ack-ram-catchall", "soc:sm8250", "ack-ram",
+      "RAM-back plain catch-all above 0x18000000 "
+      "(profile hot clusters; low range RAM stalled "
+      "kernel initcalls, measured); plain regfile "
+      "semantics, no MMIO trap" },
     { "virtual-time-dilation", "generic", "timing",
       "CNTFRQ halved (9.6 MHz): guest monotonic time runs "
       "at half rate so slow hosts get twice the instructions "
@@ -178,12 +191,15 @@ static const char *const r8q_preset_installer[] = {
     "stock-hyj1", NULL
 };
 static const char *const r8q_preset_stock_hyj1_slowhost[] = {
-    "stock-hyj1", "virtual-time-dilation", NULL
+    "stock-hyj1", "virtual-time-dilation",
+    "ack-ram-cpufreq-hw", "ack-ram-1c873000",
+    "ack-ram-catchall", NULL
 };
 static const char *const r8q_preset_all[] = {
     "stock-hyj1", "ack-window", "aop-dalcfg-blob",
     "invented-harness", "snapshot-compat",
-    "virtual-time-dilation", NULL
+    "virtual-time-dilation", "ack-ram-cpufreq-hw",
+    "ack-ram-1c873000", "ack-ram-catchall", NULL
 };
 
 static const QuirkPreset r8q_quirk_presets[] = {
@@ -195,7 +211,7 @@ static const QuirkPreset r8q_quirk_presets[] = {
     { "installer", "GSI installer on stock chain",
       r8q_preset_installer },
     { "stock-hyj1-slowhost",
-      "stock HYJ1 with virtual-time dilation",
+      "stock HYJ1, time dilation + RAM ack windows",
       r8q_preset_stock_hyj1_slowhost },
     { "all", "every registered quirk", r8q_preset_all },
     { NULL, NULL, NULL },
