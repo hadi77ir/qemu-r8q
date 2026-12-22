@@ -151,6 +151,7 @@ struct Sm8250AckState {
     uint64_t ce_total;    /* producer bytes this hash */
     uint32_t vm_nregs;    /* vmstate: regs[] length (0 = sparse) */
     uint32_t vm_custom;   /* vmstate: sparse + SPMI globals anchor */
+    uint64_t cp_save_addr; /* CP preemption record (stage 82) */
 };
 
 /*
@@ -875,9 +876,9 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * 0x3c46 -> +0xf118; RBBM_GBIF_HALT 0x16 ->
          * +0x58, ACK 0x17 -> +0x5c (a6xx_reg.h).
          * No GBIF traffic exists to drain; ack is
-         * synchronous.  Rest of the GPU window is
-         * plain regfile: command processor, ringbuffer
-         * execution and fences are not modelled.
+         * synchronous.  CP ringbuffer/fence completion
+         * is modelled in sm8250_cp_submit (stage 82);
+         * rendering is not.
          */
         val = s->regs ? s->regs[(offset - 4) / 4] : 0;
     } else if (!strcmp(s->name, "sm8250-mmio-ack") &&
@@ -3240,6 +3241,417 @@ static void sm8250_gmu_hfi_process(Sm8250AckState *s)
     }
 }
 
+/*
+ * Adreno CP ringbuffer / PM4 completion model (stage 82).
+ * The SQE microcode is not emulated; this is the other side
+ * of the command processor at the level KGSL and Mesa
+ * observe (Samsung drivers/gpu/msm/adreno_ringbuffer.c,
+ * adreno_pm4types.h, a6xx_reg.h; dword register offsets
+ * from GPU base 0x3d00000):
+ *   CP_RB_BASE 0x800, CNTL 0x802, RPTR_ADDR 0x804,
+ *   RPTR 0x806, WPTR 0x807, RBBM_INT_CLEAR_CMD 0x37,
+ *   RBBM_INT_0_MASK 0x38, RBBM_INT_0_STATUS 0x201.
+ * On a WPTR write the packets between RPTR and WPTR are
+ * walked synchronously: CP_MEM_WRITE and CP_EVENT_WRITE
+ * perform their memory writes (CACHE_FLUSH_TS event 4
+ * without bit31 raises INT_0_STATUS bit20,
+ * A6XX_INT_CP_CACHE_FLUSH_TS, on SPI 300 -- the fence
+ * completion KGSL's dispatcher waits for), indirect
+ * buffers are followed recursively, type4/type0 register
+ * writes land in the GPU regfile, and everything else
+ * (draws, state, ME_INIT, markers, yields, waits) is
+ * consumed with no rendering effect: no pixels are
+ * produced, which is labelled, not hidden.  RPTR and the
+ * shadow RPTR in scratch (adreno_get_rptr reads the
+ * shadow; adreno_isidle is shadow == wptr for every RB)
+ * advance to WPTR.
+ *
+ * Packet/memory addresses are GPU VAs.  CP DMA goes
+ * through the GPU SMMU (0x3da0000, CB aperture at
+ * +0x8000, 8 CBs of 0x1000; arm-smmu-regs.h TTBR0 +0x20,
+ * TTBCR +0x30), so translation walks the page tables the
+ * kernel programmed into whichever CB maps the address.
+ * Addresses already in DRAM that no CB maps are used
+ * identity (bypass/qtest shape).  Untranslatable writes
+ * are dropped and logged, never guessed.
+ */
+#define SM8250_GPU_RB_BASE      0x2000
+#define SM8250_GPU_RB_CNTL      0x2008
+#define SM8250_GPU_RB_RPTR_ADDR 0x2010
+#define SM8250_GPU_RB_RPTR      0x2018
+#define SM8250_GPU_RB_WPTR      0x201c
+#define SM8250_GPU_INT_CLEAR    0x00dc
+#define SM8250_GPU_INT_MASK     0x00e0
+#define SM8250_GPU_INT_STATUS   0x0804
+
+static bool sm8250_gpu_walk(uint64_t ttbr, uint32_t tcr,
+                            uint64_t va, hwaddr *pa)
+{
+    int t0sz = tcr & 0x3f;
+    int shift;
+    uint64_t table = ttbr & 0x0000fffffffff000ULL;
+
+    if (!table || t0sz < 16 || t0sz > 48 ||
+        ((tcr >> 14) & 3) != 0) { /* 4 KiB granule only */
+        return false;
+    }
+    shift = t0sz <= 16 ? 39 : t0sz <= 25 ? 30 :
+            t0sz <= 34 ? 21 : 12;
+    for (;; shift -= 9) {
+        uint64_t desc;
+        hwaddr entry = table + (((va >> shift) & 0x1ff) << 3);
+
+        if (entry < 0x80000000ULL || entry >= 0x280000000ULL) {
+            return false;
+        }
+        physical_memory_read(entry, &desc, sizeof(desc));
+        if (!(desc & 1)) {
+            return false;
+        }
+        if (shift == 12) {
+            if (!(desc & 2)) {
+                return false;
+            }
+            *pa = (desc & 0x0000fffffffff000ULL) | (va & 0xfff);
+            return true;
+        }
+        if (!(desc & 2)) { /* block descriptor */
+            uint64_t mask = (1ULL << (shift + 9)) - 1;
+
+            *pa = (desc & 0x0000fffffffff000ULL & ~mask) |
+                  (va & mask);
+            return true;
+        }
+        table = desc & 0x0000fffffffff000ULL;
+    }
+}
+
+static bool sm8250_gpu_translate(uint64_t va, hwaddr *pa)
+{
+    static const hwaddr cb_bases[] = { 0x03da8000, 0x03da4000 };
+    int i, cb;
+
+    for (i = 0; i < ARRAY_SIZE(cb_bases); i++) {
+        for (cb = 0; cb < 8; cb++) {
+            hwaddr base = cb_bases[i] + cb * 0x1000;
+            uint32_t lo, hi, tcr, sctlr;
+            uint64_t ttbr;
+
+            physical_memory_read(base, &sctlr, 4);
+            if (!(sctlr & 1)) { /* CB SCTLR.M */
+                continue;
+            }
+            physical_memory_read(base + 0x20, &lo, 4);
+            physical_memory_read(base + 0x24, &hi, 4);
+            physical_memory_read(base + 0x30, &tcr, 4);
+            ttbr = lo | ((uint64_t)hi << 32);
+            if (sm8250_gpu_walk(ttbr, tcr, va, pa) &&
+                *pa >= 0x80000000ULL && *pa < 0x280000000ULL) {
+                return true;
+            }
+        }
+    }
+    if (va >= 0x80000000ULL && va < 0x280000000ULL) {
+        *pa = va;
+        return true;
+    }
+    return false;
+}
+
+static bool sm8250_gpu_read32(uint64_t va, uint32_t *val)
+{
+    hwaddr pa;
+
+    if (!sm8250_gpu_translate(va, &pa)) {
+        return false;
+    }
+    physical_memory_read(pa, val, 4);
+    return true;
+}
+
+static void sm8250_gpu_write32(uint64_t va, uint32_t val)
+{
+    hwaddr pa;
+
+    if (!sm8250_gpu_translate(va, &pa)) {
+        qemu_log_mask(LOG_UNIMP,
+                      "sm8250-gpu: CP write to unmapped VA %#llx "
+                      "dropped\n", (unsigned long long)va);
+        if (getenv("R8Q_CP_DEBUG")) {
+            fprintf(stderr, "r8q-cp: write unmapped VA %#llx "
+                    "val=%u dropped\n",
+                    (unsigned long long)va, val);
+        }
+        return;
+    }
+    physical_memory_write(pa, &val, 4);
+}
+
+static void sm8250_gpu_update_irq(Sm8250AckState *s)
+{
+    if (s->irq && s->regs) {
+        qemu_set_irq(s->irq,
+                     (s->regs[SM8250_GPU_INT_STATUS / 4] &
+                      s->regs[SM8250_GPU_INT_MASK / 4]) != 0);
+    }
+}
+
+static void sm8250_cp_walk(Sm8250AckState *s, uint64_t base,
+                           uint32_t dwords, int depth);
+
+static void sm8250_cp_packet(Sm8250AckState *s, uint32_t hdr,
+                             const uint32_t *p, uint32_t count,
+                             int depth)
+{
+    uint32_t opcode;
+
+    if ((hdr >> 28) == 4) { /* type4 register write */
+        uint32_t reg = (hdr >> 8) & 0x7ffff;
+        uint32_t i;
+
+        for (i = 0; i < count && reg + i < s->size / 4; i++) {
+            hwaddr off = (reg + i) * 4;
+
+            if (off != SM8250_GPU_RB_WPTR &&
+                off != SM8250_GPU_RB_RPTR &&
+                off != SM8250_GPU_INT_STATUS) {
+                s->regs[reg + i] = p[i];
+            }
+        }
+        return;
+    }
+    if ((hdr >> 28) != 7) {
+        if ((hdr >> 30) == 0) { /* type0 register write */
+            uint32_t reg = hdr & 0x7fff;
+            uint32_t i;
+
+            for (i = 0; i < count && reg + i < s->size / 4; i++) {
+                s->regs[reg + i] = p[i];
+            }
+        }
+        return;
+    }
+    opcode = (hdr >> 16) & 0x7f;
+    switch (opcode) {
+    case 0x3d: /* CP_MEM_WRITE: addr lo/hi, values... */
+        if (count >= 3) {
+            uint64_t addr = p[0] | ((uint64_t)p[1] << 32);
+            uint32_t i;
+
+            for (i = 2; i < count; i++) {
+                sm8250_gpu_write32(addr + (i - 2) * 4, p[i]);
+            }
+        }
+        break;
+    case 0x46: /* CP_EVENT_WRITE: event, addr lo/hi, value */
+        if (count >= 4) {
+            uint64_t addr = p[1] | ((uint64_t)p[2] << 32);
+
+            if (getenv("R8Q_CP_DEBUG")) {
+                fprintf(stderr, "r8q-cp: EVENT_WRITE ev=%#x "
+                        "addr=%#llx val=%u\n", p[0],
+                        (unsigned long long)addr, p[3]);
+            }
+            sm8250_gpu_write32(addr, p[3]);
+            if ((p[0] & 0x7f) == 4 && !(p[0] >> 31)) {
+                /* CACHE_FLUSH_TS, interrupt enabled. */
+                s->regs[SM8250_GPU_INT_STATUS / 4] |= 1U << 20;
+            }
+        }
+        break;
+    case 0x56: /* CP_SET_PSEUDO_REGISTER: (id, addr lo/hi)* */
+        {
+            uint32_t i;
+
+            for (i = 0; i + 2 < count; i += 3) {
+                if (p[i] == 1) {
+                    s->cp_save_addr = p[i + 1] |
+                        ((uint64_t)p[i + 2] << 32);
+                }
+            }
+        }
+        break;
+    case 0x62: /* CP_WHERE_AM_I: addr lo/hi (shadow rptr) */
+        if (count >= 2) {
+            uint64_t addr = p[0] | ((uint64_t)p[1] << 32);
+
+            sm8250_gpu_write32(addr,
+                               s->regs[SM8250_GPU_RB_WPTR / 4]);
+        }
+        break;
+    case 0x3f: /* CP_INDIRECT_BUFFER_PFE */
+    case 0x37: /* CP_INDIRECT_BUFFER_PFD */
+    case 0x3a: /* CP_COND_INDIRECT_BUFFER_PFE */
+    case 0x32: /* CP_COND_INDIRECT_BUFFER_PFD */
+        if (count >= 3 && depth < 4 && p[2] && p[2] <= 0x100000) {
+            uint64_t addr = p[0] | ((uint64_t)p[1] << 32);
+
+            sm8250_cp_walk(s, addr, p[2], depth + 1);
+        }
+        break;
+    default:
+        /* Draws/state/ME_INIT/markers/yields/waits: consumed,
+         * no rendering effect (labelled in the header). */
+        break;
+    }
+}
+
+static void sm8250_cp_walk(Sm8250AckState *s, uint64_t base,
+                           uint32_t dwords, int depth)
+{
+    uint32_t pos = 0;
+    int guard = 0;
+
+    while (pos < dwords && guard++ < 0x200000) {
+        uint32_t hdr, count, i;
+        g_autofree uint32_t *payload = NULL;
+
+        if (!sm8250_gpu_read32(base + pos * 4, &hdr)) {
+            qemu_log_mask(LOG_UNIMP,
+                          "sm8250-gpu: CP stream at unmapped VA "
+                          "%#llx+%u stopped\n",
+                          (unsigned long long)base, pos);
+            return;
+        }
+        if ((hdr >> 28) == 7) {
+            count = hdr & 0x3fff;
+        } else if ((hdr >> 28) == 4) {
+            count = hdr & 0x7f;
+        } else if ((hdr >> 30) == 3) {
+            count = ((hdr >> 16) & 0x3fff) + 1;
+        } else if ((hdr >> 30) == 0) {
+            count = ((hdr >> 16) & 0x3fff) + 1;
+        } else {
+            qemu_log_mask(LOG_UNIMP,
+                          "sm8250-gpu: bad PM4 header %#x at "
+                          "%#llx+%u stopped\n", hdr,
+                          (unsigned long long)base, pos);
+            return;
+        }
+        if (count > 65536 || pos + 1 + count > dwords) {
+            qemu_log_mask(LOG_UNIMP,
+                          "sm8250-gpu: PM4 packet %#x count %u "
+                          "overruns stream %u at +%u stopped\n",
+                          hdr, count, dwords, pos);
+            return;
+        }
+        payload = g_new(uint32_t, count ? count : 1);
+        for (i = 0; i < count; i++) {
+            if (!sm8250_gpu_read32(base + (pos + 1 + i) * 4,
+                                   &payload[i])) {
+                payload[i] = 0;
+            }
+        }
+        sm8250_cp_packet(s, hdr, payload, count, depth);
+        pos += 1 + count;
+    }
+}
+
+static void sm8250_cp_submit(Sm8250AckState *s, uint32_t wptr)
+{
+    uint64_t base = s->regs[SM8250_GPU_RB_BASE / 4] |
+                    ((uint64_t)s->regs[SM8250_GPU_RB_BASE / 4 + 1]
+                     << 32);
+    uint64_t shadow = s->regs[SM8250_GPU_RB_RPTR_ADDR / 4] |
+                      ((uint64_t)s->regs[SM8250_GPU_RB_RPTR_ADDR / 4 + 1]
+                       << 32);
+    uint32_t cntl = s->regs[SM8250_GPU_RB_CNTL / 4] & 0x3f;
+    uint32_t rb_dwords = cntl ? 1U << (cntl + 1) : 8192;
+    uint32_t rptr = s->regs[SM8250_GPU_RB_RPTR / 4] % rb_dwords;
+    uint32_t span;
+
+    wptr %= rb_dwords;
+    span = (wptr + rb_dwords - rptr) % rb_dwords;
+    if (getenv("R8Q_CP_DEBUG")) {
+        fprintf(stderr, "r8q-cp: submit base=%#llx shadow=%#llx "
+                "rptr=%u wptr=%u span=%u\n",
+                (unsigned long long)base,
+                (unsigned long long)shadow, rptr, wptr, span);
+    }
+    if (span && base) {
+        if (rptr + span <= rb_dwords) {
+            sm8250_cp_walk(s, base + rptr * 4, span, 0);
+        } else {
+            sm8250_cp_walk(s, base + rptr * 4,
+                           rb_dwords - rptr, 0);
+            sm8250_cp_walk(s, base, span - (rb_dwords - rptr), 0);
+        }
+    }
+    s->regs[SM8250_GPU_RB_RPTR / 4] = wptr;
+    if (shadow) {
+        sm8250_gpu_write32(shadow, wptr);
+    }
+    sm8250_gpu_update_irq(s);
+}
+
+/*
+ * CP preemption switch (stage 82): the kernel triggers a
+ * ringbuffer switch by writing CP_CONTEXT_SWITCH_CNTL
+ * (dword 0x8a0) bit0 after programming the restore record
+ * address in CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR
+ * (0x8a3/0x8a4); completion is the CP_SW interrupt (bit 8)
+ * with CNTL bit0 clear (adreno_a6xx_preempt.c).  The CP
+ * saves the outgoing RB state into the record named by
+ * CP_SET_PSEUDO_REGISTER id 1 and restores the incoming
+ * record {cntl +16, rptr +20, wptr +24, rptr_addr +32,
+ * rbase +40} (struct a6xx_cp_preemption_record,
+ * adreno_a6xx.h).  Without this the dispatcher submits to
+ * a non-current RB, skips the inline WPTR write, and the
+ * drawobj times out every 10 s (stock-observed).
+ */
+#define SM8250_GPU_CP_PREEMPT_CNTL 0x2280
+#define SM8250_GPU_CP_RESTORE_LO   0x228c
+
+static void sm8250_cp_preempt_switch(Sm8250AckState *s)
+{
+    uint64_t restore = s->regs[SM8250_GPU_CP_RESTORE_LO / 4] |
+        ((uint64_t)s->regs[SM8250_GPU_CP_RESTORE_LO / 4 + 1] << 32);
+    uint32_t cntl, rptr, wptr, lo, hi;
+
+    if (s->cp_save_addr) {
+        sm8250_gpu_write32(s->cp_save_addr + 16,
+                           s->regs[SM8250_GPU_RB_CNTL / 4]);
+        sm8250_gpu_write32(s->cp_save_addr + 20,
+                           s->regs[SM8250_GPU_RB_RPTR / 4]);
+        sm8250_gpu_write32(s->cp_save_addr + 24,
+                           s->regs[SM8250_GPU_RB_WPTR / 4]);
+        sm8250_gpu_write32(s->cp_save_addr + 32,
+                           s->regs[SM8250_GPU_RB_RPTR_ADDR / 4]);
+        sm8250_gpu_write32(s->cp_save_addr + 36,
+                           s->regs[SM8250_GPU_RB_RPTR_ADDR / 4 + 1]);
+        sm8250_gpu_write32(s->cp_save_addr + 40,
+                           s->regs[SM8250_GPU_RB_BASE / 4]);
+        sm8250_gpu_write32(s->cp_save_addr + 44,
+                           s->regs[SM8250_GPU_RB_BASE / 4 + 1]);
+    }
+    if (restore &&
+        sm8250_gpu_read32(restore + 16, &cntl) &&
+        sm8250_gpu_read32(restore + 20, &rptr) &&
+        sm8250_gpu_read32(restore + 24, &wptr) &&
+        sm8250_gpu_read32(restore + 32, &lo) &&
+        sm8250_gpu_read32(restore + 36, &hi)) {
+        s->regs[SM8250_GPU_RB_CNTL / 4] = cntl;
+        s->regs[SM8250_GPU_RB_RPTR / 4] = rptr;
+        s->regs[SM8250_GPU_RB_RPTR_ADDR / 4] = lo;
+        s->regs[SM8250_GPU_RB_RPTR_ADDR / 4 + 1] = hi;
+        if (sm8250_gpu_read32(restore + 40, &lo) &&
+            sm8250_gpu_read32(restore + 44, &hi)) {
+            s->regs[SM8250_GPU_RB_BASE / 4] = lo;
+            s->regs[SM8250_GPU_RB_BASE / 4 + 1] = hi;
+        }
+        s->cp_save_addr = restore;
+        if (getenv("R8Q_CP_DEBUG")) {
+            fprintf(stderr, "r8q-cp: preempt switch restore=%#llx "
+                    "rptr=%u wptr=%u\n",
+                    (unsigned long long)restore, rptr, wptr);
+        }
+        sm8250_cp_submit(s, wptr);
+    }
+    s->regs[SM8250_GPU_CP_PREEMPT_CNTL / 4] &= ~1U;
+    s->regs[SM8250_GPU_INT_STATUS / 4] |= 1U << 8; /* CP_SW */
+    sm8250_gpu_update_irq(s);
+}
+
 static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                              unsigned size)
 {
@@ -3801,6 +4213,22 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         ((offset - 0x13818) & 0xfff) == 0) {
         sm8250_cryptobam_doorbell(s, (offset - 0x13818) / 0x1000,
                                   val);
+    }
+    if (size == 4 && s->regs && !strcmp(s->name, "sm8250-gpu")) {
+        /* CP submission / RBBM interrupt control (stage 82,
+         * see sm8250_cp_submit).  INT_CLEAR_CMD is w1c on
+         * INT_0_STATUS; the IRQ line follows status & mask. */
+        if (offset == SM8250_GPU_RB_WPTR) {
+            sm8250_cp_submit(s, val);
+        } else if (offset == SM8250_GPU_CP_PREEMPT_CNTL &&
+                   (val & 1)) {
+            sm8250_cp_preempt_switch(s);
+        } else if (offset == SM8250_GPU_INT_CLEAR) {
+            s->regs[SM8250_GPU_INT_STATUS / 4] &= ~(uint32_t)val;
+            sm8250_gpu_update_irq(s);
+        } else if (offset == SM8250_GPU_INT_MASK) {
+            sm8250_gpu_update_irq(s);
+        }
     }
 }
 
@@ -5144,15 +5572,28 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * Adreno GPU register window (kona-gpu.dtsi
      * kgsl-3d0@3d00000 reg 0x3d00000/0x40000), stage
      * 81: priority 1 over the kgsl-gpu unimplemented
-     * window.  Plain regfile plus GBIF halt-ack
-     * semantics (ack_read sm8250-gpu); CP/ringbuffer/
-     * fence execution not modelled.  Created after
+     * window.  Regfile plus GBIF halt-ack semantics
+     * (ack_read sm8250-gpu) and CP ringbuffer/fence
+     * completion (sm8250_cp_submit, stage 82; no
+     * rendering).  Created after
      * the ICE ACK so vmstate sections append and
      * older kernel-entry snapshots still load (new
      * section absent, regfile zero).
      */
-    sm8250_ack_create_prio(0x03d00000, 0x40000, "sm8250-gpu",
-                           0, false, 1);
+    {
+        DeviceState *gpu_dev = qdev_new(TYPE_SM8250_ACK);
+
+        qdev_prop_set_uint32(gpu_dev, "size", 0x40000);
+        object_property_set_str(OBJECT(gpu_dev), "ack-name",
+                                "sm8250-gpu", &error_fatal);
+        qdev_prop_set_uint64(gpu_dev, "ack-base", 0x03d00000);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(gpu_dev),
+                                 &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(gpu_dev), 0,
+                                0x03d00000, 1);
+        /* kgsl-3d0 IRQ: SPI 300 (kona-gpu.dtsi). */
+        sysbus_connect_irq(SYS_BUS_DEVICE(gpu_dev), 0, s->spi[300]);
+    }
 
     /* Everything else on the SoC: log, don't abort. */
     for (i = 0; i < ARRAY_SIZE(sm8250_unimp); i++) {

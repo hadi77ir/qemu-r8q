@@ -3050,3 +3050,49 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     EGL fallback surface; then SF stable/
     system_server.  Whole-disk recapture on the
     32G container with this binary: see below.
+82. CP ringbuffer/PM4 fence completion + preemption
+    switch; SurfaceFlinger stable.  CP model in the GPU
+    ACK window (Samsung drivers/gpu/msm source first:
+    adreno_a6xx.c a6xx_rb_start/a6xx_send_cp_init,
+    adreno_ringbuffer.c submit/addcmds,
+    adreno_dispatch.c retire/timeout, a6xx_reg.h,
+    adreno_pm4types.h): CP_RB_WPTR write walks PM4
+    packets from CP_RB_BASE GPU VA (translated through
+    the GPU SMMU CB page tables, both CB bases tried,
+    identity fallback for DRAM VAs; unmapped writes
+    dropped+logged, never guessed), type4/type0 register
+    writes, CP_MEM_WRITE, CP_EVENT_WRITE (CACHE_FLUSH_TS
+    event 4 raises INT_0_STATUS bit20 unless bit31
+    suppresses), CP_WHERE_AM_I, IB PFE/PFD/COND
+    recursion; draws/state consumed, no rendering
+    (labelled).  RPTR + shadow RPTR advance to WPTR
+    (idle).  INT_CLEAR_CMD w1c, IRQ SPI300 follows
+    status&mask.  First stock run: CP init passed
+    (rb 001a/001a, no "CP initialization failed to
+    idle") but gpu-fault recovery every 10 s with no
+    dispatch WPTR ever written -- root cause preemption:
+    dispatcher submits to a non-current RB, skips the
+    inline WPTR write, and waits for the CP switch
+    (adreno_a6xx_preempt.c).  Modelled the switch:
+    CP_SET_PSEUDO_REGISTER id1 records the save record;
+    CP_CONTEXT_SWITCH_CNTL (0x8a0) bit0 saves outgoing
+    {cntl,rptr,wptr,rptr_addr,rbase} and restores the
+    incoming record from
+    CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR
+    (0x8a3/4), executes it, clears bit0, raises CP_SW
+    (INT bit8).  Verified: qtest 34/34 (PM4 walk,
+    mem/event writes, IB, suppressed event, overrun
+    negative, preemption switch); resume shift 4, 32G
+    whole disk, cap 2400: zygote preload t=1162,
+    SF t=1262, bootanim started, CP dispatch executing
+    (preempt switch restore wptr=169, EVENT_WRITE
+    timestamps advancing past 156), no gpu fault, no
+    SF crash; comms at cap guest t=1500:
+    surfaceflinger + BootAnimation + zygote alive.
+    system_server/boot_completed NOT yet reached
+    (zygote preload still running at cap; host
+    contention makes guest progress ~0.65x wall).
+    Next: longer resume to system_server/boot_completed,
+    then quirks subsystem (Augustus direction), then
+    workable gate (persistent second boot, display/
+    input evidence, adb/userspace services).

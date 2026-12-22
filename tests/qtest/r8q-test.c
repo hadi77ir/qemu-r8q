@@ -2451,6 +2451,107 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x03d0005cULL), ==, 0x1U);
     writel(0x03d0f114ULL, 0U);
     g_assert_cmphex(readl(0x03d0f118ULL), ==, 0U);
+    /*
+     * Stage 82 CP ringbuffer/PM4 fence completion
+     * (adreno_ringbuffer.c, adreno_pm4types.h): RB in DRAM
+     * (identity VA shape), CP_ME_INIT + CP_MEM_WRITE +
+     * CP_EVENT_WRITE CACHE_FLUSH_TS + IB (mem write +
+     * type4 reg write + NOP) + interrupt-suppressed event.
+     * WPTR submit must advance RPTR + shadow RPTR (idle),
+     * perform the memory writes, and raise INT_0_STATUS
+     * bit20; INT_CLEAR_CMD w1c clears it.  Negatives:
+     * resubmit same WPTR is a no-op, overrun packet stops
+     * the walk but RPTR still advances (labelled model).
+     */
+    {
+        const uint64_t rb = SCRATCH + 0x300000;
+        const uint64_t shadow = SCRATCH + 0x310000;
+        const uint64_t mem = SCRATCH + 0x320000;
+        const uint64_t ib = SCRATCH + 0x330000;
+        /* type7 header: opcode<<16 | payload count. */
+#define T7(op, cnt) ((7U << 28) | ((op) << 16) | (cnt))
+        uint32_t cmds[30] = { 0 };
+        uint32_t ibcmds[7] = {
+            T7(0x3d, 3), (uint32_t)(mem + 12), 0, 0x2222,
+            (4U << 28) | (0x900U << 8) | 1, 0xabcd,
+            T7(0x10, 0),
+        };
+
+        cmds[0] = T7(0x48, 11); /* CP_ME_INIT */
+        cmds[12] = T7(0x3d, 3); /* CP_MEM_WRITE */
+        cmds[13] = (uint32_t)mem;
+        cmds[15] = 0x1111;
+        cmds[16] = T7(0x46, 4); /* CP_EVENT_WRITE */
+        cmds[17] = 4; /* CACHE_FLUSH_TS */
+        cmds[18] = (uint32_t)(mem + 4);
+        cmds[20] = 7;
+        cmds[21] = T7(0x3f, 3); /* CP_INDIRECT_BUFFER_PFE */
+        cmds[22] = (uint32_t)ib;
+        cmds[24] = 7;
+        cmds[25] = T7(0x46, 4);
+        cmds[26] = 4U | (1U << 31); /* no interrupt */
+        cmds[27] = (uint32_t)(mem + 8);
+        cmds[29] = 9;
+        memwrite(rb, cmds, sizeof(cmds));
+        memwrite(ib, ibcmds, sizeof(ibcmds));
+        writel(shadow, 0);
+        writel(0x03d02000ULL, (uint32_t)rb); /* CP_RB_BASE */
+        writel(0x03d02004ULL, 0);
+        writel(0x03d02008ULL, 12); /* CP_RB_CNTL: 8192 dwords */
+        writel(0x03d02010ULL, (uint32_t)shadow);
+        writel(0x03d02014ULL, 0);
+        writel(0x03d000e0ULL, 1U << 20); /* INT_0_MASK */
+        writel(0x03d0201cULL, 30); /* CP_RB_WPTR submit */
+        g_assert_cmphex(readl(0x03d02018ULL), ==, 30);
+        g_assert_cmphex(readl(shadow), ==, 30);
+        g_assert_cmphex(readl(mem), ==, 0x1111);
+        g_assert_cmphex(readl(mem + 4), ==, 7);
+        g_assert_cmphex(readl(mem + 8), ==, 9);
+        g_assert_cmphex(readl(mem + 12), ==, 0x2222);
+        g_assert_cmphex(readl(0x03d02400ULL), ==, 0xabcd);
+        g_assert_cmphex(readl(0x03d00804ULL), ==, 1U << 20);
+        writel(0x03d000dcULL, 1U << 20); /* INT_CLEAR_CMD */
+        g_assert_cmphex(readl(0x03d00804ULL), ==, 0);
+        writel(0x03d0201cULL, 30); /* no-op resubmit */
+        g_assert_cmphex(readl(0x03d00804ULL), ==, 0);
+        writel(rb + 30 * 4, T7(0x3d, 5000)); /* overrun */
+        writel(0x03d0201cULL, 31);
+        g_assert_cmphex(readl(shadow), ==, 31);
+        /*
+         * Preemption switch: restore record for a second RB
+         * (cntl/rptr/wptr/rptr_addr/rbase at +16/+20/+24/
+         * +32/+40), trigger CP_CONTEXT_SWITCH_CNTL bit0;
+         * incoming RB executes, CP_SW (bit8) raised, CNTL
+         * bit0 clear (adreno_a6xx_preempt.c).
+         */
+        {
+            const uint64_t rb2 = SCRATCH + 0x340000;
+            const uint64_t shadow2 = SCRATCH + 0x348000;
+            const uint64_t rec = SCRATCH + 0x350000;
+            uint32_t cmds2[4] = {
+                T7(0x3d, 3), (uint32_t)(mem + 16), 0, 0x3333,
+            };
+
+            memwrite(rb2, cmds2, sizeof(cmds2));
+            writel(shadow2, 0);
+            writel(rec + 16, 12);
+            writel(rec + 20, 0);
+            writel(rec + 24, 4);
+            writel(rec + 32, (uint32_t)shadow2);
+            writel(rec + 36, 0);
+            writel(rec + 40, (uint32_t)rb2);
+            writel(rec + 44, 0);
+            writel(0x03d0228cULL, (uint32_t)rec);
+            writel(0x03d02290ULL, 0);
+            writel(0x03d000e0ULL, (1U << 20) | (1U << 8));
+            writel(0x03d02280ULL, 1); /* trigger switch */
+            g_assert_cmphex(readl(mem + 16), ==, 0x3333);
+            g_assert_cmphex(readl(shadow2), ==, 4);
+            g_assert_cmphex(readl(0x03d00804ULL), ==, 1U << 8);
+            g_assert_cmphex(readl(0x03d02280ULL) & 1, ==, 0);
+        }
+#undef T7
+    }
     qtest_end();
 }
 
