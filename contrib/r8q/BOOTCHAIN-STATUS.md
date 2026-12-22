@@ -3128,3 +3128,13 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Cycle/scope error paths exist but are not reachable
     from the r8q table (no cyclic preset, all scopes
     apply) -- untested by construction, labelled.
+84. Commit-format correction (Augustus): Linux style
+    enforced going forward -- subsystem: imperative
+    summary <=75 chars, no stage prefix, body wrapped
+    ~75 why-first, Signed-off-by trailer, Fixes: when
+    applicable, one logical change per commit.
+    Template + checker in contrib/r8q.  Stage 82/83
+    commits (4d1ea5207c, b885512d6d) were already
+    pushed when the drift was caught; pushed history
+    is not rewritten, so their stage-prefix subjects
+    stand as the labelled exception.

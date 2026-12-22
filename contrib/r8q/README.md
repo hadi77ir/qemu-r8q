@@ -12,6 +12,21 @@ state and hashes: [BOOTCHAIN-STATUS.md](BOOTCHAIN-STATUS.md).
 Partition images live outside it (`~/workspace/ingredients/…`);
 only scripts, manifests (names/sizes) and hashes are recorded here.
 
+## Commit style
+
+Linux style, as Linus Torvalds would accept: `subsystem:
+imperative summary` (at most 75 chars, no stage prefix, no
+trailing period), blank line, body wrapped at about 75
+explaining why/problem first, then what changed, evidence
+and verification, exact stop/next if relevant; trailers
+`Fixes: <hash> (subject)` when fixing a prior commit and
+`Signed-off-by: Julius <julius@droidius.local>`.  One
+logical change per commit; stage numbers live in the body
+and BOOTCHAIN-STATUS.md.  Template:
+`commit-template.txt`; gate: `check-commit-msg.py`
+(commit-msg hook shape, or `--range <rev-range>`).
+Pushed history is not rewritten.
+
 ## Files
 
 - `make-ufs-image.py` — builds a raw GPT image for one UFS LUN from
