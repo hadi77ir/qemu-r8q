@@ -1217,7 +1217,7 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
         }
         val = (uint32_t)((now_ns - ddr_timer_epoch_ns) / 208);
     } else if (s->is_timer &&
-               (offset == 0x10 || offset == 0x1010 ||
+               (offset == 0x10 || offset == 0x1010 || offset == 0x3010 ||
                 offset == 0x5010)) {
         /*
          * CNTFRQ: SBL1 timer init (0x1481bea4) reads the
@@ -1234,7 +1234,8 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          */
         val = quirks_enabled("virtual-time-dilation") ?
               9600000U : 19200000U;
-    } else if (s->is_timer && (offset == 0x1000 || offset == 0x5000)) {
+    } else if (s->is_timer && (offset == 0x1000 || offset == 0x3000 ||
+                        offset == 0x5000)) {
         /*
          * APSS timer count SBL1 delay loops poll at 0x17c21000;
          * advance fast so udelay() terminates, keep bit30/31 set
@@ -2014,7 +2015,8 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
     } else {
         val = s->ones;
     }
-    if (!(s->is_timer && (offset == 0x1000 || offset == 0x5000)) &&
+    if (!(s->is_timer && (offset == 0x1000 || offset == 0x3000 ||
+                        offset == 0x5000)) &&
         !strstr(s->name, "spmi") && !strstr(s->name, "mmio-ack") &&
         !strstr(s->name, "qce")) {
         qemu_log_mask(LOG_UNIMP, "%s@%#llx: read  %#06" HWADDR_PRIx
@@ -5171,8 +5173,9 @@ static void sm8250_ack_ram_create(Sm8250State *s)
  * (slowhost preset only).  Stage 87b profile: apss-clk
  * timer reads 10.25M, the dominant device after ack RAM
  * ranges; each poll traps out of its TB under icount.
- * RAM-back the two timer frame pages (0x17c21000 SBL1
- * delay, 0x17c25000 TZ delay) at priority 1 over the
+ * RAM-back the three timer frame pages (0x17c21000 SBL1
+ * delay, 0x17c23000 paired count reads, 0x17c25000 TZ
+ * delay) at priority 1 over the
  * apss-clk ack window and batch-update count (+0) and
  * CNTFRQ (+0x10) from a host timer every 50 us; polls
  * become RAM reads.  Page prefill keeps ack semantics:
@@ -5228,7 +5231,7 @@ static void sm8250_timer_ram_reset(void *opaque)
 
 static void sm8250_timer_ram_create(Sm8250State *s)
 {
-    static const hwaddr frames[] = { 0x17c21000, 0x17c25000 };
+    static const hwaddr frames[] = { 0x17c21000, 0x17c23000, 0x17c25000 };
     unsigned i;
 
     if (!quirks_enabled("apss-timer-ram-batch")) {

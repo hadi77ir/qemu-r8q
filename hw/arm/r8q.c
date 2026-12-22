@@ -169,7 +169,7 @@ static const QuirkInfo r8q_quirks[] = {
       "kernel initcalls, measured); plain regfile "
       "semantics, no MMIO trap" },
     { "apss-timer-ram-batch", "soc:sm8250", "timer-ram",
-      "RAM-back APSS timer frames 0x17c21000/0x17c25000, "
+      "RAM-back APSS timer frames 0x17c21000/0x17c23000/0x17c25000, "
       "host batch-updates count/CNTFRQ; profile 10.25M "
       "timer reads dominant (stage 87b)" },
     { "virtual-time-dilation", "generic", "timing",

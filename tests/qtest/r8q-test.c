@@ -2869,20 +2869,45 @@ static void test_timer_ram_batch(void)
     g_assert_cmphex(readl(0x17c21100ULL), ==, 0xc0000000U);
     writel(0x17c21100ULL, 0x12345678U);
     g_assert_cmphex(readl(0x17c21100ULL), ==, 0x12345678U);
-    /* Negative: neighbouring apss-clk page stays ack MMIO
+    /* Third frame 0x17c23000: count advances, CNTFRQ exact
+     * and updater-owned, plain write sticks. */
+    a = readl(0x17c23000ULL);
+    g_assert_cmphex(a & 0xc0000000U, ==, 0xc0000000U);
+    g_usleep(5000);
+    b = readl(0x17c23000ULL);
+    g_assert_cmpuint(((b - a) & 0x3fffffffU), >, 0);
+    g_assert_cmphex(readl(0x17c23010ULL), ==, 9600000U);
+    writel(0x17c23010ULL, 0xdeadbeefU);
+    g_usleep(5000);
+    g_assert_cmphex(readl(0x17c23010ULL), ==, 9600000U);
+    writel(0x17c23100ULL, 0x12345678U);
+    g_assert_cmphex(readl(0x17c23100ULL), ==, 0x12345678U);
+    /* Negative: neighbouring apss-clk pages stay ack MMIO
      * (ones ORed into readback). */
     writel(0x17c22000ULL, 0x12345678U);
     g_assert_cmphex(readl(0x17c22000ULL), ==, 0xd2345678U);
+    writel(0x17c24000ULL, 0x12345678U);
+    g_assert_cmphex(readl(0x17c24000ULL), ==, 0xd2345678U);
     qtest_system_reset(global_qtest);
     g_assert_cmphex(readl(0x17c21100ULL), ==, 0xc0000000U);
     g_assert_cmphex(readl(0x17c21010ULL), ==, 9600000U);
+    g_assert_cmphex(readl(0x17c23100ULL), ==, 0xc0000000U);
+    g_assert_cmphex(readl(0x17c23010ULL), ==, 9600000U);
     qtest_end();
 
-    /* Quirk off: ack MMIO, CNTFRQ 19.2 MHz, ones ORed. */
+    /* Quirk off: ack MMIO, CNTFRQ 19.2 MHz, ones ORed;
+     * third-frame count still advances via ack special. */
     r8q_start(NULL);
     g_assert_cmphex(readl(0x17c21010ULL), ==, 19200000U);
+    g_assert_cmphex(readl(0x17c23010ULL), ==, 19200000U);
+    a = readl(0x17c23000ULL);
+    g_usleep(5000);
+    b = readl(0x17c23000ULL);
+    g_assert_cmpuint(((b - a) & 0x3fffffffU), >, 0);
     writel(0x17c21100ULL, 0x12345678U);
     g_assert_cmphex(readl(0x17c21100ULL), ==, 0xd2345678U);
+    writel(0x17c23100ULL, 0x12345678U);
+    g_assert_cmphex(readl(0x17c23100ULL), ==, 0xd2345678U);
     qtest_end();
 }
 
