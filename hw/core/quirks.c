@@ -203,7 +203,8 @@ static int quirks_pre_save(void *opaque)
 {
     char *resolved = quirks_resolved_string();
 
-    g_strlcpy(quirks_vmstate_buf, resolved, sizeof(quirks_vmstate_buf));
+    g_strlcpy(quirks_vmstate_buf, resolved,
+              sizeof(quirks_vmstate_state.buf));
     g_free(resolved);
     return 0;
 }
