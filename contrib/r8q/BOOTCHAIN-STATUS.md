@@ -3240,3 +3240,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     ack-ram-catchall freeze; longer/faster-host resume
     per HOST-BRINGUP.md section 9.  Stock 30000 ms
     preload timeout never patched; guest unmodified.
+87b. Restricted ack-ram-catchall ranges, full preset.
+    Catch-all dispatch: plain offsets skip the named-
+    window chain (only CPAS/display-RSC/TSENS reads and
+    GMU writes are modelled in the catch-all), semantics
+    unchanged.  Quirks ack-ram-cpufreq-hw
+    (0x18590000/0x4000, devfreq-l3 + cpufreq-hw EPSS DT
+    regs, hot read 0x185913c8), ack-ram-1c873000
+    (0x1c873000/0x1000, profile cluster, no DT node) and
+    ack-ram-catchall (plain ranges above 0x18000000,
+    where profile clusters land across boots:
+    0x185913c8, 0x1c873f7c, 0x1caacf7c) in slowhost/all
+    presets; RAM at priority -1, named windows win,
+    reset clears.  RAM-backing the low catch-all
+    stalled the kernel at guest t=35.5 in initcalls
+    (measured, boot killed at 726 s wall); low range
+    stays a device.  Without ack-ram-catchall the same
+    persistent disk progressed (guest t=223 at 900 s
+    cap, catch-all 158M reads).  With the restricted
+    ranges: capture 771 s wall (host contention;
+    410 s for the stalled broad variant, 585 s without
+    ack-ram-catchall, 655 s stage 86), resume persistent
+    slowhost shift3 cap1700: zygote t=225, SF t=262,
+    bootanim t=278, guest log to t=323.2 then frozen to
+    cap; comms at cap zygote/app_process64 +
+    surfaceflinger + BootAnimation alive, no preload
+    timeout, system_server/boot_completed NOT reached.
+    Profile: catch-all reads 95.4M -> 0.39M, writes
+    17.5M -> 0.43M; apss-clk timer reads 10.25M now the
+    dominant device.  Stock 30000 ms timeout untouched.
+    Next: timer-window batching, then longer/faster-host
+    resume to system_server/boot_completed.
+    qtest 36/36 incl. ack-ram-quirks negatives.
