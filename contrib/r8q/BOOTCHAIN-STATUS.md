@@ -3142,3 +3142,22 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     imperative summary, e.g. hw/arm(cp): ...,
     hw/core(quirks): ...; template/checker/README
     updated.  Pushed 82/83 subjects stand.
+85. Zygote preload timeout is the system_server wall.
+    SF stable (stage 82, re-verified quirks binary and
+    smp4): bootanim starts, CP timestamps advance, no
+    gpu fault.  But zygote preload exceeds Samsung's
+    30000 ms guest timeout on this host in every tried
+    configuration: smp1 shift4 (unfinished classes
+    SystemServiceRegistry/CheckBox/IcuZoneRulesProvider),
+    smp1 shift3, smp4 shift4 (preload guest t=1175 to
+    timeout t=1207), smp4 shift3 (t=561 to t=634);
+    shift1/2 starve timers before zygote.  Zygote kills
+    itself, init does not restart it, system_server and
+    boot_completed are not reached.  This is host CPU
+    throughput (1.5-CPU cell, icount single-thread TCG),
+    not a device-model stop: no CP/GPU fault, SF alive.
+    Next: faster host (Augustus x86_64/16GB or EliteDesk)
+    resume smp4 shift4 from kernel-entry-smp4 snapshot,
+    or MTTCG/no-icount experiment; do not patch stock
+    timeout.  Quirks vmstate truncation fixed cac9592ad9;
+    smp4 kernel-entry snapshot recaptured 632 s wall.
