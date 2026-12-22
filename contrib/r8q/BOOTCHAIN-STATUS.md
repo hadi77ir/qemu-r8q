@@ -2997,3 +2997,56 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (vendor.qti.hard) + SF reached, same GMU/EGL
     exact stop as stage 79.  Next: GMU boot/HFI
     handshake, recapture on whole disk.
+
+81. GMU boot/HFI/OOB/GBIF handshake; CP exact stop
+    (2026-12-22).
+    Firmware -13 was not the wall: a650_sqe.fw /
+    a650_gmu.bin exist in apnhlos, direct load is
+    denied, ueventd fallback loads both.  CM3
+    firmware itself is not emulated; the other
+    side of its handshakes completes synchronously
+    in the catch-all, keyed by absolute address
+    (KGSL dword offsets from GPU base 0x3d00000,
+    a6xx_reg.h; kona-gpu.dtsi GMU window
+    0x3d6a000/0x30000, HFI SPI 304, GMU SPI 305):
+    CM3_SYSRESET 0x3d7e000 =0 -> FW_INIT_RESULT
+    0x3d7e070 = 0x100 (guest clears it first, so
+    no stale boot), =1 -> 0; HFI_CTRL_INIT
+    0x3d7e618 -> HFI_CTRL_STATUS bit0;
+    cooperative-reset HOST2GMU bit17 ->
+    FW_INIT_RESULT bit11.  HFI queue responder
+    (kgsl_hfi.c/.h): on HOST2GMU_INTR_SET bit0,
+    consume Q0 commands (read_index advance,
+    4-dword aligned), ack on Q1 {type-1 hdr,
+    req hdr echo, result 0}, FW_VER echoes
+    supported_ver, GET_VALUE zero data,
+    GMU2HOST_INTR_INFO bit0 set, CLR clears
+    written bits.  Queue table found by signature
+    scan of DRAM and cached/revalidated (FW would
+    DMA via GMU SMMU CB; host-side shortcut,
+    guest-visible semantics identical, labelled).
+    BW_VOTE_TBL is 160 dwords -- an early 64-dword
+    cap acked PERF_TBL then timed out BW_VOTE.
+    OOB (a6xx_gmu_oob_set): req r set bit30-2r ->
+    INFO bit31-r (oob_gpu 0x40000000 ->
+    0x80000000).  GPU window 0x3d00000/0x40000
+    promoted from unimplemented to regfile ACK
+    (appended after ICE ACK, old snapshots load)
+    with GBIF/RBBM halt-ack following halt
+    request.  DCVS/power effects nullified; CP,
+    ringbuffer execution and fences not modelled.
+    Verified: qtest 34/34 (GMU boot/reset, HFI
+    status, coop bit, OOB set/clr, GBIF ack incl.
+    negatives); resume shift 4 on 32G whole disk:
+    zygote t=1099, SF t=1262, no GMU-doesn't-boot,
+    no HFI ack timeout, no OOB timeout, no GBIF
+    ack timeout.  New exact stop: "CP
+    initialization failed to idle" rb=0 pos=0/C
+    rbbm_status=0 (CP_ME_INIT ringbuffer packet
+    never executes), SF native-crash loops,
+    system_server/boot completion NOT reached.
+    Next: CP ringbuffer model (RB wptr/rptr,
+    PM4 packet walk, timestamp/fence writes) or
+    EGL fallback surface; then SF stable/
+    system_server.  Whole-disk recapture on the
+    32G container with this binary: see below.

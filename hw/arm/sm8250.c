@@ -865,6 +865,21 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
             0x00040800U, 0x10000000U, 0
         };
         val = ver[(offset - 0x0ac40000) / 4];
+    } else if (!strcmp(s->name, "sm8250-gpu") &&
+               (offset == 0xf118 || offset == 0x5c)) {
+        /*
+         * GBIF halt ack follows the halt request
+         * (adreno.c do_gbif_halt/adreno_clear_pending_
+         * transactions poll ack & mask == mask):
+         * GBIF_HALT dword 0x3c45 -> +0xf114, ACK
+         * 0x3c46 -> +0xf118; RBBM_GBIF_HALT 0x16 ->
+         * +0x58, ACK 0x17 -> +0x5c (a6xx_reg.h).
+         * No GBIF traffic exists to drain; ack is
+         * synchronous.  Rest of the GPU window is
+         * plain regfile: command processor, ringbuffer
+         * execution and fences are not modelled.
+         */
+        val = s->regs ? s->regs[(offset - 4) / 4] : 0;
     } else if (!strcmp(s->name, "sm8250-mmio-ack") &&
                (offset == 0x0af2000c || offset == 0x0af21c18 ||
                 offset == 0x0af21eb8)) {
@@ -3113,6 +3128,118 @@ static void sm8250_rpmh_update_irq(Sm8250AckState *s)
     }
 }
 
+/*
+ * Adreno GMU HFI queue responder (stage 81).  The CM3
+ * firmware is not emulated; this is the other side of
+ * the HFI queues the KGSL driver builds in guest RAM
+ * (Samsung drivers/gpu/msm/kgsl_hfi.c/.h): queue table
+ * {version 0, size 54 dwords, qhdr0_offset 6,
+ * qhdr_size 12, num_q 4, num_active_q 4}, qhdr[i]
+ * 48 B at +24+i*48 (status, start_addr GMU VA, type,
+ * queue_size 1024 dwords, ..., read_index +40,
+ * write_index +44), queues 4 KiB each at
+ * ALIGN(sizeof(table),16)=224 + i*4096.  Q0 is the
+ * host->FW command queue, Q1 the FW->host message
+ * queue.  On HOST2GMU_INTR_SET bit0 (hfi_queue_write)
+ * each pending command is consumed (read_index
+ * advanced, 4-dword aligned for HFI v2) and acked on
+ * Q1 as {ACK hdr (type 1, id echo, size 8 dwords),
+ * req hdr echo, result 0, data...}; FW_VER (id 1)
+ * echoes supported_ver as the version, GET_VALUE
+ * (id 12) returns zero data.  GMU2HOST_INTR_INFO
+ * bit0 (HFI_IRQ_MSGQ_MASK) is set; the driver polls
+ * it (poll_adreno_gmu_reg), clears via
+ * GMU2HOST_INTR_CLR, then processes Q1.  DCVS/power
+ * effects of the acked commands are nullified; the
+ * GPU command processor is not modelled.
+ *
+ * The table's physical address is found by signature
+ * scan of DRAM (page-aligned; hfi_mem is a page
+ * allocation) and cached, revalidated per interrupt.
+ * Firmware would DMA through the GMU SMMU CB; the
+ * scan is a host-side shortcut with identical
+ * guest-visible semantics, labelled as such.
+ */
+static hwaddr sm8250_gmu_hfi_tbl;
+
+static bool sm8250_gmu_hfi_tbl_valid(hwaddr base)
+{
+    uint32_t hdr[6], q0[12];
+
+    physical_memory_read(base, hdr, sizeof(hdr));
+    if (hdr[0] != 0 || hdr[1] != 54 || hdr[2] != 6 ||
+        hdr[3] != 12 || hdr[4] != 4 || hdr[5] != 4) {
+        return false;
+    }
+    physical_memory_read(base + 24, q0, sizeof(q0));
+    return q0[0] == 1 && q0[3] == 1024 &&
+           q0[1] >= 0x60000000U && q0[1] < 0x80000000U;
+}
+
+static void sm8250_gmu_hfi_process(Sm8250AckState *s)
+{
+    hwaddr base = sm8250_gmu_hfi_tbl;
+    int iter;
+
+    if (!base || !sm8250_gmu_hfi_tbl_valid(base)) {
+        base = 0;
+        for (hwaddr pa = 0x80000000ULL; pa < 0x280000000ULL;
+             pa += 0x1000) {
+            if (sm8250_gmu_hfi_tbl_valid(pa)) {
+                base = pa;
+                break;
+            }
+        }
+        sm8250_gmu_hfi_tbl = base;
+        if (!base) {
+            return;
+        }
+    }
+    for (iter = 0; iter < 16; iter++) {
+        uint32_t q0[12], q1[12], cmd[8], ack[8];
+        uint32_t size, id, i, rd, wr;
+
+        physical_memory_read(base + 24, q0, sizeof(q0));
+        physical_memory_read(base + 24 + 48, q1, sizeof(q1));
+        rd = q0[10];
+        wr = q0[11];
+        if (rd == wr || rd >= 1024 || wr >= 1024) {
+            break;
+        }
+        physical_memory_read(base + 224 + rd * 4, cmd,
+                             sizeof(cmd));
+        size = (cmd[0] >> 8) & 0xff;
+        id = cmd[0] & 0xff;
+        /* BW_VOTE_TBL is 160 dwords; hdr size field is 8 bits. */
+        if (!size) {
+            break;
+        }
+        /* Consume: advance read_index, 4-dword aligned. */
+        rd = ((rd + size + 3) & ~3U) % 1024;
+        physical_memory_write(base + 24 + 40, &rd, 4);
+        /* Ack on Q1. */
+        memset(ack, 0, sizeof(ack));
+        ack[0] = (1U << 16) | (8U << 8) | id;
+        ack[1] = cmd[0];
+        ack[2] = 0; /* result */
+        if (id == 1) { /* FW_VER: echo supported_ver */
+            ack[3] = cmd[1];
+        }
+        wr = q1[11] % 1024;
+        for (i = 0; i < 8; i++) {
+            physical_memory_write(base + 224 + 4096 +
+                                  ((wr + i) % 1024) * 4,
+                                  &ack[i], 4);
+        }
+        wr = (wr + 8) % 1024;
+        physical_memory_write(base + 24 + 48 + 44, &wr, 4);
+        /* GMU2HOST_INTR_INFO bit0: message queue. */
+        g_hash_table_insert(s->sparse,
+            GUINT_TO_POINTER((guint)(0x03d7e648 / 4)),
+            GUINT_TO_POINTER(1U));
+    }
+}
+
 static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                              unsigned size)
 {
@@ -3559,6 +3686,92 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
             cur = (cur & ~(mask << shift)) | ((uint32_t)val << shift);
             g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
                                 GUINT_TO_POINTER(cur));
+        }
+    }
+    if (size == 4 && s->sparse &&
+        !strcmp(s->name, "sm8250-mmio-ack") &&
+        (offset == 0x03d7e000 || offset == 0x03d7e618 ||
+         offset == 0x03d7e650 || offset == 0x03d7e644)) {
+        /*
+         * Adreno GMU (CM3) boot/HFI handshake, stage 81.
+         * KGSL register offsets are dword indices from the
+         * GPU base 0x3d00000 (a6xx_reg.h, Samsung
+         * drivers/gpu/msm): CM3_SYSRESET 0x1f800 ->
+         * 0x3d7e000, CM3_FW_INIT_RESULT 0x1f81c ->
+         * 0x3d7e070, HFI_CTRL_STATUS 0x1f980 ->
+         * 0x3d7e600, HFI_CTRL_INIT 0x1f986 -> 0x3d7e618,
+         * HOST2GMU_INTR_SET 0x1f994 -> 0x3d7e650.  The
+         * GMU window (kona-gpu.dtsi gmu@3d6a000) is in
+         * the catch-all, so keyed by absolute address;
+         * no new ack device (snapshot vmstate compat).
+         * The CM3 core/firmware is not emulated: the
+         * other side of the handshake completes
+         * synchronously, exactly the bits the driver
+         * polls (adreno_a6xx_gmu.c): SYSRESET=0 (bring
+         * out of reset) -> FW_INIT_RESULT 0x100 (mask
+         * 0x1ff; guest clears it to 0 before start, so
+         * a stale value cannot fake a boot), SYSRESET=1
+         * -> result 0; HFI_CTRL_INIT=1 ->
+         * HFI_CTRL_STATUS bit0; cooperative-reset
+         * HOST2GMU_INTR_SET bit17 -> FW_INIT_RESULT
+         * bit11 (0x800 snapshot-ready).  HFI queue
+         * messages, DCVS/power effects and the GPU
+         * command processor are NOT modelled here;
+         * whatever polls next is the next exact stop.
+         */
+        if (offset == 0x03d7e000) {
+            g_hash_table_insert(s->sparse,
+                GUINT_TO_POINTER((guint)(0x03d7e070 / 4)),
+                GUINT_TO_POINTER(val ? 0U : 0x100U));
+        } else if (offset == 0x03d7e618 && (val & 1U)) {
+            g_hash_table_insert(s->sparse,
+                GUINT_TO_POINTER((guint)(0x03d7e600 / 4)),
+                GUINT_TO_POINTER(1U));
+        } else if (offset == 0x03d7e650 && (val & (1U << 17))) {
+            guint key = (guint)(0x03d7e070 / 4);
+            uint32_t cur = GPOINTER_TO_UINT(g_hash_table_lookup(
+                               s->sparse, GUINT_TO_POINTER(key)));
+
+            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
+                GUINT_TO_POINTER(cur | 0x800U));
+        } else if (offset == 0x03d7e650 && (val & 1U)) {
+            /* HOST2GMU HFI command queue doorbell. */
+            sm8250_gmu_hfi_process(s);
+        }
+        if (offset == 0x03d7e650 && val) {
+            /*
+             * OOB requests (a6xx_gmu_oob_set, non-legacy):
+             * req r sets HOST2GMU bit30-2r, FW acks in
+             * GMU2HOST_INTR_INFO bit31-r (oob_gpu r=0:
+             * set 0x40000000, check 0x80000000).  Clear
+             * requests are odd bits 31-2r, no ack polled.
+             * Power effect (GX rail on) nullified.
+             */
+            guint info_key = (guint)(0x03d7e648 / 4);
+            uint32_t info = GPOINTER_TO_UINT(g_hash_table_lookup(
+                                s->sparse,
+                                GUINT_TO_POINTER(info_key)));
+            int r;
+
+            for (r = 0; r < 6; r++) {
+                if (val & (1U << (30 - 2 * r))) {
+                    info |= 1U << (31 - r);
+                }
+            }
+            g_hash_table_insert(s->sparse,
+                                GUINT_TO_POINTER(info_key),
+                                GUINT_TO_POINTER(info));
+        }
+        if (offset == 0x03d7e644 && val) {
+            /* GMU2HOST_INTR_CLR: written bits clear INFO. */
+            guint info_key = (guint)(0x03d7e648 / 4);
+            uint32_t info = GPOINTER_TO_UINT(g_hash_table_lookup(
+                                s->sparse,
+                                GUINT_TO_POINTER(info_key)));
+
+            g_hash_table_insert(s->sparse,
+                                GUINT_TO_POINTER(info_key),
+                                GUINT_TO_POINTER(info & ~(uint32_t)val));
         }
     }
     if (size == 4 && offset == 0 &&
@@ -4926,6 +5139,20 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * section is simply absent and presets stand).
      */
     sm8250_ack_create(0x01d90000, 0x8000, "sm8250-ufs-ice", 0, false);
+
+    /*
+     * Adreno GPU register window (kona-gpu.dtsi
+     * kgsl-3d0@3d00000 reg 0x3d00000/0x40000), stage
+     * 81: priority 1 over the kgsl-gpu unimplemented
+     * window.  Plain regfile plus GBIF halt-ack
+     * semantics (ack_read sm8250-gpu); CP/ringbuffer/
+     * fence execution not modelled.  Created after
+     * the ICE ACK so vmstate sections append and
+     * older kernel-entry snapshots still load (new
+     * section absent, regfile zero).
+     */
+    sm8250_ack_create_prio(0x03d00000, 0x40000, "sm8250-gpu",
+                           0, false, 1);
 
     /* Everything else on the SoC: log, don't abort. */
     for (i = 0; i < ARRAY_SIZE(sm8250_unimp); i++) {

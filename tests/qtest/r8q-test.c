@@ -2418,6 +2418,39 @@ static void test_gpucc_pll(void)
     g_assert_cmphex(readl(0x0abf0e58ULL), ==, 1U);
     writel(0x0abf0bd8ULL, 0U);
     g_assert_cmphex(readl(0x0abf0bd8ULL), ==, 0U);
+    /*
+     * Stage 81 GMU boot/HFI handshake (adreno_a6xx_gmu.c,
+     * a6xx_reg.h dword offsets from GPU base 0x3d00000):
+     * guest clears FW_INIT_RESULT, SYSRESET=0 boots ->
+     * 0x100; negative: SYSRESET=1 -> 0, guest clear
+     * sticks until next boot.  HFI_CTRL_INIT=1 ->
+     * HFI_CTRL_STATUS bit0; cooperative-reset intr
+     * bit17 -> FW_INIT_RESULT bit11.
+     */
+    writel(0x03d7e070ULL, 0U);
+    g_assert_cmphex(readl(0x03d7e070ULL), ==, 0U);
+    writel(0x03d7e000ULL, 0U);
+    g_assert_cmphex(readl(0x03d7e070ULL), ==, 0x100U);
+    writel(0x03d7e000ULL, 1U);
+    g_assert_cmphex(readl(0x03d7e070ULL), ==, 0U);
+    writel(0x03d7e000ULL, 0U);
+    g_assert_cmphex(readl(0x03d7e600ULL), ==, 0U);
+    writel(0x03d7e618ULL, 1U);
+    g_assert_cmphex(readl(0x03d7e600ULL), ==, 1U);
+    writel(0x03d7e650ULL, 1U << 17);
+    g_assert_cmphex(readl(0x03d7e070ULL), ==, 0x900U);
+    /* OOB gpu req: set BIT30 -> INFO BIT31; CLR clears. */
+    writel(0x03d7e650ULL, 1U << 30);
+    g_assert_cmphex(readl(0x03d7e648ULL), ==, 0x80000000U);
+    writel(0x03d7e644ULL, 0x80000000U);
+    g_assert_cmphex(readl(0x03d7e648ULL), ==, 0U);
+    /* GBIF halt ack follows halt request (GX + CX). */
+    writel(0x03d0f114ULL, 0x3U);
+    g_assert_cmphex(readl(0x03d0f118ULL), ==, 0x3U);
+    writel(0x03d00058ULL, 0x1U);
+    g_assert_cmphex(readl(0x03d0005cULL), ==, 0x1U);
+    writel(0x03d0f114ULL, 0U);
+    g_assert_cmphex(readl(0x03d0f118ULL), ==, 0U);
     qtest_end();
 }
 
