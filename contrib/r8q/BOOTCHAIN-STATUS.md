@@ -2576,3 +2576,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     resume -- expect IPA attach CB0 write no stage-2
     fault, cam_cdm, late initcalls, free_initmem,
     first-stage init, zygote watch.
+73. **CNTFRQ + DDR PLL + NPUCC PLL lock; recapture
+    done, resume past IPA attach (2026-12-22)**:
+    Cold-capture crawl root cause: APSS timer ack
+    window ones=0xc0000000 leaked into CNTFRQ frame
+    reads (0x17c21010/0x17c25010/0x0c221010); SBL1
+    stored freq 0xc0000000 vs 19.2 MHz, every udelay
+    ~168x long.  Frame CNTFRQ now returns 19200000
+    (qtest pinned).  That exposed GCC+0x2000 DDR PLL
+    MODE lock bit30 missing: SBL1 error 1000073
+    "DDR not initialized" reset loop (enable helper
+    0x1482ce18 polls bit30, 200x udelay(1)); modelled
+    unconditional like other GCC PLLs.  SBL1+UEFI
+    then <32 s wall, but ABL ClockDxe asserted
+    ClockSources.c:302 (GUID 4DB5DEA6) reset cycle:
+    assert probe descriptor base 0x09980400 =
+    npu_cc_pll1.  Stromer PLL lock (bit31 follows
+    bit2) extended from DISPCC to NPUCC 0/0x400,
+    GPUCC 0x100, VIDEOCC 0x42c/0x7d0 (Samsung
+    npucc/gpucc/videocc-kona.c offsets).  Snapshot
+    patch shim (--patch-stale-smmu-aperture) tried
+    first, failed to pass HYP deadloop; kept labelled,
+    fresh capture is the fix.  Capture: kernel entry
+    0x80008000 in 568 s wall, snapshot 77,564,849
+    bytes, installed as ingredients kernel-entry
+    (local only, never commit).  Resume (no patch,
+    cap 1200 s): no HYP deadloop, past stage-71 IPA
+    attach fault, initcalls progressing (Bluetooth,
+    cam_cc, sec_debug_summary), guest max_ts 30051,
+    comms kworkers/swapper/msm_watchdog only.
+    free_initmem/init/zygote NOT reached; sec_log
+    ring saturates, initcall crawl is next surface.
+    qtest 34/34.  Next: initcall speed / late
+    initcalls, free_initmem, first-stage init,
+    zygote watch (Augustus: tell him at zygote).

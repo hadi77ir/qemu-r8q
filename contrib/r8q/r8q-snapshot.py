@@ -55,6 +55,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import threading
 import sys
@@ -319,6 +320,87 @@ def parse_seclog(args, tag, qmp, seen, comms):
     return lines, new
 
 
+# Stage 73 stale-snapshot compat: the kernel-entry snapshot was
+# captured before per-instance SMMU IDR1 (stage 72), so HYP in
+# guest RAM recorded the HLOS CB aperture at
+# base+(2<<0)<<12 (apps 0x15002000, GPU 0x03da2000) while the
+# kernel now reads NUMPAGENDXB 6/2 and writes CBs at
+# 0x15080000/0x03da4000 -- stage-2 fault into HYP deadloop.
+# Cold recapture is blocked on SBL1 crawl (stage 72), so resume
+# may patch the aperture descriptors HYP left in its own RAM:
+# entries {ipa, pa, 6, 0xf, size} in the HYP carveout.  This
+# rewrites guest RAM, not guest code, and only the two aperture
+# bases; it is a labelled snapshot-compat shim, never a cold
+# boot path.  Recapture retires it.
+STALE_APERTURES = {0x15002000: (0x15080000, 96),
+                   0x03da2000: (0x03da4000, 8)}
+
+
+def patch_stale_smmu_aperture(args, qmp, gdb):
+    fn = os.path.join(args.scratch, "hyp-carveout.bin")
+    qmp.cmd("pmemsave", {"val": 0x80000000, "size": 0x1000000,
+                         "filename": fn})
+    data = open(fn, "rb").read()
+    os.unlink(fn)
+    patched = 0
+    for off in range(0, len(data) - 40, 8):
+        ipa, pa, a, b, size = struct.unpack_from("<QQQQQ", data, off)
+        if ipa in STALE_APERTURES and pa == ipa and a == 6 \
+                and b == 0xf and 0 < size <= 0x100000:
+            new, numcb = STALE_APERTURES[ipa]
+            addr = 0x80000000 + off
+            # Base and size: kernel allocates up to numcb CBs
+            # at the new base; the stale entry trapped only
+            # the first two pages at the old base.
+            payload = struct.pack(
+                "<QQQQQ", new, new, a, b, numcb << 12).hex()
+            r = gdb.send(f"M{addr:x},28:{payload}")
+            back = gdb.send(f"m{addr:x},28")
+            if r != "OK" or back != payload:
+                raise RuntimeError(
+                    f"aperture patch at {addr:#x}: {r} {back}")
+            print(f"patched stale SMMU aperture descriptor "
+                  f"at {addr:#x}: {ipa:#x} -> {new:#x} "
+                  f"size={size:#x} -> {numcb << 12:#x}",
+                  flush=True)
+            patched += 1
+    # The HYP stage-2 table in guest RAM maps the whole SMMU
+    # window with S2AP=none (trap-and-emulate); CB pages at
+    # the new base must be reachable.  Locate the table by
+    # its leaf for the new CB base (attrs 0x403, upper bits
+    # 0x6000..) and set S2AP=RW (bits 7:6) on the CB range.
+    # Scan is bounded to where ABL/HYP tables live.
+    for new, numcb in STALE_APERTURES.values():
+        want = 0x0060000000000000 | new | 0x403
+        found = None
+        for base in range(0x90000000, 0xB0000000, 0x1000000):
+            qmp.cmd("pmemsave", {"val": base, "size": 0x1000000,
+                                 "filename": fn})
+            data = open(fn, "rb").read()
+            for off in range(0, len(data) - 8, 8):
+                if struct.unpack_from("<Q", data, off)[0] == want:
+                    found = base + off
+                    break
+            if found is not None:
+                break
+        if found is None:
+            raise RuntimeError(
+                f"stage-2 leaf for CB base {new:#x} not found")
+        for i in range(numcb):
+            pte = 0x0060000000000000 | (new + i * 0x1000) | 0x4C3
+            payload = struct.pack("<Q", pte).hex()
+            addr = found + i * 8
+            r = gdb.send(f"M{addr:x},8:{payload}")
+            if r != "OK" or gdb.send(f"m{addr:x},8") != payload:
+                raise RuntimeError(f"S2 PTE patch {addr:#x}: {r}")
+        print(f"patched stage-2 CB range at table {found:#x}: "
+              f"{numcb} pages S2AP=RW from {new:#x}", flush=True)
+    if not patched:
+        raise RuntimeError("no stale SMMU aperture descriptor "
+                           "found; snapshot may already be fresh")
+    return patched
+
+
 def cmd_resume(args):
     t0 = time.time()
     proc, qmp = launch(args, "snap-resume",
@@ -336,13 +418,16 @@ def cmd_resume(args):
     print(f"incoming load done, status={st}", flush=True)
     gdb = None
     bp_hits = {}
-    if not args.no_breakpoints:
+    if not args.no_breakpoints or args.patch_stale_smmu_aperture:
         gdb = Gdb(args.gdb_port)
         print(gdb.send("qSupported:multiprocess+"), flush=True)
-        for addr, name in INIT_BREAKPOINTS.items():
-            r = gdb.send(f"Z1,{addr:x},4")
-            print(f"hw breakpoint {name} at {addr:#x}: {r}",
-                  flush=True)
+        if not args.no_breakpoints:
+            for addr, name in INIT_BREAKPOINTS.items():
+                r = gdb.send(f"Z1,{addr:x},4")
+                print(f"hw breakpoint {name} at {addr:#x}: {r}",
+                      flush=True)
+        if args.patch_stale_smmu_aperture:
+            patch_stale_smmu_aperture(args, qmp, gdb)
     if st["status"] in ("debug", "paused", "prelaunch"):
         # Snapshot was captured at a gdb breakpoint (debug) or
         # paused; start the guest from the restored state.
@@ -510,6 +595,11 @@ def main():
     ap.add_argument("--no-breakpoints", action="store_true",
                     help="resume without init-boundary hw "
                          "breakpoints (stage 69)")
+    ap.add_argument("--patch-stale-smmu-aperture",
+                    action="store_true",
+                    help="resume: rewrite pre-stage-72 HYP CB "
+                         "aperture descriptors in guest RAM "
+                         "(stale-snapshot compat, stage 73)")
     ap.add_argument("--after-init", type=int, default=300,
                     help="resume: seconds to observe after init")
     args = ap.parse_args()

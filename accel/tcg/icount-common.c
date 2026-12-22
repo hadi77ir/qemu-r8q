@@ -45,8 +45,16 @@
  * is TCG-specific, and does not need to be built for other accels.
  */
 static bool icount_sleep = true;
-/* Arbitrarily pick 1MIPS as the minimum allowable speed.  */
-#define MAX_ICOUNT_SHIFT 10
+/* Arbitrarily pick 1MIPS as the minimum allowable speed.
+ * r8q: raised to 14 for delay-heavy stock firmware capture
+ * (SBL1 PMIC sequencing udelays: at shift=10 a kernel-entry
+ * capture exceeds 9000 s wall on a 1.5-CPU host; shift=13
+ * races guest time 8x per instruction).  Tooling only:
+ * guest code is unmodified, resume runs at shift=8.  Coarse
+ * virtual-time granularity can overshoot short delays and
+ * fire virtual timers in bursts; do not use for timing
+ * measurement. */
+#define MAX_ICOUNT_SHIFT 14
 
 bool icount_align_option;
 

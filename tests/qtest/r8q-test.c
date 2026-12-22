@@ -2043,6 +2043,15 @@ static void test_apss_timer(void)
     g_usleep(2000);
     b = readl(0x17c25000ULL) & 0x3fffffffU;
     g_assert_cmpuint((b - a) & 0x3fffffffU, >, 0);
+    /*
+     * CNTFRQ at frame+0x10 is 19.2 MHz, not the APSS
+     * window ones mask: SBL1 udelay tick math divides by
+     * it, and 0xc0000000 made every delay ~168x long
+     * (stage 73 cold-boot crawl).
+     */
+    g_assert_cmphex(readl(0x17c21010ULL), ==, 19200000U);
+    g_assert_cmphex(readl(0x17c25010ULL), ==, 19200000U);
+    g_assert_cmphex(readl(0x0c221010ULL), ==, 19200000U);
     qtest_end();
 }
 

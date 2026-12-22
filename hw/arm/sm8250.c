@@ -885,15 +885,24 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
     } else if (s->is_gcc && offset == 0x89004) {
         val = (s->regs[offset / 4] | 0xc0000000U);
     } else if (s->is_gcc && (offset == 0 || offset == 0x1c000 ||
-                   offset == 0x76000 || offset == 0x1000)) {
+                   offset == 0x76000 || offset == 0x1000 ||
+                   offset == 0x2000)) {
         /*
          * GPLL0/GPLL9 MODE (gcc-kona.c alpha PLL offsets
          * 0x0/0x1c000, LUCID regs) and the PLL at 0x76000
          * SBL1 programs (L_VAL 41 at +4, MODE bit20+enable
          * bit2, then polls bit30; stage-64 ones-mask
          * removal missed it and cold boot assert-looped
-         * in SBL1 clock enable 0x1482d1b0): SBL1 polls
-         * bit30 here.  Bit30 is a MODE/status bit
+         * in SBL1 clock enable 0x1482d1b0) and the DDR
+         * clock PLL at 0x2000 (parent descriptor
+         * 0x14887f80, MODE 0x102000; enable helper
+         * 0x1482ce18 polls bit30 there with a 200x
+         * udelay(1) timeout -- stage 73: with CNTFRQ
+         * fixed the timeout actually expires and DDR
+         * init fails error 1000073 in a reset loop;
+         * the old ~168x udelay masked the missing lock
+         * bit by never reaching the timeout in wall
+         * time anyone waited): SBL1 polls bit30 here.  Bit30 is a MODE/status bit
          * at these two offsets only -- as a window-wide
          * ones mask it polluted every GCC register,
          * notably GPLL0 L_VAL at +0x4 (guest-programmed
@@ -904,6 +913,11 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * parent gpll0) prepare_enable failed -22
          * (stage 64 resume, t=49771).  Other GCC
          * registers read back exactly as written.
+         * Lock reported unconditionally: making it
+         * follow enable bit2 regressed ABL ClockDxe
+         * (stage 73 assert GUID 4DB5DEA6 reset cycle;
+         * ABL enable path does not set bit2 on every
+         * GPLL it polls).
          */
         val = (s->regs ? s->regs[offset / 4] : 0) | 0x40000000U;
     } else if (!strcmp(s->name, "sm8250-apcs-clk") &&
@@ -943,6 +957,23 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
             ddr_timer_epoch_ns = now_ns;
         }
         val = (uint32_t)((now_ns - ddr_timer_epoch_ns) / 208);
+    } else if (s->is_timer &&
+               (offset == 0x10 || offset == 0x1010 ||
+                offset == 0x5010)) {
+        /*
+         * CNTFRQ: SBL1 timer init (0x1481bea4) reads the
+         * frame frequency at base+0x10 and stores it for
+         * udelay tick math (ticks = freq * usec / 1e6 at
+         * 0x1481bed4).  The APSS window ones mask
+         * (0xc0000000, clock lock bits for the count
+         * register) leaked into this read, so every udelay
+         * ran ~168x long (0xc0000000 / 19.2 MHz) and cold
+         * boot crawled in SBL1 delay loops (stage 73:
+         * capture still in SBL1 at 4900 s wall).  Report
+         * the real 19.2 MHz CNTFRQ (machine CNTFRQ, DTB
+         * timer clock-frequency).
+         */
+        val = 19200000U;
     } else if (s->is_timer && (offset == 0x1000 || offset == 0x5000)) {
         /*
          * APSS timer count SBL1 delay loops poll at 0x17c21000;
@@ -964,6 +995,12 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * 19.2 MHz: ticks are ~0.21 us apart, consecutive reads
          * usually agree, and guest timeouts are ~4x longer in
          * host time than the hardware values SBL1 programmed.
+         * Stage 73: CNTFRQ reading the ones mask made udelay
+         * ~168x long; fixing CNTFRQ (above) plus the missing
+         * DDR PLL lock bit (GCC+0x2000) made SBL1 fast, and
+         * a nominal-rate count then broke ABL DXE dispatch
+         * (qupv3 Stall phase never completed in 1800 s), so
+         * the 1/4 rate stays.
          */
         static int64_t timer_epoch_ns;
         int64_t now_ns = qemu_clock_get_ns(QEMU_CLOCK_HOST);
@@ -1182,13 +1219,25 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * RCG CMD classification per offset is
          * unverified; an RCG update poll in these
          * windows would need its offset exempted like
-         * DISPCC).
+         * DISPCC).  Stage 73 ABL trace: ClockDxe
+         * disables GCC 0x9004/0x75004, GPUCC 0x3004 and
+         * CAMCC 0xc144 (write 0) then polls each
+         * 10000 times for CLK_OFF; plain regfile never
+         * sets it, so DXE dispatch burned >1800 s in
+         * Stall loops and cold capture never reached
+         * kernel entry.  Same CBCR semantics there.
          */
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000000U) |
               ((val & 1U) ? 0 : 0x80000000U);
-    } else if (!strcmp(s->name, "sm8250-dispcc") &&
-               (offset == 0 || offset == 0x1000)) {
+    } else if ((!strcmp(s->name, "sm8250-dispcc") &&
+                (offset == 0 || offset == 0x1000)) ||
+               (!strcmp(s->name, "sm8250-npucc") &&
+                (offset == 0 || offset == 0x400)) ||
+               (!strcmp(s->name, "sm8250-gpucc") &&
+                offset == 0x100) ||
+               (!strcmp(s->name, "sm8250-videocc") &&
+                (offset == 0x42c || offset == 0x7d0))) {
         /*
          * DISPCC PLL0/PLL1 MODE (descriptor bases
          * 0x0af00000/0x0af01000 in ClockDxe data, stage
@@ -1203,7 +1252,17 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * 4DB5DEA6-... = ClockDxe).  Lock follows the
          * bit2 enable synchronously; guest bits
          * honoured.  Same HAL vtable serves CAMCC/GPUCC
-         * PLLs; model those when a stage blocks on them.
+         * PLLs.  Stage 73: with SBL1 udelay fixed
+         * (CNTFRQ), ABL reached ClockDxe fast enough
+         * to assert on npu_cc_pll1 (descriptor base
+         * 0x09980400, assert probe stack
+         * "ClockSources.c +302") in a reset cycle --
+         * the old SBL1 crawl had masked it by never
+         * reaching ABL in the capture window.  NPUCC
+         * PLL0/PLL1 offsets 0/0x400, GPUCC PLL1 0x100,
+         * VIDEOCC PLL0/PLL1 0x42c/0x7d0 (Samsung
+         * npucc/gpucc/videocc-kona.c alpha PLL offsets)
+         * follow the same lock rule.
          */
         val = s->regs ? s->regs[offset / 4] : 0;
         val = (val & ~0x80000000U) |
