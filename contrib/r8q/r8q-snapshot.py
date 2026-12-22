@@ -169,9 +169,12 @@ def launch(args, tag, extra, paused=True, gdb=True):
     cmd = [args.qemu,
            "-machine",
            "r8q,stock-boot=on,stock-entry=0x1469b000,"
-           "strict-validation=warn,quirks=stock-hyj1",
+           f"strict-validation={getattr(args, 'strict_validation', 'warn')},"
+           f"quirks={getattr(args, 'quirks', 'stock-hyj1')}",
            "-smp", str(getattr(args, "smp", 1)), "-m", "8G",
-           ] + ([] if getattr(args, "no_icount", False)
+           ] + (["-accel", args.accel]
+                if getattr(args, "accel", None) else []) + \
+          ([] if getattr(args, "no_icount", False)
                 else ["-icount",
                       f"shift={args.icount_shift},"
                       f"sleep={getattr(args, 'icount_sleep', 'off')}"]) + [
@@ -234,10 +237,16 @@ def launch(args, tag, extra, paused=True, gdb=True):
                     f"driver=qcow2,file=lun{i}ovfile,"
                     f"backing=lun{i}back,node-name=lun{i}"]
             else:
+                # Each slice opens the container separately
+                # (see snapshot mode); without locking=off the
+                # second rw open fails the image write lock
+                # and cont is refused (stage 85 persistent
+                # boot sat at kernel entry).  Slices are
+                # disjoint and one guest owns the disk.
                 cmd += [
                     "-blockdev",
                     f"driver=file,filename={disk},"
-                    f"node-name=ufsfile{i}",
+                    f"node-name=ufsfile{i},locking=off",
                     "-blockdev",
                     f"driver=raw,file=ufsfile{i},"
                     f"offset={lun['offset_bytes']},"
@@ -353,9 +362,11 @@ def cmd_capture(args):
             qmp.cmd("quit")
         except Exception:
             pass
-        if proc.poll() is None:
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
             proc.kill()
-        proc.wait(timeout=10)
+            proc.wait(timeout=10)
     print(f"snapshot {args.snapshot} "
           f"{os.path.getsize(args.snapshot)} bytes "
           f"captured in {time.time()-t0:.0f}s wall")
@@ -823,9 +834,11 @@ def cmd_resume(args):
             qmp.cmd("quit")
         except Exception:
             pass
-        if proc.poll() is None:
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
             proc.kill()
-        proc.wait(timeout=10)
+            proc.wait(timeout=10)
 
 
 def main():
@@ -875,6 +888,16 @@ def main():
                     default="snapshot",
                     help="whole-disk writes: qcow2 overlay "
                          "discarded (default) or container itself")
+    ap.add_argument("--accel", default=None,
+                    help="accel spec, e.g. tcg,thread=multi,"
+                         "tb-size=1024 (MTTCG needs --no-icount)")
+    ap.add_argument("--strict-validation",
+                    choices=["off", "warn", "assert"],
+                    default="warn",
+                    help="machine strict-validation mode; off "
+                         "is a throughput probe, not a proof")
+    ap.add_argument("--quirks", default="stock-hyj1",
+                    help="quirks preset/spec passed to machine")
     ap.add_argument("--stop-samples", action="store_true",
                     help="resume: QMP-stop at each PC sample and "
                          "dump kernel-text stack qwords "
