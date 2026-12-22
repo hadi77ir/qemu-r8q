@@ -158,6 +158,7 @@ struct Sm8250AckState {
     uint64_t prof_reads;
     uint64_t prof_writes;
     GHashTable *prof_offsets; /* offset<<1|write -> count */
+    bool is_catchall; /* name == sm8250-mmio-ack, cached */
 };
 
 /*
@@ -919,6 +920,57 @@ static void sm8250_prof_print(void)
     }
 }
 
+/*
+ * Catch-all fast path: plain offsets are a sparse regfile with
+ * ones=0.  The only modelled catch-all offsets are the CPAS
+ * identity, display-RSC config/status and TSENS status reads
+ * below, plus the GMU handshake writes in ack_write; every
+ * other offset skips the named-window dispatch chain.  Profile
+ * stage 86: 95.4M catch-all reads in one slowhost boot.
+ */
+static bool sm8250_catchall_special_read(hwaddr offset)
+{
+    return (offset >= 0x0ac40000 && offset < 0x0ac4000c) ||
+           offset == 0x0af2000c || offset == 0x0af21c18 ||
+           offset == 0x0af21eb8 ||
+           (offset >= 0x0c2630a0 && offset < 0x0c2630e0) ||
+           offset == 0x0c2630e4 || offset == 0x0c2630ec ||
+           (offset >= 0x0c2650a0 && offset < 0x0c2650e0) ||
+           offset == 0x0c2650e4 || offset == 0x0c2650ec;
+}
+
+static bool sm8250_catchall_special_write(hwaddr offset, unsigned size)
+{
+    return size == 4 &&
+           (offset == 0x03d7e000 || offset == 0x03d7e618 ||
+            offset == 0x03d7e650 || offset == 0x03d7e644);
+}
+
+static void sm8250_sparse_store(Sm8250AckState *s, hwaddr offset,
+                                uint64_t val, unsigned size)
+{
+    guint key = (guint)(offset / 4);
+
+    if (size == 8) {
+        g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
+                            GUINT_TO_POINTER((guint)val));
+        g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key + 1),
+                            GUINT_TO_POINTER((guint)(val >> 32)));
+    } else if (size == 4) {
+        g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
+                            GUINT_TO_POINTER((guint)val));
+    } else {
+        uint32_t mask = (1u << (size * 8)) - 1;
+        int shift = (offset & 3) * 8;
+        uint32_t cur = GPOINTER_TO_UINT(g_hash_table_lookup(
+                           s->sparse, GUINT_TO_POINTER(key)));
+
+        cur = (cur & ~(mask << shift)) | ((uint32_t)val << shift);
+        g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
+                            GUINT_TO_POINTER(cur));
+    }
+}
+
 static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 {
     Sm8250AckState *s = opaque;
@@ -926,6 +978,16 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
 
     sm8250_prof_access(s, offset, false);
 
+    if (s->is_catchall && !sm8250_catchall_special_read(offset)) {
+        val = GPOINTER_TO_UINT(g_hash_table_lookup(
+                  s->sparse, GUINT_TO_POINTER((guint)(offset / 4)))) |
+              s->ones;
+        if (size < 4) {
+            val = (val >> ((offset & 3) * 8)) &
+                  ((1u << (size * 8)) - 1);
+        }
+        return val;
+    }
     if (offset == 0 && s->name && !strcmp(s->name, "sm8250-apcs") &&
         sm8250_scratch_bit4_pending) {
         /*
@@ -3773,6 +3835,11 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
 
     sm8250_prof_access(s, offset, true);
 
+    if (s->is_catchall &&
+        !sm8250_catchall_special_write(offset, size)) {
+        sm8250_sparse_store(s, offset, val, size);
+        return;
+    }
     if (strict_kind) {
         /*
          * Validation only; spmi:status-error injection is
@@ -4194,26 +4261,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
          * (e.g. XBL_SEC SMMU/xPU config at 0x1dc1010) succeeds
          * for blocks not yet promoted to a named ACK model.
          */
-        guint key = (guint)(offset / 4);
-        uint32_t cur = GPOINTER_TO_UINT(g_hash_table_lookup(
-                           s->sparse, GUINT_TO_POINTER(key)));
-
-        if (size == 8) {
-            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
-                                GUINT_TO_POINTER((guint)val));
-            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key + 1),
-                                GUINT_TO_POINTER((guint)(val >> 32)));
-        } else if (size == 4) {
-            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
-                                GUINT_TO_POINTER((guint)val));
-        } else {
-            uint32_t mask = (1u << (size * 8)) - 1;
-            int shift = (offset & 3) * 8;
-
-            cur = (cur & ~(mask << shift)) | ((uint32_t)val << shift);
-            g_hash_table_insert(s->sparse, GUINT_TO_POINTER(key),
-                                GUINT_TO_POINTER(cur));
-        }
+        sm8250_sparse_store(s, offset, val, size);
     }
     if (size == 4 && s->sparse &&
         !strcmp(s->name, "sm8250-mmio-ack") &&
@@ -4667,6 +4715,7 @@ static void sm8250_ack_realize(DeviceState *dev, Error **errp)
 {
     Sm8250AckState *s = SM8250_ACK(dev);
 
+    s->is_catchall = s->name && !strcmp(s->name, "sm8250-mmio-ack");
     /* Catch-all windows get a sparse register file instead. */
     s->regs = s->size <= 0x1000000 ? g_new0(uint32_t, s->size / 4) : NULL;
     if (!s->regs) {
