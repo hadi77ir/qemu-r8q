@@ -3327,3 +3327,31 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     unchanged: zygote preload, single-thread icount TCG.
     Next: faster-host resume per section 9.  Stock
     30000 ms timeout untouched; guest unmodified.
+91. Resume preflight check mode; runner fail-late fixes.
+    r8q-snapshot.py check validates a resume config
+    without starting the guest or touching any disk:
+    ingredients, snapshot gzip + optional sha256 pin,
+    UFS geometry slices (bounds/overlap/duplicate),
+    comma/whitespace path shapes the command line
+    cannot carry, qmp socket length, numeric ranges,
+    and the quirks spec resolved by the actual qemu
+    binary at -S.  HOST-BRINGUP section 9 now runs it
+    before the persistent-disk resume.  Proven here
+    with the exact section 9 arguments against the
+    slowhost89 snapshot + persistent disk: PASS,
+    sha256 pin matches, 4 LUN slices inside disk.img,
+    slowhost resolves to the 12-quirk set, disk mtime
+    unchanged; wrong pin + bogus preset FAIL rc=1
+    naming both.  Unit tests
+    contrib/r8q/test_r8q_snapshot.py 6/6 (fake qemu).
+    Audit fixes in the same change: resume no longer
+    falls through after 300 s still inmigrate (verify
+    already refused); verify redirects away from any
+    existing capture outside scratch, not only the
+    default kernel-entry.vmstate.gz name (the named
+    slowhost89 capture was clobberable).  Exact stop
+    unchanged: zygote preload, single-thread icount
+    TCG on 1.5-CPU cell; system_server/boot_completed
+    NOT reached.  Next: faster-host resume per
+    section 9, check first.  Stock 30000 ms timeout
+    untouched; guest unmodified.

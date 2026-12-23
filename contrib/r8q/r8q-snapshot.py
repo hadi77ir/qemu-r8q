@@ -20,6 +20,14 @@ kernel entry and resumes from it in seconds.
   verify   quick round-trip at reset state (-S): migrate out and
            back in, proving no device blocks migration.  Seconds,
            no boot.  Run this after touching device vmstate.
+  check    preflight a resume configuration without launching
+           the guest or touching any disk: ingredients, snapshot
+           gzip/hash, UFS geometry slices, path shapes the
+           command line cannot carry, and the quirks spec
+           resolved by the actual qemu binary (-S, quit).
+           Run before a persistent-disk resume (HOST-BRINGUP
+           section 9) so a typo fails here, not at vmstate load
+           with the disk already open.
 
 Honest limits, by construction:
   * Custom r8q ack/regfile models carry vmstate since stage 63
@@ -49,6 +57,7 @@ Honest limits, by construction:
 """
 
 import argparse
+import hashlib
 import shlex
 import collections
 import json
@@ -201,6 +210,7 @@ def launch(args, tag, extra, paused=True, gdb=True):
         # trusting capacity-sensitive paths.
         geo = json.load(open(os.path.join(
             args.ufs_disk, "geometry.json")))
+        geo_errors = len(errors)
         disk = os.path.join(args.ufs_disk, "disk.img")
         # Per-LUN stack, each opening the container
         # separately: slices sharing one parent node
@@ -284,10 +294,204 @@ def migrate_out(qmp, path):
         time.sleep(1)
 
 
+def _check_path_shape(errors, label, path, space_ok=False):
+    # launch() embeds paths unquoted in -machine/-drive/
+    # -blockdev values (comma-separated) and in the
+    # exec:gzip -dc incoming URI (space-separated); such a
+    # path cannot be carried and must fail here, not as a
+    # qemu option-parse error after other state is opened.
+    if "," in path:
+        errors.append(f"{label} path contains ',': {path}")
+    if not space_ok and any(c.isspace() for c in path):
+        errors.append(f"{label} path contains whitespace: {path}")
+
+
+def check_resume(args):
+    """Validate a resume configuration; return (errors, notes).
+
+    No guest launch, no writes.  The one process run is the
+    qemu binary itself at -S to resolve the quirks spec
+    against its real table (the resolved set is vmstate-
+    pinned, so a spec this binary rejects can never resume).
+    """
+    errors, notes = [], []
+
+    def need_file(label, path):
+        if not os.path.isfile(path):
+            errors.append(f"{label} missing: {path}")
+            return False
+        if os.path.getsize(path) == 0:
+            errors.append(f"{label} empty: {path}")
+            return False
+        return True
+
+    if not (os.path.isfile(args.qemu)
+            and os.access(args.qemu, os.X_OK)):
+        errors.append(f"qemu not executable: {args.qemu}")
+    _check_path_shape(errors, "qemu", args.qemu, space_ok=True)
+    _check_path_shape(errors, "ingredients", args.ingredients)
+    _check_path_shape(errors, "snapshot", args.snapshot)
+    _check_path_shape(errors, "scratch", args.scratch)
+    # AF_UNIX sun_path is 108 bytes; launch() appends
+    # /snap-resume.qmp.sock under scratch.
+    sock = os.path.join(args.scratch, "snap-resume.qmp.sock")
+    if len(sock) >= 108:
+        errors.append(f"qmp socket path too long ({len(sock)}): "
+                      f"{sock}")
+    parent = args.scratch
+    while parent and not os.path.isdir(parent):
+        parent = os.path.dirname(parent)
+    if not parent or not os.access(parent, os.W_OK):
+        errors.append(f"scratch not creatable/writable: "
+                      f"{args.scratch}")
+
+    need_file("xbl.elf",
+              os.path.join(args.ingredients, "bl/xbl.elf"))
+    if need_file("snapshot", args.snapshot):
+        with open(args.snapshot, "rb") as fh:
+            if fh.read(2) != b"\x1f\x8b":
+                errors.append(f"snapshot not gzip: {args.snapshot}")
+        if getattr(args, "snapshot_sha256", None):
+            h = hashlib.sha256()
+            with open(args.snapshot, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            if h.hexdigest() != args.snapshot_sha256.lower():
+                errors.append(
+                    f"snapshot sha256 {h.hexdigest()} != "
+                    f"--snapshot-sha256 {args.snapshot_sha256}")
+            else:
+                notes.append("snapshot sha256 matches pin")
+
+    if args.ufs_disk:
+        _check_path_shape(errors, "ufs-disk", args.ufs_disk)
+        geo_errors = len(errors)
+        disk = os.path.join(args.ufs_disk, "disk.img")
+        geo_path = os.path.join(args.ufs_disk, "geometry.json")
+        if need_file("geometry.json", geo_path) \
+                and need_file("disk.img", disk):
+            try:
+                with open(geo_path) as fh:
+                    luns = json.load(fh)["luns"]
+            except (ValueError, KeyError, TypeError) as e:
+                errors.append(f"geometry.json unusable: {e!r}")
+                luns = []
+            disk_size = os.path.getsize(disk)
+            spans = []
+            seen = set()
+            for lun in luns:
+                try:
+                    i = int(lun["lun"])
+                    off = int(lun["offset_bytes"])
+                    size = int(lun["size_bytes"])
+                except (KeyError, TypeError, ValueError) as e:
+                    errors.append(f"geometry lun entry bad: {e!r}")
+                    continue
+                if i in seen:
+                    errors.append(f"geometry lun {i} duplicated")
+                seen.add(i)
+                if off < 0 or size <= 0 or off + size > disk_size:
+                    errors.append(
+                        f"lun{i} slice [{off}, {off + size}) "
+                        f"outside disk.img ({disk_size} bytes)")
+                spans.append((off, off + size, i))
+            spans.sort()
+            for (_, end, i), (nxt, _, j) in zip(spans, spans[1:]):
+                if nxt < end:
+                    errors.append(f"lun{i}/lun{j} slices overlap")
+            if luns and len(errors) == geo_errors:
+                notes.append(f"ufs geometry: {len(luns)} LUN "
+                             f"slices inside disk.img")
+        if args.ufs_mode == "snapshot":
+            qemu_img = os.path.join(os.path.dirname(args.qemu),
+                                    "qemu-img")
+            if not (os.path.isfile(qemu_img)
+                    and os.access(qemu_img, os.X_OK)):
+                errors.append(f"qemu-img not executable: "
+                              f"{qemu_img} (snapshot overlays)")
+        else:
+            notes.append("persistent disk: one writer only; "
+                         "keep a pristine copy (HOST-BRINGUP 9)")
+    else:
+        for i in range(4):
+            need_file(f"lun{i}.img", os.path.join(
+                args.ingredients, f"luns-samsung/lun{i}.img"))
+
+    if args.smp < 1:
+        errors.append(f"--smp {args.smp} < 1")
+    if args.cap <= 0 or args.poll < 1 or args.poll >= args.cap:
+        errors.append(f"--cap {args.cap}/--poll {args.poll}: "
+                      f"need 1 <= poll < cap")
+    if args.after_init < 0:
+        errors.append(f"--after-init {args.after_init} < 0")
+    if args.icount_shift is not None and args.icount_shift < 0:
+        errors.append(f"--icount-shift {args.icount_shift} < 0")
+    if not 1 <= args.gdb_port <= 65535:
+        errors.append(f"--gdb-port {args.gdb_port} out of range")
+    if args.accel and "thread=multi" in args.accel \
+            and not args.no_icount:
+        notes.append("accel thread=multi with icount: measured "
+                     "non-lever (stage 86); MTTCG needs "
+                     "--no-icount")
+
+    spec = getattr(args, "quirks", "stock-hyj1")
+    if not spec or any(c in spec for c in ",;") \
+            or any(c.isspace() for c in spec):
+        errors.append(f"quirks spec cannot ride -machine: "
+                      f"{spec!r} (use preset/+id/-id joined "
+                      f"by '/')")
+    elif os.path.isfile(args.qemu) \
+            and os.access(args.qemu, os.X_OK):
+        try:
+            r = subprocess.run(
+                [args.qemu, "-machine", f"r8q,quirks={spec}",
+                 "-display", "none", "-serial", "none",
+                 "-monitor", "none", "-S",
+                 "-qmp", "stdio"],
+                input='{"execute":"qmp_capabilities"}\n'
+                      '{"execute":"quit"}\n',
+                capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            errors.append(f"quirks probe failed to run: {e!r}")
+        else:
+            m = re.findall(r"spec '[^']*' resolved to \{([^}]*)\}",
+                           r.stderr)
+            if r.returncode != 0 or not m:
+                tail = r.stderr.strip().splitlines()[-1:] or [""]
+                errors.append(f"quirks spec {spec!r} rejected "
+                              f"by qemu: {tail[0]}")
+            else:
+                notes.append(f"quirks {spec!r} resolves to "
+                             f"{{{m[-1]}}}; must match the "
+                             f"snapshot's capture set exactly")
+    return errors, notes
+
+
+def cmd_check(args):
+    errors, notes = check_resume(args)
+    for n in notes:
+        print(f"check: ok: {n}")
+    for e in errors:
+        print(f"check: ERROR: {e}")
+    if errors:
+        raise SystemExit(f"check FAIL: {len(errors)} error(s); "
+                         f"resume not attempted, nothing touched")
+    print("check PASS: resume configuration is launchable; "
+          "guest not started, no disk touched")
+
+
 def cmd_verify(args):
     # Verify writes a reset-state snapshot; never let it
-    # clobber the kernel-entry capture (stage 63: it did).
-    if os.path.basename(args.snapshot) == "kernel-entry.vmstate.gz":
+    # clobber an existing capture (stage 63: it did, when
+    # only the default name was guarded -- a named capture
+    # such as kernel-entry-smp4-slowhost89.vmstate.gz was
+    # still exposed).  Existing file outside scratch:
+    # redirect; inside scratch it is verify's own output.
+    snap_dir = os.path.abspath(os.path.dirname(args.snapshot)
+                               or ".")
+    if os.path.exists(args.snapshot) and os.path.commonpath(
+            [snap_dir, os.path.abspath(args.scratch)]) \
+            != os.path.abspath(args.scratch):
         args.snapshot = os.path.join(args.scratch,
                                      "snap-verify.vmstate.gz")
         print(f"verify snapshot redirected to {args.snapshot}")
@@ -492,6 +696,11 @@ def cmd_resume(args):
         if st["status"] != "inmigrate":
             break
         time.sleep(1)
+    if st["status"] == "inmigrate":
+        # verify already refused this; resume fell through
+        # and cont-ed a half-loaded guest.
+        raise RuntimeError("incoming migration did not finish "
+                           "in 300 s; not continuing")
     print(f"incoming load done, status={st}", flush=True)
     gdb = None
     bp_hits = {}
@@ -844,7 +1053,8 @@ def cmd_resume(args):
 def main():
     home = os.path.expanduser("~")
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("mode", choices=["capture", "resume", "verify"])
+    ap.add_argument("mode", choices=["capture", "resume",
+                                     "verify", "check"])
     ap.add_argument("--qemu", default=os.path.join(
         home, "workspace/qemu-r8q/build/qemu-system-aarch64"))
     ap.add_argument("--ingredients", default=os.path.join(
@@ -898,6 +1108,8 @@ def main():
                          "is a throughput probe, not a proof")
     ap.add_argument("--quirks", default="stock-hyj1",
                     help="quirks preset/spec passed to machine")
+    ap.add_argument("--snapshot-sha256", default=None,
+                    help="check: expected snapshot sha256 pin")
     ap.add_argument("--stop-samples", action="store_true",
                     help="resume: QMP-stop at each PC sample and "
                          "dump kernel-text stack qwords "
@@ -914,9 +1126,10 @@ def main():
         # reached, no die/panic to guest t=997.
         # Capture stays shift 10.
         args.icount_shift = 10 if args.mode == "capture" else 4
-    os.makedirs(args.scratch, exist_ok=True)
+    if args.mode != "check":
+        os.makedirs(args.scratch, exist_ok=True)
     {"capture": cmd_capture, "resume": cmd_resume,
-     "verify": cmd_verify}[args.mode](args)
+     "verify": cmd_verify, "check": cmd_check}[args.mode](args)
 
 
 if __name__ == "__main__":

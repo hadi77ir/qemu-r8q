@@ -268,8 +268,26 @@ APEXes, dexopt/FBE state); resume it persistent so caches keep
 compounding -- snapshot mode discards them.  One writer only:
 never run two resumes against the same persistent directory.
 
+Preflight first (seconds, guest not started, disk untouched;
+fails on missing ingredients, snapshot hash, geometry slices,
+or a quirks spec this binary rejects):
+
 ```sh
 cd ~/qemu-r8q   # branch droidius-r8q, built per section 4
+python3 contrib/r8q/r8q-snapshot.py check \
+  --qemu $PWD/build/qemu-system-aarch64 \
+  --ingredients ~/ingredients/r8q-stock \
+  --snapshot ~/ingredients/r8q-stock/kernel-entry-smp4-slowhost89.vmstate.gz \
+  --snapshot-sha256 204f9ff4ff68b7176e476af87a9693d53586b689fd0e1e02c0e0e20941bf5e95 \
+  --ufs-disk ~/ingredients/r8q-stock/ufs-disk-32g-persist \
+  --ufs-mode persistent --smp 4 --icount-shift 3 \
+  --quirks stock-hyj1-slowhost \
+  --no-breakpoints --poll 15 --cap 1700 --after-init 100000
+```
+
+Then resume with the same arguments:
+
+```sh
 timeout 1800 python3 contrib/r8q/r8q-snapshot.py resume \
   --qemu $PWD/build/qemu-system-aarch64 \
   --ingredients ~/ingredients/r8q-stock \
