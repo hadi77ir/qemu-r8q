@@ -3312,3 +3312,18 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     icount TCG on 1.5-CPU cell.  Next: faster-host
     resume per HOST-BRINGUP.md section 9.  Stock
     30000 ms timeout untouched; guest unmodified.
+90. tb-size under icount measured; host package refreshed.
+    Bounded A/B, slowhost89 snapshot, snapshot-mode disk
+    (persistent disk untouched), smp4 shift3 cap210:
+    default guest t=199.5 at cap, --accel tcg,tb-size=512
+    guest t=183.3 -- worse, single sample each, late-fs
+    phase.  Not a lever; MTTCG/no-icount already worse
+    (stage 86).  HOST-BRINGUP.md section 9 rewritten to
+    stage 89 one-shot: slowhost89 snapshot (sha256 pinned)
+    + --quirks stock-hyj1-slowhost + persistent disk,
+    pristine-copy and single-writer rules, measured
+    non-levers; plain-stock-first advice removed (it
+    reintroduces stage 86 ack traps).  Exact stop
+    unchanged: zygote preload, single-thread icount TCG.
+    Next: faster-host resume per section 9.  Stock
+    30000 ms timeout untouched; guest unmodified.

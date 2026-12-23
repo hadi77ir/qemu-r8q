@@ -195,11 +195,8 @@ Run inside the container after §4; all of these pass on the dev VM:
 - [ ] `./qemu-system-aarch64 -machine help | grep r8q`
       → `r8q  Samsung Galaxy S20 FE 5G (SM-G781B, r8q, SM8250)`
 - [ ] `meson test --no-rebuild qtest-aarch64/r8q-test` in `build/`
-      → 7/7 subtests: machine-topology, display-harness (screendump
-      pixel + vsync IRQ), touch-harness (QMP pointer → x/y/pressure),
-      audio-harness (POS/IRQ/wrap), camera-harness (single-shot +
-      streaming + bad geometry), stubs, sysbus-ufs (HCE, link
-      startup, NOP-OUT, fDeviceInit, READ(10) via PRDT DMA)
+      → 37/37 subtests (topology, display/touch/audio/camera
+      harness, stubs, sysbus-ufs, quirk preset/vmstate pins)
 - [ ] `python3 contrib/r8q/test_make_ufs_image.py` → 13 tests OK
 - [ ] Monitor probe (`-M r8q -m 512M -display none -monitor stdio`):
       `xp /4wx 0x1d84000` → CAP `0x0107021f`, VER `0x410`;
@@ -228,74 +225,73 @@ PCIe Wi-Fi/modem, KGSL — separate tracks; the machine stubs those
 truthfully (`-d unimp` logs) and this checklist only covers building
 and running what exists today.
 
-## 9. Stock boot to system_server (stage 85, faster host)
+## 9. Stock boot to system_server (stage 89, faster host)
 
-The dev cell (1.5 CPU) cannot finish zygote preload inside
-Samsung's 30000 ms guest timeout: SF/bootanim stable, zygote
-preload still running at cap.  Do not patch the stock timeout.
-On the EliteDesk (i5-10400, 32 GiB) or x86_64/16 GiB host the
-same resume has several times the single-thread TCG budget.
+The dev cell (1.5 CPU) cannot finish zygote preload: stage 89
+resume (slowhost, smp4, shift3, cap 2400) froze at guest
+t=333.4 with zygote/SurfaceFlinger/BootAnimation alive, no
+preload timeout, system_server/boot_completed not reached, and
+no MMIO hotspot left (apss-clk reads 2, catch-all ~0.4M) --
+pure single-thread icount TCG throughput.  Do not patch the
+stock 30000 ms preload timeout.  On the EliteDesk (i5-10400,
+32 GiB) or x86_64/16 GiB host the same resume has several
+times the single-thread TCG budget.
+
+Use the slowhost preset, not plain stock: it carries CNTFRQ
+dilation plus ack-ram and APSS timer batching (stages 86-89);
+plain stock reintroduces ~95M catch-all ack traps.  The
+resolved quirk set is pinned in vmstate, so the snapshot and
+`--quirks` must match exactly; a mismatch fails vmstate load
+-- recapture (684 s on the cell), do not tweak flags around it.
 
 Ingredients are user-supplied stock material, never in this
 repo.  Copy privately (rsync/scp over Tailscale), preserving
-sparseness for the disk container:
+sparseness (disk.img is 32 GB apparent, sparse):
 
 ```sh
-# on the host, after clone+build (section 4)
 mkdir -p ~/ingredients/r8q-stock/bl
 rsync -aS --info=progress2 \
   <dev>:~/workspace/ingredients/r8q-stock/ufs-disk-32g-persist \
-  <dev>:~/workspace/ingredients/r8q-stock/kernel-entry-smp4.vmstate.gz \
+  <dev>:~/workspace/ingredients/r8q-stock/kernel-entry-smp4-slowhost89.vmstate.gz \
   ~/ingredients/r8q-stock/
 rsync -a <dev>:~/workspace/ingredients/r8q-stock/bl/xbl.elf \
   ~/ingredients/r8q-stock/bl/
-sha256sum ~/ingredients/r8q-stock/kernel-entry-smp4.vmstate.gz
-# dc1c94852bb5ca91b826238dc2656b1f8a5949c8337d074a1bbd7cbec2c3db7b
+sha256sum ~/ingredients/r8q-stock/kernel-entry-smp4-slowhost89.vmstate.gz
+# 204f9ff4ff68b7176e476af87a9693d53586b689fd0e1e02c0e0e20941bf5e95
+# keep a pristine fallback before the first persistent run:
+cp -a --sparse=always ~/ingredients/r8q-stock/ufs-disk-32g-persist \
+  ~/ingredients/r8q-stock/ufs-disk-32g-persist.pristine
 ```
 
-The persistent disk already carries first-boot caches
-(decompressed APEXes, dexopt/FBE state): boot2 reached zygote
-main at guest t=427 vs t=544 on boot1, SF t=480 vs t=606.
-Resume it persistent so caches keep compounding; snapshot
-mode discards them.
+The persistent disk carries first-boot caches (decompressed
+APEXes, dexopt/FBE state); resume it persistent so caches keep
+compounding -- snapshot mode discards them.  One writer only:
+never run two resumes against the same persistent directory.
 
 ```sh
-cd ~/qemu-r8q
-# Fast host: plain stock preset first.
+cd ~/qemu-r8q   # branch droidius-r8q, built per section 4
 timeout 1800 python3 contrib/r8q/r8q-snapshot.py resume \
   --qemu $PWD/build/qemu-system-aarch64 \
   --ingredients ~/ingredients/r8q-stock \
-  --snapshot ~/ingredients/r8q-stock/kernel-entry-smp4.vmstate.gz \
+  --snapshot ~/ingredients/r8q-stock/kernel-entry-smp4-slowhost89.vmstate.gz \
   --ufs-disk ~/ingredients/r8q-stock/ufs-disk-32g-persist \
   --ufs-mode persistent --smp 4 --icount-shift 3 \
+  --quirks stock-hyj1-slowhost \
   --no-breakpoints --poll 15 --cap 1700 --after-init 100000
 ```
 
-Success markers in the runner output / scratch mean log:
-`starting service 'surfaceflinger'`, BootAnimation comm,
-then `sys.boot_completed=1` (runner stops itself there).
-Report guest t of zygote start, SF start and boot_completed,
-plus wall time.
+Success markers in the runner output: `starting service
+'surfaceflinger'`, BootAnimation comm, then
+`sys.boot_completed=1` (runner stops itself there).  Report
+guest t of zygote start, SF start and boot_completed, plus
+wall time.  If preload still times out, report the zygote
+timeout line and guest t at cap; the next lever is host
+throughput, not guest patches.
 
-If preload still times out, the labelled slow-host preset
-halves CNTFRQ (guest monotonic at half rate; stock timeout
-untouched).  It needs its own kernel-entry capture because
-the resolved quirk set is pinned in vmstate:
-
-```sh
-timeout 1700 python3 contrib/r8q/r8q-snapshot.py capture \
-  --qemu $PWD/build/qemu-system-aarch64 \
-  --ingredients ~/ingredients/r8q-stock \
-  --snapshot ~/ingredients/r8q-stock/kernel-entry-smp4-slowhost.vmstate.gz \
-  --ufs-disk ~/ingredients/r8q-stock/ufs-disk-32g-persist \
-  --ufs-mode snapshot --smp 4 --quirks stock-hyj1-slowhost \
-  --cap 1600
-# then resume as above with that snapshot and
-# --quirks stock-hyj1-slowhost
-```
-
-MTTCG note: `-accel tcg,thread=multi,tb-size=1024` needs
-`--no-icount`; on the dev cell that was worse (guest clock
-tracks wall, delay loops burn real time, early-init exec
-service hung past guest t=238).  Try it on the fast host
-only as a measured variant, not the default path.
+Measured non-levers, do not add: MTTCG/no-icount
+(`thread=multi,tb-size=1024`) was worse on the cell (stage 86:
+guest clock tracks wall, early-init hung); `tb-size=512` under
+icount was worse in a bounded A/B (2026-12-23, snapshot-mode
+disk, cap 210 s: guest t=183.3 vs 199.5 default, single
+sample each).  icount shift3 is the working point (shift2
+starves timers, stage 86).
