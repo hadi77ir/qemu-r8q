@@ -138,6 +138,37 @@ class CheckCase(unittest.TestCase):
         self.args.poll = self.args.cap
         self.assertTrue(any("--cap" in e for e in self.errors()))
 
+    def test_launch_persistent_disk_command(self):
+        # Regression: stage 91 left a check-mode variable in
+        # launch(), so every whole-disk resume died NameError
+        # before QEMU started.  Stub the spawn, keep the argv.
+        os.makedirs(self.args.scratch)
+        seen = {}
+
+        class FakeProc:
+            returncode = None
+
+            def poll(self):
+                return None
+
+        def fake_popen(cmd, stdout=None, stderr=None):
+            seen["cmd"] = cmd
+            return FakeProc()
+
+        orig = (snap.subprocess.Popen, snap.Qmp, snap.time.sleep)
+        snap.subprocess.Popen = fake_popen
+        snap.Qmp = lambda path: ("qmp", path)
+        snap.time.sleep = lambda _: None
+        try:
+            proc, _ = snap.launch(self.args, "t", [],
+                                  paused=False, gdb=False)
+        finally:
+            snap.subprocess.Popen, snap.Qmp, snap.time.sleep = orig
+        self.assertIsNotNone(proc)
+        joined = " ".join(seen["cmd"])
+        self.assertIn("node-name=ufsfile0,locking=off", joined)
+        self.assertIn("node-name=lun1", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

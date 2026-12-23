@@ -210,7 +210,6 @@ def launch(args, tag, extra, paused=True, gdb=True):
         # trusting capacity-sensitive paths.
         geo = json.load(open(os.path.join(
             args.ufs_disk, "geometry.json")))
-        geo_errors = len(errors)
         disk = os.path.join(args.ufs_disk, "disk.img")
         # Per-LUN stack, each opening the container
         # separately: slices sharing one parent node
