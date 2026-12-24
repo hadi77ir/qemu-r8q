@@ -3467,3 +3467,14 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     disk untouched (mtime 2026-12-22).  W1 reached.
     Next: GSI install (W2), super repack execution.
     Stock timeouts untouched; guest unmodified.
+97. Stock hardware exercise gate + scripted simulation.
+    Augustus 2026-12-24: exercise all hardware features in
+    stock before GSI; voice call + camera capture deepest.
+    hw-sim.py replay/live/matrix, scenarios core/voice-call/
+    camera-capture, fabric+QMP injection, ABSENT truthful
+    verdict; tests 2/2, replay on W1 log. Matrix
+    HW-EXERCISE.md: display/UFS/RPMh/TZ pass-alive; voice
+    FAIL (ril x22 loop, ISehRadio never registers, SDX55
+    stub), camera FAIL (provider SIGSEGV, no CCI/ISP);
+    PCIe/GLINK/QUP-TLMM/DWC3 transports missing. GSI paused.
+    Next: live run logcat/dumpsys probes, model transports.

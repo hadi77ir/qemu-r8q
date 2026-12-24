@@ -1,0 +1,8 @@
+{"feature":"core","steps":[
+ {"name":"boot_completed","do":"expect_log","pattern":"boot_completed"},
+ {"name":"surfaceflinger starts","do":"expect_log","pattern":"starting service 'surfaceflinger'"},
+ {"name":"composer starts","do":"expect_log","pattern":"display.composer"},
+ {"name":"bootanim","do":"expect_log","pattern":"bootanim"},
+ {"name":"inject accel","do":"inject_sensor","sample":{"kind":"accel","values":[0,0,9.81]}},
+ {"name":"inject power key","do":"inject_key","key":{"name":"power","action":"down"}}
+]}

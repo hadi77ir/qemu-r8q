@@ -1,0 +1,8 @@
+{"feature":"voice-call","steps":[
+ {"name":"ril-daemon starts","do":"expect_log","pattern":"starting service 'ril-daemon'"},
+ {"name":"ril no crash loop","do":"expect_no_crashloop","pattern":"Service 'ril-daemon'.*exited with status 1","max":0},
+ {"name":"radio HAL registers or truthfully absent","do":"expect_absent","pattern_ok":"ISehRadio/slot1.*(registered|interface_start.*success)","pattern_absent":"Could not find 'vendor.samsung.hardware.radio@2.2::ISehRadio/slot1'"},
+ {"name":"audioserver starts","do":"expect_log","pattern":"starting service 'audioserver'"},
+ {"name":"inject incoming call event","do":"inject_event","op":"inject.modem","event":{"kind":"incoming_call","number":"+10000000000"}},
+ {"name":"call active or truthful no-service","do":"expect_absent","pattern_ok":"(Telecom|InCall).*(ringing|active)","pattern_absent":"(no service|SIM absent|radio.*unavailable|disconnect.*cause)"}
+]}

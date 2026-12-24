@@ -1,0 +1,9 @@
+{"feature":"camera-capture","steps":[
+ {"name":"camera provider starts","do":"expect_log","pattern":"starting service 'sec-camera-provider"},
+ {"name":"cameraserver starts","do":"expect_log","pattern":"starting service 'cameraserver'"},
+ {"name":"provider no crash loop","do":"expect_no_crashloop","pattern":"sec-camera-provider.*(signal 11|SIGSEGV)","max":0},
+ {"name":"cameraserver no crash loop","do":"expect_no_crashloop","pattern":"cameraserver.*(signal 6|SIGABRT)","max":0},
+ {"name":"inject camera scene","do":"inject_event","op":"inject.camera","event":{"kind":"scene","pattern":"checkerboard","seed":1}},
+ {"name":"capture saved or truthfully refuses","do":"expect_absent","pattern_ok":"(capture|jpeg|frame).*(saved|complete)","pattern_absent":"(Number of camera devices: 0|no camera device|camera.*unavailable)"},
+ {"name":"frame screendump","do":"screendump","file":"/tmp/hw-sim-camera.ppm"}
+]}
