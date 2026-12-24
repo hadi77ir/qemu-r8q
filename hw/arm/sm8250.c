@@ -42,6 +42,22 @@
 #include "migration/vmstate.h"
 
 /*
+ * CNTFRQ under the labelled dilation quirks: stock 19.2 MHz,
+ * virtual-time-dilation halves it, -8x divides by eight so
+ * slow hosts get eight times the instructions per guest
+ * second (softdog window, stage 93).  Guest-visible; stock
+ * timeouts are never patched.
+ */
+static uint32_t sm8250_cntfrq(void)
+{
+    if (quirks_enabled("virtual-time-dilation-8x")) {
+        return 2400000U;
+    }
+    return quirks_enabled("virtual-time-dilation") ?
+           9600000U : 19200000U;
+}
+
+/*
  * Unimplemented SM8250 blocks.  Base/size are DTB-verified
  * (r8q-design-notes.md section 3) unless noted.  Promote a
  * block to a real model only when a boot stage or driver
@@ -1238,8 +1254,7 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * the real 19.2 MHz CNTFRQ (machine CNTFRQ, DTB
          * timer clock-frequency).
          */
-        val = quirks_enabled("virtual-time-dilation") ?
-              9600000U : 19200000U;
+        val = sm8250_cntfrq();
     } else if (s->is_timer && (offset == 0x1000 || offset == 0x3000 ||
                         offset == 0x5000)) {
         /*
@@ -5276,8 +5291,7 @@ static void sm8250_timer_ram_fill(Sm8250State *s)
             page[w] = 0xc0000000U;
         }
         page[0] = 0xc0000000U | sm8250_timer_count();
-        page[0x10 / 4] = quirks_enabled(
-            "virtual-time-dilation") ? 9600000U : 19200000U;
+        page[0x10 / 4] = sm8250_cntfrq();
     }
 }
 
@@ -5291,8 +5305,7 @@ static void sm8250_timer_batch_cb(void *opaque)
             &s->timer_ram[i]);
 
         page[0] = 0xc0000000U | sm8250_timer_count();
-        page[0x10 / 4] = quirks_enabled(
-            "virtual-time-dilation") ? 9600000U : 19200000U;
+        page[0x10 / 4] = sm8250_cntfrq();
     }
     timer_mod(s->timer_batch,
               qemu_clock_get_ns(QEMU_CLOCK_HOST) +
@@ -5360,9 +5373,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
          * stock timeouts themselves are never patched.
          */
         object_property_set_int(OBJECT(&s->cpu[i]), "cntfrq",
-                                quirks_enabled(
-                                    "virtual-time-dilation") ?
-                                9600000 : 19200000, &error_abort);
+                                sm8250_cntfrq(), &error_abort);
         if (object_property_find(OBJECT(&s->cpu[i]), "reset-cbar")) {
             object_property_set_int(OBJECT(&s->cpu[i]), "reset-cbar",
                                     SM8250_GIC_DIST_BASE, &error_abort);
