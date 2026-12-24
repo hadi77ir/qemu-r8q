@@ -3429,3 +3429,18 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     not a binder/HAL deadlock.  W0 reached on host.
     Next: persistent second boot (W1), GSI install (W2).
     Stock timeouts untouched; guest unmodified.
+95. W1 second persistent boot: userdata persists, watchdog loop.
+    Same slowhost8 snapshot/disk, check PASS, persistent
+    resume smp4 shift3: userdata fsck 5610 files (W0 boot
+    1315), 0 SPO cnt, /data file-encrypted, FBE enabled,
+    same policy 0a46b1d32e4f3d13 -- no reformat/key loss.
+    forkSystemServer t=113.7, SF t=118.7, system_server
+    pid 1639.  Watchdog then kills zygote (signal 9) from
+    t=371.6, 7 zygote deaths, restart forks t=380/398/410,
+    log frozen t=422.8 (sample wall 2169 s, no new lines
+    8 min, QEMU 106% CPU, TERM ignored, killed).  W0 had
+    zero zygote restarts.  boot_completed NOT reached:
+    W1 open.  Pristine disk untouched (mtime 2026-12-22).
+    Next: why second boot starves watchdog (more resident
+    services/caches vs first boot) -- dilation/throughput
+    lever, stock timeouts untouched; W2 gated on W1.
