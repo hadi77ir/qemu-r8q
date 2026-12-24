@@ -3503,3 +3503,16 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     hook design, then CCI queue + sensor/EEPROM slaves,
     TLMM subset, CSIPHY, CPAS/CDM, IFE/CSID synthetic
     frame. SIGSEGV PC owed on shell surface.
+100. MHI modem chardev bridge to QMI simulator (local).
+    sm8250-pcie2-sdx55-mhi modem-chardev property: framed
+    u32be+chan+payload both directions, outbound in place of
+    loopback when connected, inbound injects named chan.
+    contrib/r8q/mhi-qmi-bridge.py routes only the configured
+    QMI pair to qmi-sim.py (chan ids required args, stock
+    ids unconfirmed), drops DIAG/SAHARA/RMNET truthfully.
+    qtest 42/42 (M0, START 12/13, framed out, injected in),
+    bridge router tests + CTL get-version smoke pass.
+    Next on host return: composed stock boot with DWC3
+    virtual-host + pcie2-sdx55-mhi + cam-cci-tlmm, read
+    resume98 bind verdict, enumerate mtp,adb, live voice/
+    camera probes; settle stock QMI chan ids from trace.

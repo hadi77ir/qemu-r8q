@@ -32,6 +32,7 @@
 #include "hw/arm/sm8250-mhi.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -343,6 +344,78 @@ void sm8250_mhi_set_xfer_handler(Sm8250MhiState *s,
     s->xfer_opaque = opaque;
 }
 
+/* ---- modem peer chardev ---- */
+
+#define MODEM_FRAME_MAX (1u << 20)
+
+static int modem_chr_can_read(void *opaque)
+{
+    return 4096;
+}
+
+static void modem_chr_read(void *opaque, const uint8_t *buf, int size)
+{
+    Sm8250MhiState *s = opaque;
+
+    if (!s->modem_rx) {
+        s->modem_rx = g_byte_array_new();
+    }
+    g_byte_array_append(s->modem_rx, buf, size);
+    for (;;) {
+        uint32_t len, chan;
+
+        if (s->modem_rx->len < 5) {
+            return;
+        }
+        len = ldl_be_p(s->modem_rx->data);
+        if (!len || len > MODEM_FRAME_MAX) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sm8250-mhi: bad modem frame length %u, "
+                          "stream dropped\n", len);
+            g_byte_array_set_size(s->modem_rx, 0);
+            return;
+        }
+        if (s->modem_rx->len < 4 + len) {
+            return; /* partial frame */
+        }
+        chan = s->modem_rx->data[4];
+        if (chan < s->max_chan && len > 1) {
+            sm8250_mhi_inject(s, chan, s->modem_rx->data + 5,
+                              len - 1);
+        } else {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sm8250-mhi: modem frame chan %u len %u "
+                          "dropped\n", chan, len);
+        }
+        g_byte_array_remove_range(s->modem_rx, 0, 4 + len);
+    }
+}
+
+static void modem_chr_event(void *opaque, QEMUChrEvent event)
+{
+    Sm8250MhiState *s = opaque;
+
+    if (event == CHR_EVENT_CLOSED && s->modem_rx) {
+        g_byte_array_set_size(s->modem_rx, 0);
+    }
+}
+
+/* Returns 0, or negative completion-code magnitude. */
+static int modem_chr_send(Sm8250MhiState *s, uint32_t chan,
+                          const uint8_t *data, uint32_t len)
+{
+    g_autofree uint8_t *frame = g_malloc(5 + len);
+
+    stl_be_p(frame, len + 1);
+    frame[4] = chan;
+    memcpy(frame + 5, data, len);
+    if (qemu_chr_fe_write_all(&s->modem_chr, frame, 5 + len) !=
+        (int)(5 + len)) {
+        return -CC_UNDEFINED;
+    }
+    return 0;
+}
+
 static void process_chan(Sm8250MhiState *s, uint32_t chan)
 {
     Ctxt c;
@@ -426,6 +499,8 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
             s->in_xfer = true;
             if (s->xfer_fn) {
                 ret = s->xfer_fn(s->xfer_opaque, chan, buf, len);
+            } else if (qemu_chr_fe_backend_connected(&s->modem_chr)) {
+                ret = modem_chr_send(s, chan, buf, len);
             } else if (s->loopback) {
                 uint32_t pair = chan ^ 1;
 
@@ -1255,6 +1330,10 @@ static void sm8250_mhi_realize(DeviceState *dev, Error **errp)
     qdev_init_gpio_in_named(dev, perst_gpio, "perst-n", 1);
     qdev_init_gpio_in_named(dev, power_gpio, "esoc-power", 1);
     qdev_init_gpio_out_named(dev, &s->link_irq, "link-up", 1);
+    /* Handlers even with no backend yet: late connects. */
+    qemu_chr_fe_set_handlers(&s->modem_chr, modem_chr_can_read,
+                             modem_chr_read, modem_chr_event,
+                             NULL, s, NULL, true);
 }
 
 static void sm8250_mhi_reset_hold(Object *obj, ResetType type)
@@ -1353,6 +1432,7 @@ static const Property sm8250_mhi_properties[] = {
     DEFINE_PROP_UINT32("subsystem-vendor-id", Sm8250MhiState,
                        subsys_vendor_id, 0x17cb),
     DEFINE_PROP_UINT32("subsystem-id", Sm8250MhiState, subsys_id, 0x010c),
+    DEFINE_PROP_CHR("modem-chardev", Sm8250MhiState, modem_chr),
 };
 
 static void sm8250_mhi_class_init(ObjectClass *klass, const void *data)

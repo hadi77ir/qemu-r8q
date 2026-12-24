@@ -3432,6 +3432,119 @@ static void test_pcie2_sdx55_mhi(void)
     qtest_end();
 }
 
+/* Modem chardev bridge: MHI rings <-> framed socket peer. */
+static void mhi_ctxt(uint64_t base, unsigned idx, uint32_t w1,
+                     uint64_t ring)
+{
+    uint64_t c = base + idx * 44;
+
+    writel(c + 4, w1);          /* chtype: 1 out, 2 in */
+    writel(c + 12, (uint32_t)ring);
+    writel(c + 16, (uint32_t)(ring >> 32));
+    writel(c + 20, 0x1000);     /* rlen */
+    writel(c + 28, (uint32_t)ring);      /* rp */
+    writel(c + 32, (uint32_t)(ring >> 32));
+    writel(c + 36, (uint32_t)ring);      /* wp */
+    writel(c + 40, (uint32_t)(ring >> 32));
+}
+
+static void mhi_tre(uint64_t tre, uint64_t buf, uint32_t len,
+                    uint32_t dword1)
+{
+    writel(tre, (uint32_t)buf);
+    writel(tre + 4, (uint32_t)(buf >> 32));
+    writel(tre + 8, len);
+    writel(tre + 12, dword1);
+}
+
+static void test_mhi_modem_chardev(void)
+{
+    g_autoptr(GError) err = NULL;
+    g_autofree char *dir = g_dir_make_tmp("r8q-mhi-XXXXXX", &err);
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    struct timeval tv = { .tv_sec = 5 };
+    uint8_t frame[64];
+    int sock, i;
+    const uint64_t bar = 0x64300000;
+    const uint64_t ccabap = SCRATCH, ecabap = SCRATCH + 0x4000;
+    const uint64_t crcbap = SCRATCH + 0x8000;
+    const uint64_t ering = SCRATCH + 0x10000;
+    const uint64_t cring = SCRATCH + 0x11000;
+    const uint64_t oring = SCRATCH + 0x12000;
+    const uint64_t iring = SCRATCH + 0x13000;
+    const uint64_t obuf = SCRATCH + 0x14000;
+    const uint64_t ibuf = SCRATCH + 0x15000;
+
+    g_assert_no_error(err);
+    path = g_strdup_printf("%s/modem.sock", dir);
+    args = g_strdup_printf(
+        "-machine r8q,quirks=pcie2-sdx55-mhi -m 512M -smp 2 "
+        "-display none -chardev socket,id=modem,path=%s,server=on,"
+        "wait=off -global sm8250-pcie2-sdx55-mhi.modem-chardev=modem",
+        path);
+    qtest_start(args);
+    sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    g_assert_cmpint(sock, >=, 0);
+    g_assert_cmpuint(strlen(path), <, sizeof(addr.sun_path));
+    strcpy(addr.sun_path, path);
+    g_assert_cmpint(connect(sock, (struct sockaddr *)&addr,
+                            sizeof(addr)), ==, 0);
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    writel(0x01c10000 + 0x1b0, BIT(8)); /* LTSSM_EN */
+    writel(0x64100010, (uint32_t)bar);
+    writel(0x64100004, 0x6);
+    g_assert_cmphex(readl(bar), ==, 0x1000);
+
+    mhi_ctxt(ecabap, 0, 0, ering);
+    mhi_ctxt(crcbap, 0, 0, cring);
+    mhi_ctxt(ccabap, 12, 1, oring); /* outbound */
+    mhi_ctxt(ccabap, 13, 2, iring); /* inbound */
+    writel(bar + 0x58, (uint32_t)ccabap);
+    writel(bar + 0x5c, (uint32_t)(ccabap >> 32));
+    writel(bar + 0x60, (uint32_t)ecabap);
+    writel(bar + 0x64, (uint32_t)(ecabap >> 32));
+    writel(bar + 0x68, (uint32_t)crcbap);
+    writel(bar + 0x6c, (uint32_t)(crcbap >> 32));
+    writel(bar + 0x38, 2 << 8); /* MHICTRL -> M0 */
+    g_assert_cmpuint((readl(bar + 0x48) >> 8) & 0xff, ==, 2);
+
+    /* START chan 12 + 13 (cmd 18) via command ring. */
+    mhi_tre(cring, 0, 0, (12u << 24) | (18u << 16));
+    mhi_tre(cring + 16, 0, 0, (13u << 24) | (18u << 16));
+    writeq(bar + 0x70, cring + 32); /* CRDB */
+
+    /* Outbound payload reaches the peer framed with its chan. */
+    memcpy(frame, "qmux-out", 8);
+    for (i = 0; i < 8; i++) {
+        writeb(obuf + i, frame[i]);
+    }
+    mhi_tre(oring, obuf, 8, (2u << 16) | BIT(9));
+    writeq(bar + 0x400 + 12 * 8, oring + 16); /* CHDB12 */
+    g_assert_cmpint(recv(sock, frame, 13, MSG_WAITALL), ==, 13);
+    g_assert_cmpuint(frame[3], ==, 9); /* u32be len incl. chan */
+    g_assert_cmpuint(frame[4], ==, 12);
+    g_assert_cmpmem(frame + 5, 8, "qmux-out", 8);
+
+    /* Inbound frame from the peer lands in the posted TRE. */
+    mhi_tre(iring, ibuf, 64, (2u << 16) | BIT(9));
+    writeq(bar + 0x400 + 13 * 8, iring + 16); /* CHDB13 */
+    frame[0] = frame[1] = frame[2] = 0;
+    frame[3] = 9;
+    frame[4] = 13;
+    memcpy(frame + 5, "qmux-in!", 8);
+    g_assert_cmpint(send(sock, frame, 13, 0), ==, 13);
+    for (i = 0; i < 200 && readl(ibuf) != 0x78756d71U; i++) {
+        g_usleep(10000); /* "qmux" LE */
+    }
+    g_assert_cmphex(readl(ibuf), ==, 0x78756d71U);
+    g_assert_cmpuint(readb(ibuf + 7), ==, '!');
+    close(sock);
+    qtest_end();
+}
+
 static void test_cam_cci_tlmm(void)
 {
     qtest_start("-machine r8q,quirks=cam-cci-tlmm "
@@ -3526,6 +3639,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/dwc3-virtual-host",
                    test_dwc3_virtual_host);
     qtest_add_func("/r8q/pcie2-sdx55-mhi", test_pcie2_sdx55_mhi);
+    qtest_add_func("/r8q/mhi-modem-chardev", test_mhi_modem_chardev);
     qtest_add_func("/r8q/cam-cci-tlmm", test_cam_cci_tlmm);
     return g_test_run();
 }

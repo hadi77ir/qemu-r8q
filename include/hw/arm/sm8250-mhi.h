@@ -41,6 +41,7 @@
 #ifndef HW_ARM_SM8250_MHI_H
 #define HW_ARM_SM8250_MHI_H
 
+#include "chardev/char-fe.h"
 #include "hw/core/sysbus.h"
 #include "system/memory.h"
 
@@ -116,6 +117,16 @@ struct Sm8250MhiState {
 
     Sm8250MhiXferFn xfer_fn;   /* not migrated */
     void *xfer_opaque;         /* not migrated */
+
+    /* Modem peer chardev (not migrated): frames are
+     * u32be length (incl. channel byte) + u8 channel + payload,
+     * both directions.  Outbound guest payloads go here when a
+     * backend is connected (in place of loopback); inbound
+     * frames inject on the named channel.  contrib/r8q
+     * mhi-qmi-bridge.py routes the QMI channel pair to
+     * qmi-sim.py; other channels are its to drop truthfully. */
+    CharFrontend modem_chr;
+    GByteArray *modem_rx;      /* partial inbound frame */
 
     /* Link / esoc state. */
     bool ltssm_en;
