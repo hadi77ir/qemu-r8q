@@ -522,6 +522,28 @@ def cmd_verify(args):
           "round-trip at reset state")
 
 
+def dump_boot_log(args, tag, qmp):
+    """Cap-time ABL/TZ log tail: progress marker for capture
+    bisects, where PC samples alone cannot tell slow from
+    stuck.  Same regions parse_seclog reads on resume."""
+    try:
+        qmp.cmd("stop")
+        for name, val, size in (("seclog", 0x9F200000, 0x200000),
+                                ("secdbg", 0x9F000000, 0x1FF000)):
+            path = os.path.join(args.scratch, f"{tag}.{name}.bin")
+            qmp.cmd("pmemsave", {"val": val, "size": size,
+                                 "filename": path})
+            data = open(path, "rb").read()
+            strs = re.findall(rb"[ -~]{8,}", data)
+            print(f"boot-log {name}: {len(strs)} strings, tail:",
+                  flush=True)
+            for s in strs[-40:]:
+                print("  " + s.decode(errors="replace")[:160],
+                      flush=True)
+    except Exception as e:
+        print(f"boot-log dump failed: {e}", flush=True)
+
+
 def cmd_capture(args):
     t0 = time.time()
     proc, qmp = launch(args, "snap-capture", [])
@@ -536,6 +558,7 @@ def cmd_capture(args):
         regs = None
         while True:
             if time.time() - t0 > args.cap:
+                dump_boot_log(args, "snap-capture", qmp)
                 raise RuntimeError("capture cap reached before "
                                    "kernel entry")
             gdb.cont()
