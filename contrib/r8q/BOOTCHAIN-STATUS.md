@@ -3556,3 +3556,15 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     preset (81f1ab2671), qtest 42/42 host. A/B snapshot-mode
     cap360: base16/shift2/shift4/MTTCG/tb512/base32,
     pinned, poll60; results next stage.
+    resume105 (cap 7200, past-boot 1800): check PASS,
+    sys.boot_completed=1 guest t=188.5, end
+    boot-completed wall 5662s, SystemUI/SetupWizard/
+    launcher/dialer/phone/IMS/cameraserver/SF/usbd comms.
+    USB peer: no pullup ever, no enumeration, adb
+    truthfully absent; configfs mtp,conn_gadget writes
+    partially failed, no adb function active. MHI bridge
+    logs 0 bytes both runs: no QMI traffic, no chan ids
+    observed. Voice: ril-daemon 50 exits, ISehRadio/
+    slot1 missing x129 to t=226.5. Camera: cameraserver
+    signal 6 t=207.9, provider/cameraserver restarted,
+    no csiphy/CCI hardware activity markers.
