@@ -3382,3 +3382,32 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     nothing-enabled negative; full r8q qtest 37/37.
     Next: longer host resume to boot_completed.
     Stock 30000 ms timeout untouched; guest unmodified.
+93. Host freeze is Samsung softdog expiry, not a panic.
+    Longer host resume (stage 92 binary, slowhost, smp4,
+    shift3, persistent disk) froze guest t=1249.1, wall
+    cap 3613 s: zygote forkSystemServer t=263.6, no
+    system_server comm, cass/factory_ssc/ril-daemon/
+    cameraserver crash-looping, last init line exec 373
+    flags_health_check.  Sampled PC ffffff8009391f40 =
+    arch_counter_get_cntvct+0x24, LR in __const_udelay
+    (kallsym.py, slide 0x170000).  Instrumented rerun
+    (die/panic breakpoints armed, R8Q_STACK_AT, same
+    quirks/disk, pristine fallback intact) reproduced
+    the freeze at guest t=819.6 with identical PC/SP;
+    stack capture: softdog_fire+0x88 on stack, no die/
+    panic breakpoint hit.  Samsung softdog: timeout set
+    600 s at t=188.2, last enable t=219.9, fire at
+    t=819.9 -- exact.  Resume103 enable was ~600 guest
+    seconds before its t=1249.1 freeze likewise.  The
+    udelay spin is softdog waiting for a watchdog bite/
+    reset that is not modelled; crash loops are
+    secondary noise, not the freeze.  Exact stop:
+    boot does not reach system_server/boot_completed
+    within the 600 guest-second softdog window.
+    Next: why the forked system_server child never
+    comms/runs (binder/HAL wait vs CPU starvation from
+    crash loops), or more guest-time dilation under
+    the slowhost quirk so boot fits the window; model
+    softdog bite reset only as exactness, it reboots
+    into the same wall.  Stock 30000 ms preload
+    timeout untouched; guest unmodified.
