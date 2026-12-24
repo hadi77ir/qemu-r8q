@@ -46,13 +46,16 @@
 
 /*
  * CNTFRQ under the labelled dilation quirks: stock 19.2 MHz,
- * virtual-time-dilation halves it, -8x/-16x divide by
- * eight/sixteen so slow hosts get that many times the instructions per guest
+ * virtual-time-dilation halves it, -8x/-16x/-32x divide by
+ * eight/sixteen/thirty-two so slow hosts get that many times the instructions per guest
  * second (softdog window, stage 93).  Guest-visible; stock
  * timeouts are never patched.
  */
 static uint32_t sm8250_cntfrq(void)
 {
+    if (quirks_enabled("virtual-time-dilation-32x")) {
+        return 600000U;
+    }
     if (quirks_enabled("virtual-time-dilation-16x")) {
         return 1200000U;
     }

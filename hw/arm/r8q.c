@@ -206,6 +206,10 @@ static const QuirkInfo r8q_quirks[] = {
       "starts fit the stock watchdog window on slow hosts; "
       "guest-visible, never patches stock timeouts "
       "(stage 96)" },
+    { "virtual-time-dilation-32x", "generic", "timing",
+      "CNTFRQ divided by thirty-two (0.6 MHz): guest time "
+      "runs at one-thirty-second rate for perf A/B on slow "
+      "hosts; guest-visible, never patches stock timeouts" },
     { NULL, NULL, NULL, NULL },
 };
 
@@ -238,6 +242,11 @@ static const char *const r8q_preset_stock_hyj1_slowhost16[] = {
     "ack-ram-cpufreq-hw", "ack-ram-1c873000",
     "ack-ram-catchall", "apss-timer-ram-batch", NULL
 };
+static const char *const r8q_preset_stock_hyj1_slowhost32[] = {
+    "stock-hyj1", "virtual-time-dilation-32x",
+    "ack-ram-cpufreq-hw", "ack-ram-1c873000",
+    "ack-ram-catchall", "apss-timer-ram-batch", NULL
+};
 static const char *const r8q_preset_all[] = {
     "stock-hyj1", "dwc3-gadget-core", "ack-window",
     "aop-dalcfg-blob",
@@ -264,6 +273,9 @@ static const QuirkPreset r8q_quirk_presets[] = {
     { "stock-hyj1-slowhost16",
       "stock HYJ1, 16x time dilation + RAM ack windows",
       r8q_preset_stock_hyj1_slowhost16 },
+    { "stock-hyj1-slowhost32",
+      "stock HYJ1, 32x time dilation + RAM ack windows",
+      r8q_preset_stock_hyj1_slowhost32 },
     { "all", "every registered quirk", r8q_preset_all },
     { NULL, NULL, NULL },
 };
