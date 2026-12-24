@@ -119,6 +119,23 @@ enum { CH_OUTBOUND = 1, CH_INBOUND = 2 }; /* DMA_TO/FROM_DEVICE */
 #define MAX_TRE_LEN 0xffff
 #define RING_BUDGET 4096 /* elements per doorbell, anti-livelock */
 
+
+/* First-touch trace per window: distinguishes "guest never
+ * probed PCIe2" from "probed, link/esoc blocked it" in one
+ * live run.  Opt-in quirk device only; bounded output. */
+static void trace_first(Sm8250MhiState *s, unsigned bit,
+                        const char *what, hwaddr off, uint64_t val)
+{
+    if (s->trace_seen & (1u << bit)) {
+        return;
+    }
+    s->trace_seen |= 1u << bit;
+    error_report("sm8250-mhi: first %s off=0x%" HWADDR_PRIx
+                 " val=0x%" PRIx64 " link=%d ltssm=%d perst=%d "
+                 "esoc=%d", what, off, val, s->link_up,
+                 s->ltssm_en, s->perst_asserted, s->esoc_power);
+}
+
 static bool link_up(Sm8250MhiState *s)
 {
     return s->ltssm_en && !s->perst_asserted && s->esoc_power;
@@ -653,8 +670,9 @@ static void link_update(Sm8250MhiState *s)
     }
     s->link_up = up;
     qemu_set_irq(s->link_irq, up);
-    qemu_log_mask(LOG_UNIMP, "sm8250-mhi: PCIe2 link %s (LTSSM %s)\n",
-                  up ? "up L0" : "down", up ? "L0" : "detect");
+    error_report("sm8250-mhi: PCIe2 link %s ltssm=%d perst=%d "
+                 "esoc=%d", up ? "up L0" : "down", s->ltssm_en,
+                 s->perst_asserted, s->esoc_power);
     /* Endpoint reset follows link: config/MHI state is lost. */
     mhi_reset_state(s);
 }
@@ -1011,6 +1029,8 @@ static uint32_t cfg_read32(uint32_t *cfg, uint32_t *ext, hwaddr off)
 static uint64_t config_read(void *opaque, hwaddr off, unsigned size)
 {
     Sm8250MhiState *s = opaque;
+
+    trace_first(s, 0, "config read", off, 0);
     uint32_t bus = off >> 20, dev = (off >> 15) & 31, fn = (off >> 12) & 7;
     hwaddr reg = off & 0xfff;
     uint64_t val;
@@ -1071,6 +1091,7 @@ static void config_write(void *opaque, hwaddr off, uint64_t val,
     uint32_t bus = off >> 20, dev = (off >> 15) & 31, fn = (off >> 12) & 7;
     hwaddr reg = off & 0xfff;
 
+    trace_first(s, 1, "config write", off, val);
     if (!s->link_up || dev || fn || bus > 1) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sm8250-mhi: cfg write off=0x%" HWADDR_PRIx
@@ -1121,6 +1142,8 @@ static uint64_t mem_read(void *opaque, hwaddr off, unsigned size)
     Sm8250MhiState *s = opaque;
     hwaddr bar_off;
 
+    trace_first(s, 2, "mem read", off, 0);
+
     if (!bar0_decode(s, off, &bar_off)) {
         return ~0ULL >> (64 - size * 8);
     }
@@ -1131,6 +1154,8 @@ static void mem_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
 {
     Sm8250MhiState *s = opaque;
     hwaddr bar_off;
+
+    trace_first(s, 3, "mem write", off, val);
 
     if (!bar0_decode(s, off, &bar_off)) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -1156,6 +1181,8 @@ static uint64_t parf_read(void *opaque, hwaddr off, unsigned size)
     Sm8250MhiState *s = opaque;
     uint32_t val;
 
+    trace_first(s, 4, "parf read", off, 0);
+
     if (off >= SM8250_PCIE2_MHI_REG_OFF) {
         return bar_read(s, off - SM8250_PCIE2_MHI_REG_OFF, size);
     }
@@ -1177,6 +1204,11 @@ static uint64_t parf_read(void *opaque, hwaddr off, unsigned size)
 static void parf_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
 {
     Sm8250MhiState *s = opaque;
+
+    trace_first(s, 5, "parf write", off, val);
+    if (off == PARF_LTSSM) {
+        error_report("sm8250-mhi: PARF_LTSSM write 0x%" PRIx64, val);
+    }
 
     if (off >= SM8250_PCIE2_MHI_REG_OFF) {
         bar_write(s, off - SM8250_PCIE2_MHI_REG_OFF, val, size);
@@ -1217,6 +1249,8 @@ static uint64_t dbi_read(void *opaque, hwaddr off, unsigned size)
     Sm8250MhiState *s = opaque;
     uint32_t val;
 
+    trace_first(s, 6, "dbi read", off, 0);
+
     if (off < 0x100) {
         val = s->rp_cfg[(off & ~3ULL) / 4]; /* root port via DBI */
     } else if (off == DBI_DEBUG0) {
@@ -1243,6 +1277,8 @@ static uint64_t dbi_read(void *opaque, hwaddr off, unsigned size)
 static void dbi_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
 {
     Sm8250MhiState *s = opaque;
+
+    trace_first(s, 7, "dbi write", off, val);
 
     if (size == 8) {
         dbi_write(s, off, val, 4);
@@ -1376,6 +1412,10 @@ static int sm8250_mhi_post_load(void *opaque, int version_id)
     s->link_up = link_up(s);
     qemu_set_irq(s->link_irq, s->link_up);
     update_irq(s);
+    error_report("sm8250-mhi: post_load link=%d ltssm=%d "
+                 "perst=%d esoc=%d mhi_state=%u ee=%u",
+                 s->link_up, s->ltssm_en, s->perst_asserted,
+                 s->esoc_power, s->mhi_state, s->ee);
     return 0;
 }
 
