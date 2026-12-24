@@ -3444,3 +3444,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next: why second boot starves watchdog (more resident
     services/caches vs first boot) -- dilation/throughput
     lever, stock timeouts untouched; W2 gated on W1.
+96. 16x dilation; W1 persistent boot_completed reached.
+    virtual-time-dilation-16x quirk (CNTFRQ 1.2 MHz) +
+    stock-hyj1-slowhost16 preset; qtest 37/37 on host.
+    Diagnosis vs W0: stage-95 second boot reached
+    system-ready faster than W0 (t=269 vs 663) yet the
+    stock watchdog killed zygote from t=371.6, its stack
+    in ZygoteProcess.attemptZygoteSendArgsAndGetResult
+    under second-boot app-start load -- CPU starvation
+    under single-thread icount TCG, not a deadlock.
+    Own kernel-entry capture slowhost16 (1174 s wall,
+    sha256 26f7d328...729e), check PASS, same persistent
+    disk resume smp4 shift3: userdata fsck 5642 files,
+    0 SPO cnt, FBE enabled, same policy
+    0a46b1d32e4f3d13, forkSystemServer t=85.4, SF
+    t=88.4, system_server pid 1436, system-ready
+    t=136.7, sys.boot_completed=1 t=201.8, runner end
+    reason=boot-completed wall 2353 s, zero zygote
+    deaths.  Snapshot-mode resume (cap 184 s) over the
+    same container left disk.img byte-identical
+    (sha256 eee29fc9...c6e before and after).  Pristine
+    disk untouched (mtime 2026-12-22).  W1 reached.
+    Next: GSI install (W2), super repack execution.
+    Stock timeouts untouched; guest unmodified.
