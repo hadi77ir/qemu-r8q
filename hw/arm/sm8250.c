@@ -5017,6 +5017,396 @@ static const TypeInfo sm8250_ack_info = {
     .class_init = sm8250_ack_class_init,
 };
 
+/*
+ * DWC3 device-mode core (usb0, 0x0a600000, SPI 0x85), behind
+ * the dwc3-gadget-core quirk.  Register semantics follow the
+ * mainline dwc3 driver (drivers/usb/dwc3/core.h, gadget.c:
+ * GSNPSID/GHWPARAMS identity, self-clearing soft resets,
+ * GEVNT event ring, DEPCMD/DGCMD completion, DCTL RUN_STOP
+ * with DSTS DCNRD/DEVCTRLHLT) and the Qualcomm wrapper layout
+ * the stock dwc3-msm glue uses (QSCRATCH at +0xf8800).
+ * Exact silicon identity values (revision, endpoint/resource
+ * counts, FIFO depths) are unverified; they are the smallest
+ * values satisfying the driver's probe/bind paths, including
+ * the stock conn_gadget ep5in/ep3out allocation.
+ *
+ * No host peer is modelled: pullup succeeds, transfers stay
+ * active, and no connect/reset/setup events are generated.
+ * That is the truthful no-cable state; enumeration needs the
+ * virtual-host bridge (contrib/r8q/USB-SENSORS-KEYS.md).
+ * Host (xHCI) mode registers are a plain regfile.
+ */
+#define TYPE_SM8250_DWC3 "sm8250-dwc3"
+OBJECT_DECLARE_SIMPLE_TYPE(Sm8250Dwc3State, SM8250_DWC3)
+
+#define DWC3_REG_SIZE      0x10000 /* xHCI + globals + device */
+#define DWC3_QSCRATCH_BASE 0xf8800
+#define DWC3_QSCRATCH_SIZE 0x800
+#define DWC3_NUM_EPS       32
+
+struct Sm8250Dwc3State {
+    SysBusDevice parent_obj;
+    MemoryRegion iomem;
+    qemu_irq irq;
+    uint32_t regs[DWC3_REG_SIZE / 4];
+    uint32_t qscratch[DWC3_QSCRATCH_SIZE / 4];
+    uint32_t ep_par[DWC3_NUM_EPS * 3];
+    uint32_t ep_cmd[DWC3_NUM_EPS];
+    uint32_t ep_active;
+    uint32_t gevnt_count;
+    uint32_t gevnt_pos;
+};
+
+enum {
+    DWC3_GCTL        = 0xc110,
+    DWC3_GSTS        = 0xc118,
+    DWC3_GSNPSID     = 0xc120,
+    DWC3_GHWPARAMS0  = 0xc140,
+    DWC3_GHWPARAMS1  = 0xc144,
+    DWC3_GHWPARAMS3  = 0xc14c,
+    DWC3_GHWPARAMS7  = 0xc15c,
+    DWC3_GUSB2PHYCFG = 0xc200,
+    DWC3_GUSB3PIPECTL = 0xc2c0,
+    DWC3_GTXFIFOSIZ  = 0xc300,
+    DWC3_GRXFIFOSIZ  = 0xc380,
+    DWC3_GEVNTADRLO  = 0xc400,
+    DWC3_GEVNTADRHI  = 0xc404,
+    DWC3_GEVNTSIZ    = 0xc408,
+    DWC3_GEVNTCOUNT  = 0xc40c,
+    DWC3_DCFG        = 0xc700,
+    DWC3_DCTL        = 0xc704,
+    DWC3_DEVTEN      = 0xc708,
+    DWC3_DSTS        = 0xc70c,
+    DWC3_DGCMDPAR    = 0xc710,
+    DWC3_DGCMD       = 0xc714,
+    DWC3_DALEPENA    = 0xc720,
+    DWC3_DEP_BASE    = 0xc800,
+};
+
+#define DWC3_GCTL_CORESOFTRESET BIT(11)
+#define DWC3_GCTL_PRTCAP_MASK   (3U << 12)
+#define DWC3_PHYSOFTRST         BIT(31)
+#define DWC3_GEVNTSIZ_INTMASK   BIT(31)
+#define DWC3_DCTL_RUN_STOP      BIT(31)
+#define DWC3_DCTL_CSFTRST       BIT(30)
+#define DWC3_DEVTEN_CMDCMPLTEN  BIT(10)
+#define DWC3_DSTS_DCNRD         BIT(29)
+#define DWC3_DSTS_DEVCTRLHLT    BIT(22)
+#define DWC3_DSTS_RXFIFOEMPTY   BIT(17)
+#define DWC3_DSTS_SS_DIS        (4U << 18)
+#define DWC3_CMDIOC             BIT(8)
+#define DWC3_DEPCMD_STARTTRANSFER 6
+#define DWC3_DEPCMD_ENDTRANSFER   8
+#define DWC3_DEPCMD_DEPSTARTCFG   9
+#define DWC3_DEPCMD_SETTRANSFRESOURCE 2
+#define DWC3_DEPCMD_GETEPSTATE    3
+#define DWC3_QSCRATCH_PWR_EVNT_STAT 0x58
+
+static void sm8250_dwc3_update_irq(Sm8250Dwc3State *s)
+{
+    bool level = s->gevnt_count &&
+        !(s->regs[DWC3_GEVNTSIZ / 4] & DWC3_GEVNTSIZ_INTMASK);
+
+    qemu_set_irq(s->irq, level);
+}
+
+static void sm8250_dwc3_push_event(Sm8250Dwc3State *s, uint32_t event)
+{
+    uint64_t addr = s->regs[DWC3_GEVNTADRLO / 4] |
+        ((uint64_t)s->regs[DWC3_GEVNTADRHI / 4] << 32);
+    uint32_t size = s->regs[DWC3_GEVNTSIZ / 4] & 0xffff;
+    uint32_t le = cpu_to_le32(event);
+
+    if (!addr || size < 4 || s->gevnt_count + 4 > size) {
+        return;
+    }
+    physical_memory_write(addr + s->gevnt_pos, &le, 4);
+    s->gevnt_pos = (s->gevnt_pos + 4) % size;
+    s->gevnt_count += 4;
+    sm8250_dwc3_update_irq(s);
+}
+
+static void sm8250_dwc3_device_reset(Sm8250Dwc3State *s)
+{
+    s->regs[DWC3_DCTL / 4] = 0;
+    s->regs[DWC3_DALEPENA / 4] = 0;
+    s->regs[DWC3_DEVTEN / 4] = 0;
+    s->ep_active = 0;
+    memset(s->ep_cmd, 0, sizeof(s->ep_cmd));
+    s->gevnt_count = 0;
+    s->gevnt_pos = 0;
+    sm8250_dwc3_update_irq(s);
+}
+
+static uint64_t sm8250_dwc3_read(void *opaque, hwaddr offset,
+                                 unsigned size)
+{
+    Sm8250Dwc3State *s = opaque;
+
+    switch (offset) {
+    case DWC3_GSNPSID:
+        /* DWC3 IP (0x5533), revision 3.00a (unverified). */
+        return 0x5533300aU;
+    case DWC3_GHWPARAMS0:
+        /* DRD mode, 64-bit master/slave/address widths. */
+        return 2U | (64U << 8) | (64U << 16) | (64U << 24);
+    case DWC3_GHWPARAMS1:
+        /* One interrupt/event buffer. */
+        return 1U << 15;
+    case DWC3_GHWPARAMS3:
+        /* SS gen1 + HS UTMI PHYs, 32 eps, 16 IN, 32 xfer rsc. */
+        return 1U | (1U << 2) | (32U << 12) | (16U << 18) |
+               (32U << 23);
+    case DWC3_GHWPARAMS7:
+        return 0x800U | (0x800U << 16);
+    case DWC3_GSTS:
+        /* CURMOD: 0 device, 1 host, from GCTL PRTCAP. */
+        return ((s->regs[DWC3_GCTL / 4] & DWC3_GCTL_PRTCAP_MASK) ==
+                (1U << 12)) ? 1 : 0;
+    case DWC3_DSTS:
+        /* Ready, RX empty, SS.Disabled (no peer), halt tracks RUN_STOP. */
+        return DWC3_DSTS_DCNRD | DWC3_DSTS_RXFIFOEMPTY |
+               DWC3_DSTS_SS_DIS |
+               ((s->regs[DWC3_DCTL / 4] & DWC3_DCTL_RUN_STOP) ?
+                0 : DWC3_DSTS_DEVCTRLHLT);
+    case DWC3_GEVNTCOUNT:
+        return s->gevnt_count;
+    default:
+        break;
+    }
+    if (offset >= DWC3_DEP_BASE &&
+        offset < DWC3_DEP_BASE + DWC3_NUM_EPS * 0x10) {
+        unsigned ep = (offset - DWC3_DEP_BASE) / 0x10;
+        unsigned reg = (offset - DWC3_DEP_BASE) % 0x10;
+
+        return reg == 0xc ? s->ep_cmd[ep] :
+               s->ep_par[ep * 3 + reg / 4];
+    }
+    if (offset >= DWC3_QSCRATCH_BASE &&
+        offset < DWC3_QSCRATCH_BASE + DWC3_QSCRATCH_SIZE) {
+        return s->qscratch[(offset - DWC3_QSCRATCH_BASE) / 4];
+    }
+    if (offset < DWC3_REG_SIZE) {
+        return s->regs[offset / 4];
+    }
+    qemu_log_mask(LOG_UNIMP, "sm8250-dwc3: read offset 0x%"
+                  HWADDR_PRIx "\n", offset);
+    return 0;
+}
+
+static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
+                               uint32_t val)
+{
+    uint32_t cmd = val & 0xf;
+    uint32_t status = 0;
+    uint32_t param = (val >> 16) & 0x7f;
+
+    switch (cmd) {
+    case DWC3_DEPCMD_DEPSTARTCFG:
+        s->ep_active = 0;
+        break;
+    case DWC3_DEPCMD_SETTRANSFRESOURCE:
+        /* Unique resource index per physical endpoint. */
+        param = ep + 1;
+        break;
+    case DWC3_DEPCMD_GETEPSTATE:
+        s->ep_par[ep * 3] = 0;
+        break;
+    case DWC3_DEPCMD_STARTTRANSFER:
+        /* No host peer: the transfer stays active. */
+        s->ep_active |= BIT(ep);
+        break;
+    case DWC3_DEPCMD_ENDTRANSFER:
+        s->ep_active &= ~BIT(ep);
+        break;
+    case 1: /* SETEPCONFIG */
+    case 4: /* SETSTALL */
+    case 5: /* CLEARSTALL */
+    case 7: /* UPDATETRANSFER */
+        break;
+    default:
+        status = 1;
+        break;
+    }
+    /* CMDACT/CMDIOC clear, STATUS and PARAM read back. */
+    s->ep_cmd[ep] = cmd | (status << 12) | (param << 16);
+    if (val & DWC3_CMDIOC) {
+        /* EPCmdCmplt (7), parameter carries the command. */
+        sm8250_dwc3_push_event(s, 1U | (ep << 1) | (7U << 6) |
+                               (cmd << 24));
+    }
+}
+
+static void sm8250_dwc3_write(void *opaque, hwaddr offset,
+                              uint64_t val, unsigned size)
+{
+    Sm8250Dwc3State *s = opaque;
+    uint32_t v = val;
+
+    switch (offset) {
+    case DWC3_GSNPSID:
+    case DWC3_GHWPARAMS0:
+    case DWC3_GHWPARAMS1:
+    case DWC3_GHWPARAMS3:
+    case DWC3_GHWPARAMS7:
+    case DWC3_GSTS:
+    case DWC3_DSTS:
+        return; /* read-only identity/status */
+    case DWC3_GCTL:
+        s->regs[offset / 4] = v & ~DWC3_GCTL_CORESOFTRESET;
+        if (v & DWC3_GCTL_CORESOFTRESET) {
+            sm8250_dwc3_device_reset(s);
+        }
+        return;
+    case DWC3_GUSB2PHYCFG:
+    case DWC3_GUSB3PIPECTL:
+        s->regs[offset / 4] = v & ~DWC3_PHYSOFTRST;
+        return;
+    case DWC3_DCTL:
+        s->regs[offset / 4] = v & ~DWC3_DCTL_CSFTRST;
+        if (v & DWC3_DCTL_CSFTRST) {
+            s->regs[offset / 4] &= ~DWC3_DCTL_RUN_STOP;
+            s->ep_active = 0;
+        }
+        return;
+    case DWC3_GEVNTADRLO:
+        s->regs[offset / 4] = v;
+        s->gevnt_count = 0;
+        s->gevnt_pos = 0;
+        sm8250_dwc3_update_irq(s);
+        return;
+    case DWC3_GEVNTSIZ:
+        s->regs[offset / 4] = v;
+        sm8250_dwc3_update_irq(s);
+        return;
+    case DWC3_GEVNTCOUNT:
+        /* Write acknowledges that many event bytes. */
+        s->gevnt_count -= MIN(s->gevnt_count, v & 0xfffcU);
+        sm8250_dwc3_update_irq(s);
+        return;
+    case DWC3_DGCMD:
+        s->regs[offset / 4] = v & 0xff;
+        if ((v & DWC3_CMDIOC) &&
+            (s->regs[DWC3_DEVTEN / 4] & DWC3_DEVTEN_CMDCMPLTEN)) {
+            /* Device event CmdCmplt (10). */
+            sm8250_dwc3_push_event(s, 10U << 8);
+        }
+        return;
+    default:
+        break;
+    }
+    if (offset >= DWC3_DEP_BASE &&
+        offset < DWC3_DEP_BASE + DWC3_NUM_EPS * 0x10) {
+        unsigned ep = (offset - DWC3_DEP_BASE) / 0x10;
+        unsigned reg = (offset - DWC3_DEP_BASE) % 0x10;
+
+        if (reg == 0xc) {
+            sm8250_dwc3_ep_cmd(s, ep, v);
+        } else {
+            s->ep_par[ep * 3 + reg / 4] = v;
+        }
+        return;
+    }
+    if (offset >= DWC3_QSCRATCH_BASE &&
+        offset < DWC3_QSCRATCH_BASE + DWC3_QSCRATCH_SIZE) {
+        unsigned reg = (offset - DWC3_QSCRATCH_BASE) / 4;
+
+        if (offset - DWC3_QSCRATCH_BASE ==
+            DWC3_QSCRATCH_PWR_EVNT_STAT) {
+            s->qscratch[reg] &= ~v; /* write-1-to-clear */
+        } else {
+            s->qscratch[reg] = v;
+        }
+        return;
+    }
+    if (offset < DWC3_REG_SIZE) {
+        s->regs[offset / 4] = v;
+        return;
+    }
+    qemu_log_mask(LOG_UNIMP, "sm8250-dwc3: write offset 0x%"
+                  HWADDR_PRIx " val 0x%x\n", offset, v);
+}
+
+static const MemoryRegionOps sm8250_dwc3_ops = {
+    .read = sm8250_dwc3_read,
+    .write = sm8250_dwc3_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void sm8250_dwc3_reset(DeviceState *dev)
+{
+    Sm8250Dwc3State *s = SM8250_DWC3(dev);
+
+    memset(s->regs, 0, sizeof(s->regs));
+    memset(s->qscratch, 0, sizeof(s->qscratch));
+    memset(s->ep_par, 0, sizeof(s->ep_par));
+    memset(s->ep_cmd, 0, sizeof(s->ep_cmd));
+    s->ep_active = 0;
+    s->gevnt_count = 0;
+    s->gevnt_pos = 0;
+    /* PRTCAP OTG at reset; EP0 FIFO depths for TX resize. */
+    s->regs[DWC3_GCTL / 4] = 3U << 12;
+    s->regs[DWC3_GTXFIFOSIZ / 4] = 0x200;
+    s->regs[DWC3_GRXFIFOSIZ / 4] = 0x200;
+    sm8250_dwc3_update_irq(s);
+}
+
+static int sm8250_dwc3_post_load(void *opaque, int version_id)
+{
+    sm8250_dwc3_update_irq(opaque);
+    return 0;
+}
+
+static const VMStateDescription vmstate_sm8250_dwc3 = {
+    .name = TYPE_SM8250_DWC3,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = sm8250_dwc3_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(regs, Sm8250Dwc3State,
+                             DWC3_REG_SIZE / 4),
+        VMSTATE_UINT32_ARRAY(qscratch, Sm8250Dwc3State,
+                             DWC3_QSCRATCH_SIZE / 4),
+        VMSTATE_UINT32_ARRAY(ep_par, Sm8250Dwc3State,
+                             DWC3_NUM_EPS * 3),
+        VMSTATE_UINT32_ARRAY(ep_cmd, Sm8250Dwc3State, DWC3_NUM_EPS),
+        VMSTATE_UINT32(ep_active, Sm8250Dwc3State),
+        VMSTATE_UINT32(gevnt_count, Sm8250Dwc3State),
+        VMSTATE_UINT32(gevnt_pos, Sm8250Dwc3State),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static void sm8250_dwc3_realize(DeviceState *dev, Error **errp)
+{
+    Sm8250Dwc3State *s = SM8250_DWC3(dev);
+
+    memory_region_init_io(&s->iomem, OBJECT(dev), &sm8250_dwc3_ops,
+                          s, "sm8250-usb0-dwc3", 0x100000);
+    sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
+    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
+}
+
+static void sm8250_dwc3_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    dc->realize = sm8250_dwc3_realize;
+    dc->vmsd = &vmstate_sm8250_dwc3;
+    device_class_set_legacy_reset(dc, sm8250_dwc3_reset);
+    dc->desc = "SM8250 DWC3 device-mode core (usb0)";
+    dc->user_creatable = false;
+}
+
+static const TypeInfo sm8250_dwc3_info = {
+    .name = TYPE_SM8250_DWC3,
+    .parent = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(Sm8250Dwc3State),
+    .class_init = sm8250_dwc3_class_init,
+};
+
 static DeviceState *sm8250_ack_create_prio(hwaddr base, uint32_t size,
                                            const char *name,
                                            uint32_t ones, bool is_prng,
@@ -6057,6 +6447,21 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         sysbus_connect_irq(SYS_BUS_DEVICE(gpu_dev), 0, s->spi[300]);
     }
 
+    /*
+     * DWC3 gadget core (usb0) over the unimplemented stub,
+     * only under its quirk; usb1 stays a stub (disabled in
+     * the stock DTB).  SPI 0x85 (r8q-design-notes.md).
+     */
+    if (quirks_enabled("dwc3-gadget-core")) {
+        DeviceState *dwc3 = qdev_new(TYPE_SM8250_DWC3);
+
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dwc3),
+                                 &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dwc3), 0,
+                                0x0a600000, 1);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dwc3), 0, s->spi[0x85]);
+    }
+
     /* Everything else on the SoC: log, don't abort. */
     for (i = 0; i < ARRAY_SIZE(sm8250_unimp); i++) {
         create_unimplemented_device(sm8250_unimp[i].name,
@@ -6083,6 +6488,7 @@ static void sm8250_class_init(ObjectClass *oc, const void *data)
 
 static const TypeInfo sm8250_types[] = {
     sm8250_ack_info,
+    sm8250_dwc3_info,
     {
         .name = TYPE_SM8250,
         .parent = TYPE_SYS_BUS_DEVICE,

@@ -2959,6 +2959,104 @@ static void test_timer_ram_batch(void)
     qtest_end();
 }
 
+static void test_dwc3_gadget_core(void)
+{
+    const uint64_t base = 0x0a600000ULL;
+    uint32_t v;
+
+    qtest_start("-machine r8q,quirks=dwc3-gadget-core "
+                "-m 512M -smp 2 -display none");
+    /* Identity the dwc3 core probe validates. */
+    g_assert_cmphex(readl(base + 0xc120), ==, 0x5533300aU);
+    g_assert_cmpuint(readl(base + 0xc140) & 3, ==, 2); /* DRD */
+    g_assert_cmpuint((readl(base + 0xc144) >> 15) & 0x3f, ==, 1);
+    v = readl(base + 0xc14c);
+    g_assert_cmpuint((v >> 12) & 0x3f, ==, 32); /* num eps */
+    g_assert_cmpuint((v >> 18) & 0x1f, ==, 16); /* num IN eps */
+    /* Soft resets self-clear; PRTCAP device reads CURMOD 0. */
+    writel(base + 0xc110, (2U << 12) | BIT(11));
+    g_assert_cmphex(readl(base + 0xc110), ==, 2U << 12);
+    g_assert_cmpuint(readl(base + 0xc118) & 3, ==, 0);
+    writel(base + 0xc200, BIT(31) | 0x240U);
+    g_assert_cmphex(readl(base + 0xc200), ==, 0x240U);
+    writel(base + 0xc2c0, BIT(31) | 0x10U);
+    g_assert_cmphex(readl(base + 0xc2c0), ==, 0x10U);
+    /* Event ring at SCRATCH, unmasked, empty. */
+    writel(base + 0xc400, (uint32_t)SCRATCH);
+    writel(base + 0xc404, (uint32_t)(SCRATCH >> 32));
+    writel(base + 0xc408, 4096);
+    g_assert_cmpuint(readl(base + 0xc40c), ==, 0);
+    /* EP0 config + resource; conn_gadget ep5in is phys 11. */
+    writel(base + 0xc800 + 0xc, 9); /* DEPSTARTCFG ep0out */
+    g_assert_cmphex(readl(base + 0xc800 + 0xc), ==, 9);
+    writel(base + 0xc800 + 8, 0x1234); /* DEPCMDPAR0 */
+    writel(base + 0xc800 + 0xc, 1); /* SETEPCONFIG */
+    g_assert_cmphex(readl(base + 0xc800 + 0xc), ==, 1);
+    g_assert_cmphex(readl(base + 0xc800 + 8), ==, 0x1234);
+    writel(base + 0xc800 + 0xc, 2); /* SETTRANSFRESOURCE */
+    g_assert_cmpuint(readl(base + 0xc800 + 0xc) >> 16, ==, 1);
+    writel(base + 0xc800 + 11 * 0x10 + 0xc, 2);
+    g_assert_cmpuint(readl(base + 0xc800 + 11 * 0x10 + 0xc) >> 16,
+                     ==, 12);
+    /* Illegal command reports nonzero STATUS, CMDACT clear. */
+    writel(base + 0xc800 + 0xc, 0);
+    v = readl(base + 0xc800 + 0xc);
+    g_assert_cmpuint((v >> 12) & 0xf, !=, 0);
+    g_assert_cmpuint(v & BIT(10), ==, 0);
+    /* Bind: DALEPENA, DCFG superspeed, DEVTEN, pullup. */
+    writel(base + 0xc720, BIT(0) | BIT(1) | BIT(6) | BIT(11));
+    g_assert_cmphex(readl(base + 0xc720), ==,
+                    BIT(0) | BIT(1) | BIT(6) | BIT(11));
+    writel(base + 0xc700, 4);
+    writel(base + 0xc708, BIT(10) | BIT(2) | BIT(1) | BIT(0));
+    v = readl(base + 0xc70c); /* DSTS halted but ready */
+    g_assert_cmpuint(v & BIT(29), ==, BIT(29));
+    g_assert_cmpuint(v & BIT(22), ==, BIT(22));
+    writel(base + 0xc704, BIT(31)); /* DCTL RUN_STOP */
+    v = readl(base + 0xc70c);
+    g_assert_cmpuint(v & BIT(29), ==, BIT(29));
+    g_assert_cmpuint(v & BIT(22), ==, 0);
+    /* No peer: STARTTRANSFER pends; ENDTRANSFER+CMDIOC posts event. */
+    writel(base + 0xc800 + 6 * 0x10 + 8, (uint32_t)SCRATCH);
+    writel(base + 0xc800 + 6 * 0x10 + 0xc, 6);
+    g_assert_cmpuint(readl(base + 0xc40c), ==, 0);
+    writel(base + 0xc800 + 6 * 0x10 + 0xc, 8 | BIT(8));
+    g_assert_cmpuint(readl(base + 0xc40c), ==, 4);
+    v = readl(SCRATCH);
+    g_assert_cmpuint(v & 1, ==, 1);
+    g_assert_cmpuint((v >> 1) & 0x1f, ==, 6);
+    g_assert_cmpuint((v >> 6) & 0xf, ==, 7); /* EPCmdCmplt */
+    g_assert_cmpuint((v >> 24) & 0xf, ==, 8); /* ENDTRANSFER */
+    writel(base + 0xc40c, 4); /* ack */
+    g_assert_cmpuint(readl(base + 0xc40c), ==, 0);
+    /* DGCMD with CMDIOC posts device CmdCmplt (DEVTEN on). */
+    writel(base + 0xc714, 2 | BIT(8));
+    g_assert_cmphex(readl(base + 0xc714), ==, 2);
+    g_assert_cmpuint(readl(base + 0xc40c), ==, 4);
+    g_assert_cmpuint((readl(SCRATCH + 4) >> 8) & 0xf, ==, 10);
+    writel(base + 0xc40c, 4);
+    /* QSCRATCH glue regfile (dwc3-msm). */
+    writel(base + 0xf8808, 0x101U);
+    g_assert_cmphex(readl(base + 0xf8808), ==, 0x101U);
+    /* CSFTRST self-clears and drops RUN_STOP. */
+    writel(base + 0xc704, BIT(31) | BIT(30));
+    g_assert_cmphex(readl(base + 0xc704), ==, 0);
+    g_assert_cmpuint(readl(base + 0xc70c) & BIT(22), ==, BIT(22));
+    /* Reset restores presets, identity persists. */
+    qtest_system_reset(global_qtest);
+    g_assert_cmphex(readl(base + 0xc120), ==, 0x5533300aU);
+    g_assert_cmphex(readl(base + 0xc704), ==, 0);
+    g_assert_cmpuint(readl(base + 0xc40c), ==, 0);
+    g_assert_cmphex(readl(base + 0xc300), ==, 0x200);
+    qtest_end();
+
+    /* Negative: quirk off is today's zero-read stub. */
+    r8q_start(NULL);
+    g_assert_cmphex(readl(base + 0xc120), ==, 0);
+    g_assert_cmphex(readl(base + 0xc14c), ==, 0);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3010,5 +3108,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/ack-ram-quirks", test_ack_ram_quirks);
     qtest_add_func("/r8q/timer-ram-batch",
                    test_timer_ram_batch);
+    qtest_add_func("/r8q/dwc3-gadget-core",
+                   test_dwc3_gadget_core);
     return g_test_run();
 }

@@ -147,6 +147,10 @@ static const QuirkInfo r8q_quirks[] = {
     { "cp-pm4-executor", "soc:sm8250", "cp-executor",
       "CP PM4 walk/fence completion, no rendering "
       "(stage 82)" },
+    { "dwc3-gadget-core", "soc:sm8250", "dwc3-gadget",
+      "DWC3 usb0 device-mode core model (identity, event "
+      "ring, EP commands, pullup; no host peer, so no "
+      "enumeration) instead of the unimplemented stub" },
     { "ack-window", "soc:sm8250", "ack-window",
       "UNMIGRATED: ACK regfile windows with modelled bits" },
     { "aop-dalcfg-blob", "soc:sm8250", "aop-stub",
@@ -222,7 +226,8 @@ static const char *const r8q_preset_stock_hyj1_slowhost16[] = {
     "ack-ram-catchall", "apss-timer-ram-batch", NULL
 };
 static const char *const r8q_preset_all[] = {
-    "stock-hyj1", "ack-window", "aop-dalcfg-blob",
+    "stock-hyj1", "dwc3-gadget-core", "ack-window",
+    "aop-dalcfg-blob",
     "invented-harness", "snapshot-compat",
     "virtual-time-dilation", "ack-ram-cpufreq-hw",
     "ack-ram-1c873000", "ack-ram-catchall",
