@@ -1,0 +1,7 @@
+{"feature":"probes","steps":[
+ {"name":"radio HAL truthfully absent","do":"expect_absent","pattern_ok":"ISehRadio/slot1.*registered","pattern_absent":"Could not find 'vendor.samsung.hardware.radio"},
+ {"name":"camera provider crash named","do":"expect_absent","pattern_ok":"Number of camera devices: [1-9]","pattern_absent":"sec-camera-provider.*(signal|SIGSEGV)|cameraserver.*(signal|SIGABRT)"},
+ {"name":"usb gadget truthfully absent","do":"expect_absent","pattern_ok":"configfs.*(gadget|adb).*bound","pattern_absent":"dwc3.*(-19|failed)|configfs.*failed"},
+ {"name":"screendump frame","do":"screendump","file":"/work/hw-frame.ppm"},
+ {"name":"qmp power key","do":"qmp_key","key":"power"}
+]}

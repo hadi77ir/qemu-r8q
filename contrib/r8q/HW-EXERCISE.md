@@ -4,6 +4,19 @@ Exercise all hardware-relevant features in stock ROM before
 GSI, complete end-to-end emulation. GSI paused; AVB-disable
 choice stands for later. Evidence: W1 resume96-w1.log
 (slowhost16, boot_completed t=201.8), W0 resume94.log.
+Live hw97 2026-12-24: resume97-hw.log slowhost16 W1 disk,
+boot_completed t=190.0, observed to guest t=215.2 cap
+4200s wall; system_server/SystemUI/dialer up. No guest
+shell surface (adbd gadget -19, no network): logcat/
+dumpsys probes unavailable, sec_log + QMP only; QMP
+screendump hangs under -display none. Replay verdicts:
+core PASS, voice FAIL crash-loop + radio ABSENT (ISehRadio
+could-not-find x131, ril exits 46), camera FAIL (provider
+SIGSEGV t=203.1, cameraserver SIGABRT t=209.6, no camera
+devices line), USB ABSENT (dwc3 configfs -19), wifi
+qca_cld3 modprobe status 1, factory_ssc loop, RTC
+2019-12-24 stale (host 2026; PMIC RTC refresh modelled,
+guest offset/snapshot cause unproven).
 Logs are init-filtered; service alive != function works.
 Scripted simulation: hw-sim.py replay|live|matrix with
 scenarios/{core,voice-call,camera-capture}.json; injections
