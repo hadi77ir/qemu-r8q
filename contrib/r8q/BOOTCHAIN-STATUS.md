@@ -3516,3 +3516,22 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     virtual-host + pcie2-sdx55-mhi + cam-cci-tlmm, read
     resume98 bind verdict, enumerate mtp,adb, live voice/
     camera probes; settle stock QMI chan ids from trace.
+101. Composed stock boot on host (snapshot-compat).
+    Host build 9cae489 qtest 42/42, unit 29/29. Composed
+    capture (slowhost16/dwc3-virtual-host/pcie2-sdx55-mhi/
+    cam-cci-tlmm) never reaches kernel entry: ABL loops
+    past 3600s cap probing new models; bisect owed.
+    snapshot-compat superset resume (d14a1d884f) from dwc3
+    capture boots stock composed to system_server 1431,
+    SystemUI, SecSetupWizard, guest t=170.7 at cap 3611s
+    under host load ~13; boot_completed not yet in that
+    run, longer-cap rerun resume105 in progress.
+    usb-peer.py (f6780f4b12) waiting pullup: gadget -19
+    at t=90.5 first attempt, no pullup/bind retry before
+    cap, adb/Odin not yet exercised. Voice: ril-daemon
+    still exits status 1 loop, ISehRadio/slot1 absent,
+    MHI bridge zero frames (chan ids unsettled, PCIe2/
+    esoc enumeration not evidenced in sec_log). Camera:
+    provider/cameraserver comms alive in composed run,
+    capture not exercised. Pristine disk untouched, one
+    writer, stock timeouts untouched.
