@@ -18,6 +18,8 @@
 #include "qemu/osdep.h"
 #include "hw/arm/bsa.h"
 #include "hw/arm/sm8250.h"
+#include "hw/arm/sm8250-mhi.h"
+#include "hw/arm/sm8250-cci.h"
 #include "hw/char/pl011.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
@@ -7134,6 +7136,43 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dwc3), 0,
                                 0x0a600000, 1);
         sysbus_connect_irq(SYS_BUS_DEVICE(dwc3), 0, s->spi[0x85]);
+    }
+
+    /* PCIe2 SDX55/MHI + camera CCI/TLMM, opt-in quirks only;
+     * IRQ SPIs unverified, so no GIC line is claimed: MHI
+     * events via MSI/poll, CCI via status poll, until DTB
+     * SPIs are confirmed.  Overlap priority over stubs. */
+    if (quirks_enabled("pcie2-sdx55-mhi")) {
+        DeviceState *mhi = qdev_new(TYPE_SM8250_MHI);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(mhi), &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
+            SM8250_MHI_MMIO_PARF, SM8250_PCIE2_PARF_BASE, 1);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
+            SM8250_MHI_MMIO_DBI, SM8250_PCIE2_DBI_BASE, 1);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
+            SM8250_MHI_MMIO_CONFIG, SM8250_PCIE2_CONFIG_BASE, 1);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
+            SM8250_MHI_MMIO_MEM, SM8250_PCIE2_MEM_BASE, 1);
+    }
+    if (quirks_enabled("cam-cci-tlmm")) {
+        DeviceState *cci0 = qdev_new(TYPE_SM8250_CCI);
+        DeviceState *cci1 = qdev_new(TYPE_SM8250_CCI);
+        DeviceState *tlmm = qdev_new(TYPE_SM8250_TLMM);
+        object_property_set_str(OBJECT(cci0), "name", "cci0",
+                                &error_fatal);
+        object_property_set_str(OBJECT(cci1), "name", "cci1",
+                                &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(cci0), &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(cci0), 0,
+                                SM8250_CCI0_BASE, 1);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(cci1), &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(cci1), 0,
+                                SM8250_CCI1_BASE, 1);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(tlmm), &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(tlmm), 0,
+                                SM8250_TLMM_BASE, 1);
+        sysbus_connect_irq(SYS_BUS_DEVICE(tlmm), 0,
+                           s->spi[SM8250_TLMM_SPI]);
     }
 
     /* Everything else on the SoC: log, don't abort. */

@@ -156,6 +156,14 @@ static const QuirkInfo r8q_quirks[] = {
       "bridge (implies dwc3-gadget-core): connect/reset/"
       "setup events, EP0+bulk TRB DMA; opt-in only, in no "
       "preset, so stock/snapshot quirk sets are unchanged" },
+    { "pcie2-sdx55-mhi", "soc:sm8250", "pcie-mhi",
+      "PCIe2 RC + SDX55 endpoint/MHI rings model instead of "
+      "stubs; opt-in only, in no preset, stock/snapshot quirk "
+      "sets unchanged (W1.5 voice/modem)" },
+    { "cam-cci-tlmm", "soc:sm8250", "cam-cci",
+      "Camera CCI queues + sensor slaves + TLMM GPIO subset "
+      "instead of catch-all; opt-in only, in no preset "
+      "(W1.5 camera)" },
     { "ack-window", "soc:sm8250", "ack-window",
       "UNMIGRATED: ACK regfile windows with modelled bits" },
     { "aop-dalcfg-blob", "soc:sm8250", "aop-stub",

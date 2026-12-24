@@ -3405,6 +3405,71 @@ static void test_dwc3_virtual_host(void)
     qtest_end();
 }
 
+/* PCIe2 SDX55/MHI + CCI/TLMM (W1.5, opt-in quirks) */
+static void test_pcie2_sdx55_mhi(void)
+{
+    qtest_start("-machine r8q,quirks=pcie2-sdx55-mhi "
+                "-m 512M -smp 2 -display none");
+    /* Link down: config all-ones, no L0. */
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+    g_assert_cmpuint(readl(0x01c10000 + 0x1b0) & 0xff, !=, 0x11);
+    writel(0x01c10000 + 0x1b0, BIT(8)); /* LTSSM_EN */
+    g_assert_cmpuint(readl(0x01c10000 + 0x1b0) & 0xff, ==, 0x11);
+    g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
+    g_assert_cmphex(readl(0x64108000), ==, 0xffffffff); /* fn1 */
+    /* BAR0 sizing + assign in MEM window + enable. */
+    writel(0x64100010, 0xffffffff);
+    g_assert_cmphex(readl(0x64100010), ==, 0xfffff004);
+    writel(0x64100010, 0x64300000);
+    g_assert_cmphex(readl(0x64300000), ==, 0xffffffff);
+    writel(0x64100004, 0x6); /* MEM + bus master */
+    g_assert_cmphex(readl(0x64300000), ==, 0x1000); /* MHIREGLEN */
+    g_assert_cmphex(readl(0x64300018), ==, 0x400);  /* CHDBOFF */
+    /* M0 before context bases: refused + SYSERR (bit2). */
+    writel(0x64300038, 2 << 8);
+    g_assert_cmpuint(readl(0x64300048) & 4, ==, 4);
+    g_assert_cmpuint((readl(0x64300048) >> 8) & 0xff, !=, 2);
+    qtest_end();
+}
+
+static void test_cam_cci_tlmm(void)
+{
+    qtest_start("-machine r8q,quirks=cam-cci-tlmm "
+                "-global sm8250-cci.slaves=0x10 "
+                "-m 512M -smp 2 -display none");
+    g_assert_cmphex(readl(0x0ac4f000), ==, 0x10040000);
+    /* Chip-id read Q0: SET_PARAM 0x10, WRITE len2 reg 0x0000,
+     * REPORT|IRQ_EN; then Q1 READ len2. */
+    writel(0x0ac4f300 + 0x10, (0x10 << 4) | 1);
+    writel(0x0ac4f300 + 0x10, (2 << 4) | 9);
+    writel(0x0ac4f300 + 0x10, 0x0000);
+    writel(0x0ac4f300 + 0x10, BIT(8) | 8);
+    writel(0x0ac4f300, 4); /* EXEC_CNT */
+    writel(0x0ac4f008, BIT(0)); /* QUEUE_START m0q0 */
+    writel(0x0ac4f400 + 0x10, (0x10 << 4) | 1);
+    writel(0x0ac4f400 + 0x10, (2 << 4) | 10);
+    writel(0x0ac4f400, 2);
+    writel(0x0ac4f008, BIT(1)); /* m0q1 */
+    g_assert_cmpuint(readl(0x0ac4f11c), >=, 1);
+    {
+        uint32_t d = readl(0x0ac4f118);
+        g_assert_cmpuint(d & 0xff, ==, 0x21); /* id echo */
+        g_assert_cmpuint((d >> 8) & 0xffff, ==, 0x5082); /* chip id BE */
+    }
+    /* NACK unknown slave 0x20. */
+    writel(0x0ac4f300 + 0x10, (0x20 << 4) | 1);
+    writel(0x0ac4f300 + 0x10, (1 << 4) | 9);
+    writel(0x0ac4f300 + 0x10, 0x00);
+    writel(0x0ac4f300, 3);
+    writel(0x0ac4f008, BIT(0));
+    g_assert_cmpuint(readl(0x0ac4fc0c), !=, 0); /* status latched */
+    /* TLMM pin 5 output high readback. */
+    writel(0x0f000000 + 5 * 0x1000, BIT(9)); /* OE */
+    writel(0x0f000000 + 5 * 0x1000 + 4, BIT(1));
+    g_assert_cmpuint(readl(0x0f000000 + 5 * 0x1000 + 4) & 2, ==, 2);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3460,5 +3525,7 @@ int main(int argc, char **argv)
                    test_dwc3_gadget_core);
     qtest_add_func("/r8q/dwc3-virtual-host",
                    test_dwc3_virtual_host);
+    qtest_add_func("/r8q/pcie2-sdx55-mhi", test_pcie2_sdx55_mhi);
+    qtest_add_func("/r8q/cam-cci-tlmm", test_cam_cci_tlmm);
     return g_test_run();
 }
