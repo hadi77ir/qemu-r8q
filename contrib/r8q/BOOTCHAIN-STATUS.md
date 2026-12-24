@@ -3601,3 +3601,25 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     snapshot resume (RUN_STOP restored, no transition,
     or peer connected after bind); next live run logs
     peer connect time vs guest bind t=188.5.
+104. Composed slowhost32 capture + valid base32 A/B, host
+    load ~1.1 (other container stopped), taskset 0-11.
+    Capture shift3 stalled ccic/qupv3 PC 0x9b4858ec 845 s;
+    shift10 capture reached kernel entry, snapshot
+    kernel-entry-smp4-slowhost32-composed.vmstate.gz
+    77,738,380 B sha256 635ec1ad...986f in 1515 s wall.
+    Resume base32/shift3 cap360: max_ts 79.7,
+    log_lines 12440 (base16 load12-14: 79.5/6339).
+    base32/shift4: max_ts 97.4@363, 129.5@723,
+    160.3@1083, boot_completed t=187.3, sample
+    188.6@1444 wall (resume105: 5662 s wall end).
+    Guest rate ~31 guest-s/360 wall-s steady.
+    Peers fixed: usb-peer/mhi-qmi-bridge retry connect
+    180 s (50382a6bd1); perf peers had died FileNotFound
+    before QEMU socket existed. USB: peer connected
+    whole run, guest dwc3_gadget_pullup is_on=1 t=184.4
+    after configfs start g1 -19 t=90.8, still no pullup
+    frame: RUN_STOP transition not reaching model.
+    MHI: bridge log 0 B even composed-captured (PCIe2
+    present from ABL); ril dummy missing, no QMI.
+    Camera provider started t=87.9, no signal death in
+    log tail; capture unexercised (no adb).
