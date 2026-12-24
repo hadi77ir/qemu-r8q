@@ -209,16 +209,71 @@ static int quirks_pre_save(void *opaque)
     return 0;
 }
 
+static bool quirks_set_contains(const char *set, const char *id)
+{
+    g_auto(GStrv) tokens = g_strsplit(set, ",", -1);
+    int i;
+
+    for (i = 0; tokens[i]; i++) {
+        if (!strcmp(tokens[i], id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * Snapshot-compat superset resume: destination may add quirks
+ * the capture set lacked, only under the explicit
+ * snapshot-compat quirk.  Added devices instantiate at reset
+ * state at kernel entry and are probed fresh by the guest
+ * kernel; the boot chain never saw them, which is a labelled
+ * deviation from silicon (where ABL would probe them too).
+ * Removing or changing a capture quirk still fails.  The one
+ * implication folded in: dwc3-virtual-host implies
+ * dwc3-gadget-core.
+ */
+static bool quirks_superset_ok(const char *capture,
+                               const char *destination)
+{
+    g_auto(GStrv) tokens = g_strsplit(capture, ",", -1);
+    int i;
+
+    if (!quirks_set_contains(destination, "snapshot-compat")) {
+        return false;
+    }
+    for (i = 0; tokens[i]; i++) {
+        if (!*tokens[i] ||
+            quirks_set_contains(destination, tokens[i])) {
+            continue;
+        }
+        if (!strcmp(tokens[i], "dwc3-gadget-core") &&
+            quirks_set_contains(destination, "dwc3-virtual-host")) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 static int quirks_post_load(void *opaque, int version_id)
 {
     char *resolved = quirks_resolved_string();
     int ret = 0;
 
     if (strcmp(resolved, quirks_vmstate_buf)) {
-        error_report("quirks: vmstate resolved set {%s} does not "
-                     "match destination {%s}",
-                     quirks_vmstate_buf, resolved);
-        ret = -EINVAL;
+        if (quirks_superset_ok(quirks_vmstate_buf, resolved)) {
+            warn_report("quirks: snapshot-compat superset resume: "
+                        "capture {%s} destination {%s}; added "
+                        "devices at reset state, boot chain never "
+                        "saw them (labelled deviation)",
+                        quirks_vmstate_buf, resolved);
+        } else {
+            error_report("quirks: vmstate resolved set {%s} does "
+                         "not match destination {%s}",
+                         quirks_vmstate_buf, resolved);
+            ret = -EINVAL;
+        }
     }
     g_free(resolved);
     return ret;
