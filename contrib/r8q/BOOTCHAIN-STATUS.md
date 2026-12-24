@@ -3535,3 +3535,24 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     provider/cameraserver comms alive in composed run,
     capture not exercised. Pristine disk untouched, one
     writer, stock timeouts untouched.
+102. Composed resume105 + perf priority (Augustus).
+    Longer composed resume cap7200 past-boot1800, peers
+    from start: sys.boot_completed=1 guest t=189.4,
+    wall ~3914s to boot, end boot-completed wall 5662s,
+    system_server 1423, SystemUI/dialer/GMS up. Host load
+    13-17 (other container) starved QEMU to ~45% CPU;
+    taskset pinning 10,11 roughly doubled guest rate
+    (2.1 -> 5.4 guest-s per 90 wall-s). Gadget: first
+    configfs -19 t=91.8, retry bind t=188.5 pullup
+    is_on=1 guest-side, usb-peer never got pullup frame
+    (bridge closed at end) -- RUN_STOP/chardev path owed.
+    MHI bridge zero frames again: snapshot-compat models
+    added after kernel entry, PCIe2/esoc never probed by
+    guest; ABL capture bisect is the unblock. Camera
+    provider SIGSEGV t=203.3 despite cam-cci-tlmm,
+    cameraserver alive; capture not exercised (no adb).
+    Voice ril loop, ISehRadio absent, QMI chan ids unsettled.
+    Perf: virtual-time-dilation-32x quirk + slowhost32
+    preset (81f1ab2671), qtest 42/42 host. A/B snapshot-mode
+    cap360: base16/shift2/shift4/MTTCG/tb512/base32,
+    pinned, poll60; results next stage.
