@@ -3568,3 +3568,36 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     slot1 missing x129 to t=226.5. Camera: cameraserver
     signal 6 t=207.9, provider/cameraserver restarted,
     no csiphy/CCI hardware activity markers.
+103. Composed-capture bisect parity + perf A/B results.
+    Capture cap now dumps seclog/secdbg string tail
+    (r8q-snapshot.py dump_boot_log): PC samples alone
+    cannot tell ABL slow from stuck. Bounded bisect,
+    host pinned taskset 10,11, load ~13, cap 600 each,
+    smp4 shift3, snapshot-mode disk: composed
+    (slowhost16/dwc3-virtual-host/pcie2-sdx55-mhi/
+    cam-cci-tlmm) vs baseline (slowhost16/
+    dwc3-gadget-core) reach identical state: seclog
+    523 vs 521 strings, same tail (ccic_init,
+    Max77705 i2c, ccic_is_max77705 0x00), same stall
+    PC 0x9b4858ec (qupv3 1 s Stall). Added models do
+    not stall ABL early; stage-101 3600 s cap miss is
+    throughput under load, not a proven loop. Exact
+    stop: neither run passed ccic within cap; composed
+    kernel entry still unproven. Next: one pinned
+    composed capture cap 3600 when host load allows,
+    or cut qupv3 stall cost; only then PCIe2/esoc
+    guest probing, MHI frames, QMI chan ids.
+    Perf A/B (stage 102 script, snapshot-mode cap 360,
+    pinned, load 12-14; log_lines/max_ts): base16
+    6339/79.5, shift2 5688/69.2, shift4 6106/94.9,
+    tb512 6097/78.6, mttcg-no-icount 654/21.2 (dead
+    end), base32 invalid: QEMU exited before chardev
+    sockets existed, peers never connected; cause
+    unpinned (slowhost32 vs slowhost16 snapshot).
+    base16/shift3 stays the resume config.
+    USB pullup: qtest covers connect PULLUP_OFF then
+    DCTL RUN_STOP PULLUP_ON; live miss is not in that
+    path as modelled. Suspect peer/guest ordering on
+    snapshot resume (RUN_STOP restored, no transition,
+    or peer connected after bind); next live run logs
+    peer connect time vs guest bind t=188.5.
