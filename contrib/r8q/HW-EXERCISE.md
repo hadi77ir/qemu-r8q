@@ -29,9 +29,9 @@ first-class truthful verdict, silent fake success is FAIL.
 | Display/composer/GPU | PASS-alive, render UNKNOWN | SF/composer/allocator/bootanim/gpu alive; FB scanout, GMU HFI + CP PM4 fence, no rendering |
 | Touch/keys | UNKNOWN/absent | sec-sysinput alive, PON input, no touch lines; TLMM/QUP unimplemented, FTS harness not stock-visible |
 | Sensors | FAIL SSC loop | sensors HAL alive, factory_ssc x14 loop; SLPI/GLINK absent |
-| Camera capture | FAIL crash | provider SIGSEGV, cameraserver SIGABRT; Phase0 MMIO trace design (cam island invisible in catch-all), then CCI slaves/TLMM/CSIPHY/IFE; fault PC owed shell |
+| Camera capture | FAIL crash | provider SIGSEGV, cameraserver SIGABRT; CCI queues+sensor slaves+TLMM subset landed opt-in quirk cam-cci-tlmm (cci0 0x0ac4f000 verified, cci1/SPI unverified), qtest; CSIPHY/IFE absent, live probe owed host return |
 | Audio | UNKNOWN-alive | audio HAL/audioserver alive, no stream evidence; ADSP/SoundWire absent |
-| Voice call | FAIL/absent | ril loop, ISehRadio absent; Stage0: SDX55M PCIe2+MHI QMI/IPCR+QRTR+IPA3+ADSP voice, stub misplaced PCIe1; modem simulator order recorded |
+| Voice call | FAIL/absent | ril loop, ISehRadio absent; PCIe2 RC+SDX55/MHI rings model + QMI synthetic-SIM backend (DMS/UIM/NAS/VOICE) landed opt-in quirk pcie2-sdx55-mhi, qtest; live stock probe owed host return, IPA/ADSP voice path still absent |
 | Wi-Fi | ABSENT hw | qca_cld3 modprobe status 1; PCIe/QCA6390 stub reads 0 |
 | Bluetooth | FAIL W1 | bluetooth HAL x8 signal 9; no controller/firmware |
 | Modem/RIL/SIM | FAIL crash loop | ril/dataadpl/cass loops, rmnet modprobe fails, IPA ACK only |
