@@ -2830,6 +2830,20 @@ static void test_quirks(void)
                          "apss-timer-ram-batch") != NULL);
     qtest_end();
 
+    /* slowhost16 preset = slowhost with 16x dilation. */
+    qtest_start("-machine r8q,quirks=stock-hyj1-slowhost16 "
+                "-m 512M -smp 2 -display none");
+    g_free(resolved);
+    resolved = quirks_qom_get();
+    g_assert_true(strstr(resolved,
+                         "virtual-time-dilation-16x") != NULL);
+    g_assert_true(strstr(resolved,
+                         "virtual-time-dilation-8x") == NULL);
+    g_assert_true(strstr(resolved, "virtual-time-dilation,") == NULL);
+    g_assert_true(strstr(resolved,
+                         "apss-timer-ram-batch") != NULL);
+    qtest_end();
+
     /* all includes unmigrated registered quirks. */
     qtest_start("-machine r8q,quirks=all -m 512M -smp 2 "
                 "-display none");

@@ -183,6 +183,12 @@ static const QuirkInfo r8q_quirks[] = {
       "guest-second Samsung softdog window on slow hosts; "
       "guest-visible, never patches stock timeouts "
       "(stage 94)" },
+    { "virtual-time-dilation-16x", "generic", "timing",
+      "CNTFRQ divided by sixteen (1.2 MHz): guest monotonic "
+      "time runs at one-sixteenth rate so second-boot app "
+      "starts fit the stock watchdog window on slow hosts; "
+      "guest-visible, never patches stock timeouts "
+      "(stage 96)" },
     { NULL, NULL, NULL, NULL },
 };
 
@@ -210,6 +216,11 @@ static const char *const r8q_preset_stock_hyj1_slowhost8[] = {
     "ack-ram-cpufreq-hw", "ack-ram-1c873000",
     "ack-ram-catchall", "apss-timer-ram-batch", NULL
 };
+static const char *const r8q_preset_stock_hyj1_slowhost16[] = {
+    "stock-hyj1", "virtual-time-dilation-16x",
+    "ack-ram-cpufreq-hw", "ack-ram-1c873000",
+    "ack-ram-catchall", "apss-timer-ram-batch", NULL
+};
 static const char *const r8q_preset_all[] = {
     "stock-hyj1", "ack-window", "aop-dalcfg-blob",
     "invented-harness", "snapshot-compat",
@@ -232,6 +243,9 @@ static const QuirkPreset r8q_quirk_presets[] = {
     { "stock-hyj1-slowhost8",
       "stock HYJ1, 8x time dilation + RAM ack windows",
       r8q_preset_stock_hyj1_slowhost8 },
+    { "stock-hyj1-slowhost16",
+      "stock HYJ1, 16x time dilation + RAM ack windows",
+      r8q_preset_stock_hyj1_slowhost16 },
     { "all", "every registered quirk", r8q_preset_all },
     { NULL, NULL, NULL },
 };
