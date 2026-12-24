@@ -2047,6 +2047,28 @@ static void test_rpmh_config(void)
     g_assert_cmpuint(readl(0x0af21c18ULL) & 1, ==, 1);
     g_assert_cmpuint(readl(0x0af21eb8ULL) & 1, ==, 1);
     /*
+     * Display RSC wake TCS1 trigger completes enabled
+     * commands and raises SPI 129 (INTID 161,
+     * GICD_ISPENDR5 bit 1); IRQ_CLEAR drops it.  Without
+     * this the bootanim wake vote timed out into
+     * rpmh_rsc_debug BUG/panic at guest t~336 (stage 91).
+     * Negative: trigger with nothing enabled completes
+     * nothing and raises no IRQ.
+     */
+    writel(0x0af21eb4ULL, 0x01010000U);
+    g_assert_cmphex(readl(0x0af21c04ULL), ==, 0);
+    writel(0x0af21ed0ULL, 0x10108U);
+    writel(0x0af21ed4ULL, 0x50004U);
+    writel(0x0af21ed8ULL, 0x6045c000U);
+    writel(0x0af21ebcULL, 1U);
+    writel(0x0af21eb4ULL, 0x01010000U);
+    g_assert_cmphex(readl(0x0af21edcULL), ==, (1U << 8) | (1U << 16));
+    g_assert_cmphex(readl(0x0af21c04ULL), ==, 2U);
+    g_assert_cmpuint(readl(0x17a00214ULL) & (1U << 1), !=, 0);
+    writel(0x0af21c08ULL, 2U);
+    g_assert_cmphex(readl(0x0af21c04ULL), ==, 0);
+    g_assert_cmpuint(readl(0x17a00214ULL) & (1U << 1), ==, 0);
+    /*
      * SDE HW revision at MDSS base: Kona
      * SDE_HW_VER_600 = 0x60000000, read-only; reading
      * 0 failed catalog init -22 (stage 79).  Negative:

@@ -136,7 +136,7 @@ struct Sm8250AckState {
     bool is_timer;
     bool self_clear_bit0;
     bool is_rpmh;
-    qemu_irq irq; /* RPMh APSS completion, SPI 5 */
+    qemu_irq irq[3]; /* RPMh drv0/1/2 completion, SPI 3/4/5; GPU uses [0] */
     /* Last RPMh resource values, for CMD_RESP_DATA reads. */
     uint32_t rpmh_addr[1024];
     uint32_t rpmh_data[1024];
@@ -944,7 +944,13 @@ static bool sm8250_catchall_special_write(hwaddr offset, unsigned size)
 {
     return size == 4 &&
            (offset == 0x03d7e000 || offset == 0x03d7e618 ||
-            offset == 0x03d7e650 || offset == 0x03d7e644);
+            offset == 0x03d7e650 || offset == 0x03d7e644 ||
+            offset == 0x0af21c08 || offset == 0x0af21c14 ||
+            offset == 0x0af21eb4 ||
+            (offset >= 0x0af21c30 && offset < 0x0af21d70 &&
+             (offset - 0x0af21c30) % 0x14 == 0) ||
+            (offset >= 0x0af21ed0 && offset < 0x0af21f10 &&
+             (offset - 0x0af21ed0) % 0x14 == 0));
 }
 
 static void sm8250_sparse_store(Sm8250AckState *s, hwaddr offset,
@@ -1081,8 +1087,8 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * 31:27, as the APSS RSC model does; exact silicon
          * NCPT unverified.  TCS STATUS (+0x1c00 + tcs*0x2a0
          * + 0x18, RSC_DRV_STATUS) bit0 idle for both TCS:
-         * sleep/wake votes complete synchronously here and
-         * there is no active TCS to raise SPI 129.
+         * sleep/wake completion is modelled in
+         * ack_write (SPI 129); no active TCS in DT config.
          * Read-only config; status writes stick in the
          * sparse regfile and read back ORed.  Keyed by
          * absolute address, no new ack device (snapshot
@@ -3297,19 +3303,25 @@ static void sm8250_cryptobam_doorbell(Sm8250AckState *s,
 
 
 /*
- * RPMh APSS (drv2) completion IRQ, SPI 5 / INTID 37
- * (DTB interrupts SPI 3/4/5 for drv0/1/2; kernel log
- * "HW IRQ 37 is NOT PENDING at GIC", stage 56): level follows
- * drv2 IRQ_STATUS; CMD_ENABLE sets a bit synchronously,
+ * RPMh completion IRQs, SPI 3/4/5 for drv0/1/2 (DTB
+ * interrupts; APSS drv2 is SPI 5 / INTID 37, kernel log
+ * "HW IRQ 37 is NOT PENDING at GIC", stage 56): each level
+ * follows its drv IRQ_STATUS; CMD_ENABLE sets a bit synchronously,
  * IRQ_CLEAR (w1c) drops it.  TZ/ABL poll IRQ_STATUS and do
  * not depend on the line; the kernel rpmh-rsc driver waits
  * for the IRQ and BUGs (rpmh-rsc.c:749) when it never comes.
  */
 static void sm8250_rpmh_update_irq(Sm8250AckState *s)
 {
-    if (s->is_rpmh && s->irq && s->regs) {
-        qemu_set_irq(s->irq,
-                     s->regs[(0x20000 + 0xd04) / 4] != 0);
+    if (s->is_rpmh && s->regs) {
+        unsigned drv;
+
+        for (drv = 0; drv < 3; drv++) {
+            if (s->irq[drv]) {
+                qemu_set_irq(s->irq[drv],
+                             s->regs[(drv * 0x10000 + 0xd04) / 4] != 0);
+            }
+        }
     }
 }
 
@@ -3573,8 +3585,8 @@ static void sm8250_gpu_write32(uint64_t va, uint32_t val)
 
 static void sm8250_gpu_update_irq(Sm8250AckState *s)
 {
-    if (s->irq && s->regs) {
-        qemu_set_irq(s->irq,
+    if (s->irq[0] && s->regs) {
+        qemu_set_irq(s->irq[0],
                      (s->regs[SM8250_GPU_INT_STATUS / 4] &
                       s->regs[SM8250_GPU_INT_MASK / 4]) != 0);
     }
@@ -4275,6 +4287,65 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
          */
         sm8250_sparse_store(s, offset, val, size);
     }
+    if (size == 4 && s->sparse && s->is_catchall &&
+        (offset == 0x0af21c08 || offset == 0x0af21c14 ||
+         offset == 0x0af21eb4 ||
+         (offset >= 0x0af21c30 && offset < 0x0af21d70 &&
+          (offset - 0x0af21c30) % 0x14 == 0) ||
+         (offset >= 0x0af21ed0 && offset < 0x0af21f10 &&
+          (offset - 0x0af21ed0) % 0x14 == 0))) {
+        /*
+         * Display RPMh RSC completion (disp_rsc af20000,
+         * tcs-offset 0x1c00, sleep TCS0 / wake TCS1, SPI 129):
+         * the wake vote at bootanim (TCS1 CONTROL af21eb4
+         * trigger 0x1010000, CMD_ENABLE 7) waited for a
+         * completion IRQ that never came; rpmh_rsc_debug
+         * BUGged on the timeout and panic spun in
+         * msm_trigger_wdog_bite udelay at guest t~336
+         * (stage 91 host diagnosis).  Complete synchronously
+         * like the APSS RSC: CMD_STATUS ISSUED|COMPL for
+         * CMD_ENABLE-enabled commands, IRQ_STATUS
+         * (af21c04) bit per TCS, level on SPI 129;
+         * IRQ_CLEAR (af21c08) is write-1-to-clear.  A new
+         * command MSGID clears its CMD_STATUS so a reused
+         * TCS cannot report stale completion.  Rail effects
+         * nullified; no active TCS in DT config.
+         */
+        uint32_t status = GPOINTER_TO_UINT(g_hash_table_lookup(
+            s->sparse, GUINT_TO_POINTER(0x0af21c04 / 4)));
+
+        if (offset == 0x0af21c08) {
+            status &= ~(uint32_t)val;
+            sm8250_sparse_store(s, 0x0af21c04, status, 4);
+            sm8250_sparse_store(s, offset, 0, 4);
+        } else if (offset == 0x0af21c14 || offset == 0x0af21eb4) {
+            if (val & (1U << 24)) {
+                unsigned tcs = offset == 0x0af21eb4 ? 1 : 0;
+                uint32_t enable = GPOINTER_TO_UINT(
+                    g_hash_table_lookup(
+                        s->sparse,
+                        GUINT_TO_POINTER((offset + 8) / 4)));
+                unsigned cmd;
+
+                for (cmd = 0; cmd < 16; cmd++) {
+                    if (enable & (1U << cmd)) {
+                        sm8250_sparse_store(
+                            s, offset + 0x1c + cmd * 0x14 + 0xc,
+                            (1U << 8) | (1U << 16), 4);
+                    }
+                }
+                if (enable) {
+                    status |= 1U << tcs;
+                    sm8250_sparse_store(s, 0x0af21c04, status, 4);
+                }
+            }
+        } else {
+            sm8250_sparse_store(s, offset + 0xc, 0, 4);
+        }
+        if (s->irq[0]) {
+            qemu_set_irq(s->irq[0], status != 0);
+        }
+    }
     if (size == 4 && s->sparse &&
         !strcmp(s->name, "sm8250-mmio-ack") &&
         (offset == 0x03d7e000 || offset == 0x03d7e618 ||
@@ -4737,7 +4808,9 @@ static void sm8250_ack_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->iomem, OBJECT(dev), &sm8250_ack_ops, s,
                           s->name, s->size);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
-    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
+    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[0]);
+    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[1]);
+    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[2]);
 }
 
 /*
@@ -4926,9 +4999,10 @@ static const TypeInfo sm8250_ack_info = {
     .class_init = sm8250_ack_class_init,
 };
 
-static void sm8250_ack_create_prio(hwaddr base, uint32_t size,
-                                   const char *name, uint32_t ones,
-                                   bool is_prng, int priority)
+static DeviceState *sm8250_ack_create_prio(hwaddr base, uint32_t size,
+                                           const char *name,
+                                           uint32_t ones, bool is_prng,
+                                           int priority)
 {
     DeviceState *dev = qdev_new(TYPE_SM8250_ACK);
 
@@ -4939,6 +5013,7 @@ static void sm8250_ack_create_prio(hwaddr base, uint32_t size,
     qdev_prop_set_uint64(dev, "ack-base", base);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dev), 0, base, priority);
+    return dev;
 }
 
 static void sm8250_ack_create(hwaddr base, uint32_t size, const char *name,
@@ -5464,8 +5539,13 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * a block out of the catch-all when a stage polls a status
      * bit in it; the log is the spec.
      */
-    sm8250_ack_create_prio(0x00000000, 0x20000000, "sm8250-mmio-ack",
-                           0, false, -1000);
+    {
+        DeviceState *dev = sm8250_ack_create_prio(
+            0x00000000, 0x20000000, "sm8250-mmio-ack", 0, false, -1000);
+
+        /* Display RSC completion, SPI 129 (see ack_write). */
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->spi[129]);
+    }
     sm8250_ack_ram_create(s);
     sm8250_timer_ram_create(s);
 
@@ -5785,6 +5865,10 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x18200000);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                           s->spi[SM8250_RPMH_SPI - 2]);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 1,
+                           s->spi[SM8250_RPMH_SPI - 1]);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 2,
                            s->spi[SM8250_RPMH_SPI]);
     }
     /*

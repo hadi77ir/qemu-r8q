@@ -3355,3 +3355,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     NOT reached.  Next: faster-host resume per
     section 9, check first.  Stock 30000 ms timeout
     untouched; guest unmodified.
+92. Display RSC completion; t~336 freeze was a panic.
+    Faster-host section 9 resume reached guest t=335 in
+    364 s wall, then guest clock froze to cap: not zygote
+    preload throughput.  Sampled PC symbolizes to
+    __const_udelay/arch_counter_get_cntvct; gdb stack
+    capture puts msm_trigger_wdog_bite in x1, and a panic
+    breakpoint hits at wall 376 s with lr die+0x2a0 and
+    rpmh_rsc_debug on the stack: BUG on RPMh completion
+    timeout, panic spinning in watchdog-bite udelay.
+    APSS drv2 requests all complete and clear; the timed
+    out request is the display RSC wake vote (disp_rsc
+    af20000, TCS1 CONTROL af21eb4 trigger 0x1010000,
+    CMD_ENABLE 7, at bootanim), whose completion was
+    never modelled in the catch-all and SPI 129 never
+    raised.  Model it like APSS: CMD_STATUS ISSUED|COMPL
+    for enabled commands, IRQ_STATUS af21c04 bit per TCS,
+    IRQ_CLEAR af21c08 w1c, MSGID write clears CMD_STATUS,
+    level on SPI 129; APSS drv0/1/2 completion IRQs now
+    wired per-drv SPI 3/4/5 instead of drv2 only.
+    Host resume then passes t=336: guest t=558 and still
+    advancing at cap 700 s wall, no preload timeout,
+    system_server/boot_completed not yet observed.
+    qtest /aarch64/r8q/rpmh-config covers disp wake
+    completion, SPI 129 pending/clear and the
+    nothing-enabled negative; full r8q qtest 37/37.
+    Next: longer host resume to boot_completed.
+    Stock 30000 ms timeout untouched; guest unmodified.
