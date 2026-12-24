@@ -23,10 +23,21 @@ STATUS = ["ok", "nak", "stall", "not-attached", "overflow",
 
 
 class Peer:
-    def __init__(self, path, timeout=30.0):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(timeout)
-        self.sock.connect(path)
+    def __init__(self, path, timeout=30.0, connect_wait=180.0):
+        # Peer may start before QEMU creates the socket.
+        deadline = time.time() + connect_wait
+        while True:
+            self.sock = socket.socket(socket.AF_UNIX,
+                                      socket.SOCK_STREAM)
+            self.sock.settimeout(timeout)
+            try:
+                self.sock.connect(path)
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                self.sock.close()
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.5)
         self.seq = 0
         self.pullup = None
         self.events = []

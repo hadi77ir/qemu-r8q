@@ -26,6 +26,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 FRAME_MAX = 1 << 20
 
@@ -100,8 +101,18 @@ def main():
     args = ap.parse_args()
     qmi_in = args.qmi_out ^ 1 if args.qmi_in is None else args.qmi_in
 
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.connect(args.socket)
+    # Bridge may start before QEMU creates the socket.
+    deadline = time.time() + 180.0
+    while True:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.connect(args.socket)
+            break
+        except (FileNotFoundError, ConnectionRefusedError):
+            sock.close()
+            if time.time() > deadline:
+                raise
+            time.sleep(0.5)
     sim = subprocess.Popen(
         [sys.executable, args.sim] + args.sim_arg,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
