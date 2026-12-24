@@ -5095,6 +5095,8 @@ struct Sm8250Dwc3State {
     /* Virtual-host state; vmstate subsection, quirk only. */
     bool vh_enabled;
     bool vh_connected;
+    bool vh_pullup_known; /* peer told current RUN_STOP state */
+    bool vh_pullup_sent;
     uint8_t vh_attached;
     uint8_t vh_announced; /* mask of device events sent */
     uint8_t vh_speed; /* DSTS CONNECTSPD code */
@@ -5242,6 +5244,30 @@ static void sm8250_dwc3_vh_send(Sm8250Dwc3State *s, uint8_t op,
     if (len) {
         qemu_chr_fe_write_all(&s->chr, payload, len);
     }
+}
+
+/*
+ * Pullup is state, not just an edge: a peer that connected
+ * before snapshot load (RUN_STOP restored in post_load, no
+ * DCTL write), or a guest rewriting RUN_STOP with the same
+ * value, must still learn the state.  Send on any sync point
+ * where actual != last-sent; never duplicate.
+ */
+static void sm8250_dwc3_vh_sync_pullup(Sm8250Dwc3State *s)
+{
+    bool run = sm8250_dwc3_vh_run_stop(s);
+
+    if (!s->vh_enabled || !s->vh_connected ||
+        (s->vh_pullup_known && s->vh_pullup_sent == run)) {
+        return;
+    }
+    sm8250_dwc3_vh_send(s, VH_OP_EVENT, 0,
+                        run ? VH_EV_PULLUP_ON : VH_EV_PULLUP_OFF,
+                        0, NULL, 0);
+    s->vh_pullup_known = true;
+    s->vh_pullup_sent = run;
+    error_report("sm8250-dwc3: pullup %s frame to peer",
+                 run ? "on" : "off");
 }
 
 static void sm8250_dwc3_vh_push_dev_event(Sm8250Dwc3State *s,
@@ -5665,12 +5691,13 @@ static void sm8250_dwc3_vh_chr_event(void *opaque,
 
     if (event == CHR_EVENT_OPENED) {
         s->vh_connected = true;
-        sm8250_dwc3_vh_send(s, VH_OP_EVENT, 0,
-                            sm8250_dwc3_vh_run_stop(s) ?
-                            VH_EV_PULLUP_ON : VH_EV_PULLUP_OFF,
-                            0, NULL, 0);
+        s->vh_pullup_known = false;
+        error_report("sm8250-dwc3: peer connected, RUN_STOP=%d",
+                     sm8250_dwc3_vh_run_stop(s));
+        sm8250_dwc3_vh_sync_pullup(s);
     } else if (event == CHR_EVENT_CLOSED) {
         s->vh_connected = false;
+        s->vh_pullup_known = false;
         s->vh_rx_len = 0;
         sm8250_dwc3_vh_detach(s); /* cable yanked */
     }
@@ -5689,6 +5716,7 @@ static void sm8250_dwc3_device_reset(Sm8250Dwc3State *s)
     s->gevnt_count = 0;
     s->gevnt_pos = 0;
     sm8250_dwc3_update_irq(s);
+    sm8250_dwc3_vh_sync_pullup(s);
 }
 
 static uint64_t sm8250_dwc3_read(void *opaque, hwaddr offset,
@@ -5853,18 +5881,19 @@ static void sm8250_dwc3_write(void *opaque, hwaddr offset,
             s->vh_announced = 0;
             sm8250_dwc3_vh_clear_transfers(s);
         }
-        if (s->vh_enabled &&
-            was_run != sm8250_dwc3_vh_run_stop(s)) {
-            if (sm8250_dwc3_vh_run_stop(s)) {
-                sm8250_dwc3_vh_send(s, VH_OP_EVENT, 0,
-                                    VH_EV_PULLUP_ON, 0, NULL, 0);
-                sm8250_dwc3_vh_maybe_announce(s);
-            } else {
+        if (s->vh_enabled) {
+            error_report("sm8250-dwc3: DCTL write 0x%x "
+                         "RUN_STOP %d->%d peer=%d", v, was_run,
+                         sm8250_dwc3_vh_run_stop(s),
+                         s->vh_connected);
+            if (was_run && !sm8250_dwc3_vh_run_stop(s)) {
                 /* Cable stays; re-pullup re-enumerates. */
                 s->vh_announced = 0;
                 sm8250_dwc3_vh_clear_transfers(s);
-                sm8250_dwc3_vh_send(s, VH_OP_EVENT, 0,
-                                    VH_EV_PULLUP_OFF, 0, NULL, 0);
+            }
+            sm8250_dwc3_vh_sync_pullup(s);
+            if (sm8250_dwc3_vh_run_stop(s)) {
+                sm8250_dwc3_vh_maybe_announce(s);
             }
         }
         return;
@@ -5963,7 +5992,16 @@ static void sm8250_dwc3_reset(DeviceState *dev)
 
 static int sm8250_dwc3_post_load(void *opaque, int version_id)
 {
-    sm8250_dwc3_update_irq(opaque);
+    Sm8250Dwc3State *s = opaque;
+
+    sm8250_dwc3_update_irq(s);
+    if (s->vh_enabled) {
+        error_report("sm8250-dwc3: post_load RUN_STOP=%d peer=%d",
+                     sm8250_dwc3_vh_run_stop(s), s->vh_connected);
+        /* Restored RUN_STOP is not a DCTL edge; sync state. */
+        s->vh_pullup_known = false;
+        sm8250_dwc3_vh_sync_pullup(s);
+    }
     return 0;
 }
 

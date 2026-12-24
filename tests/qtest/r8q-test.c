@@ -3231,6 +3231,9 @@ static void test_dwc3_virtual_host(void)
     status = vh_recv(&op, buf, &len);
     g_assert_cmpuint(op, ==, 0x82);
     g_assert_cmpuint(status, ==, 1); /* PULLUP_ON */
+    /* Rewriting RUN_STOP with the same value sends no
+     * duplicate frame (next frame must be the ATTACH reply). */
+    writel(DWC3_BASE + 0xc704, BIT(31));
     /* No cable yet: no events, link SS.Disabled. */
     g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     g_assert_cmpuint((readl(DWC3_BASE + 0xc70c) >> 18) & 0xf, ==, 4);
