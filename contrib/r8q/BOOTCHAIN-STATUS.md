@@ -3411,3 +3411,21 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     softdog bite reset only as exactness, it reboots
     into the same wall.  Stock 30000 ms preload
     timeout untouched; guest unmodified.
+94. 8x dilation; system_server and boot_completed reached.
+    virtual-time-dilation-8x quirk (CNTFRQ 2.4 MHz) +
+    stock-hyj1-slowhost8 preset; qtest 37/37 on host.
+    Own kernel-entry capture slowhost8 (670 s wall,
+    sha256 cec8d9db...4405), check PASS, persistent-disk
+    resume smp4 shift3: forkSystemServer t=109.8 (was
+    263.6), SF t=114.8, class_start main t=124.7 (was
+    659.2), system_server pid 1638 comm + ctl.start/stop
+    idmap2d, sys.boot_completed=1 t=747.0, runner end
+    reason=boot-completed wall 3945 s; comms include
+    system_server, SystemUI, SecSetupWizard.  Past the
+    t=700.1 softdog expiry point still advancing: the
+    window is petted/extended once system_server runs.
+    Root cause of stage 93 stop: CPU starvation under
+    single-thread icount TCG (rq nr 7-17, crash loops),
+    not a binder/HAL deadlock.  W0 reached on host.
+    Next: persistent second boot (W1), GSI install (W2).
+    Stock timeouts untouched; guest unmodified.
