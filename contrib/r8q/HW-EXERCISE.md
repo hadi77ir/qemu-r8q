@@ -29,9 +29,9 @@ first-class truthful verdict, silent fake success is FAIL.
 | Display/composer/GPU | PASS-alive, render UNKNOWN | SF/composer/allocator/bootanim/gpu alive; FB scanout, GMU HFI + CP PM4 fence, no rendering |
 | Touch/keys | UNKNOWN/absent | sec-sysinput alive, PON input, no touch lines; TLMM/QUP unimplemented, FTS harness not stock-visible |
 | Sensors | FAIL SSC loop | sensors HAL alive, factory_ssc x14 loop; SLPI/GLINK absent |
-| Camera capture | FAIL crash | provider SIGSEGV t=197.8, cameraserver SIGABRT; CAMCC/CPAS ACK only, no CCI sensor/CSIPHY/IFE/DMA. Capture impossible today; dumpsys media.camera probe owed |
+| Camera capture | FAIL crash | provider SIGSEGV, cameraserver SIGABRT; Phase0 MMIO trace design (cam island invisible in catch-all), then CCI slaves/TLMM/CSIPHY/IFE; fault PC owed shell |
 | Audio | UNKNOWN-alive | audio HAL/audioserver alive, no stream evidence; ADSP/SoundWire absent |
-| Voice call | FAIL/absent | ril-daemon x22 crash-loop, ISehRadio never registers (x112 could-not-find), IMS channel dead, SDX55 stub no PCIe/MHI/GLINK, no SIM. Truthful-absent dial test owed via logcat radio |
+| Voice call | FAIL/absent | ril loop, ISehRadio absent; Stage0: SDX55M PCIe2+MHI QMI/IPCR+QRTR+IPA3+ADSP voice, stub misplaced PCIe1; modem simulator order recorded |
 | Wi-Fi | ABSENT hw | qca_cld3 modprobe status 1; PCIe/QCA6390 stub reads 0 |
 | Bluetooth | FAIL W1 | bluetooth HAL x8 signal 9; no controller/firmware |
 | Modem/RIL/SIM | FAIL crash loop | ril/dataadpl/cass loops, rmnet modprobe fails, IPA ACK only |
@@ -40,7 +40,7 @@ first-class truthful verdict, silent fake success is FAIL.
 | Fingerprint/face | UNKNOWN/absent | HALs alive, no enrol/auth; SPI/I2C absent |
 | Haptics | UNKNOWN/absent | vibrator HAL alive, no vibration; I2C absent |
 | Battery/thermal | PASS-alive, values UNKNOWN | health/thermal/power alive; PMIC presets, TSENS fixed 30C |
-| USB/Odin/DeX | FAIL gadget | configfs dwc3 failed -19; DWC3 ACK stubs, gadget/host/Odin/DeX planned |
+| USB/Odin/DeX | FAIL gadget | configfs -19 pre-core; gadget core + virtual-host bridge modelled qtest 39/39, bind/adb/Odin proof owed host return |
 | UFS/storage | PASS | ufshcd, metadata mount, vold, persistent W1; ICE ACK only, RPMB unproven |
 | RTC | FAIL time | rtc0 registered, clock 2019 stale on resume |
 | Watchdog | PASS boot, bite absent | softdog petted under dilation; no expiry/bark model |

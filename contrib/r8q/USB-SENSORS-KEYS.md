@@ -8,7 +8,12 @@ is the qemu-r8q side; docs only, boot track untouched.
 
 ## Current state
 
-- DWC3 usb0 0x0a600000, usb1 0x0a800000: ACK stubs only.
+- DWC3 usb0 0x0a600000: device-mode core behind quirk
+  `dwc3-gadget-core` (stage 98); virtual USB host peer
+  behind quirk `dwc3-virtual-host` (implies the core, in
+  no preset): connect/reset/setup GEVNT events, EP0
+  control + bulk IN/OUT over TRB DMA, chardev bridge
+  protocol below. usb1 0x0a800000: stub (stock-disabled).
 - Sensors/keys: static models; fabric daemon landed in
   droidius (`provider/internal/fabric`, `cmd/fabricd`):
   CBOR unix socket, inject.sensor/inject.key/query/drain.
@@ -22,10 +27,14 @@ is the qemu-r8q side; docs only, boot track untouched.
    r8q.fabric-socket=…`); absent socket = today's static
    behaviour, labelled. Proof: injected accel + power
    long-press visible to stock kernel.
-2. DWC3 gadget core (usb0): endpoint model + configfs
-   function observation; unix-socket bridge protocol.
-   Proof: scripted peer enumerates adb/mtp.
-3. USB-IP bridge export. Proof: Heimdall PIT read.
+2. DWC3 gadget core + virtual host (usb0): landed,
+   qtest `/r8q/dwc3-virtual-host` scripted peer does
+   attach/reset, EP0 descriptor + SET_ADDRESS shapes,
+   bulk OUT/IN, NAK/held/stall, detach. Proof owed on
+   host: scripted peer enumerates stock adb/mtp gadget.
+3. Bridge daemon: protocol below to USB-IP (vhci) or
+   raw-gadget export. Proof: `adb shell`, Heimdall PIT
+   read (Odin mode gadget).
 4. Odin flash into snapshot LUNs only. Proof: flash +
    reboot into flashed image.
 5. DWC3 host mode (usb1) on QEMU USB host stack:
@@ -38,3 +47,52 @@ is the qemu-r8q side; docs only, boot track untouched.
 Role per DWC3 instance is a machine property, default
 usb0=gadget (stock), usb1=host. Gadget VID/PID/serial
 come from guest configfs, never invented by bridge.
+
+## Virtual-host bridge protocol
+
+Enable: `-machine r8q,quirks=.../dwc3-virtual-host`
+(compose onto the boot preset) plus a chardev peer:
+
+    -chardev socket,id=usb0,path=/tmp/r8q-usb0.sock,server=on,wait=off
+    -global sm8250-dwc3.chardev=usb0
+
+No chardev or no ATTACH = truthful no-cable core.
+Frames: 16-byte little-endian header + payload:
+magic `R8VH`, version u8=1, op u8, ep u8 (USB endpoint
+address), flags u8, payload length u32 (<= 65536),
+sequence u32 (echoed in replies).
+
+Bridge to QEMU: ATTACH=1 (flags = DSTS speed code
+0 SS, 1 HS, 2 FS; HS recommended), DETACH=2, RESET=3,
+SETUP=4 (8-byte payload), DATA_OUT=5 (OUT ep, payload,
+zero length = status/ZLP), DATA_IN_REQ=6 (IN ep,
+payload u32 wanted, zero = status stage).
+QEMU to bridge: REPLY=0x81 (flags = status, payload =
+IN data), EVENT=0x82 (flags 1 pullup-on, 2 pullup-off;
+sent on connect with current state and on transitions).
+Status: 0 OK, 1 NAK (no TRB; retry), 2 STALL,
+3 NOT_ATTACHED (no cable/pullup down), 4 OVERFLOW,
+5 BAD, 6 QUEUED (OUT held until guest queues a TRB).
+
+Bridge rules: ATTACH after PULLUP_ON (or before; events
+announce when both hold); drive enumeration as a USB
+host (setup, data, status stages; SET_ADDRESS is the
+guest driver's DCFG write, bridge just does the status
+stage); poll IN endpoints, retry on NAK; keep DATA_OUT
+packets <= 16 KiB (held-buffer bound); on reconnect,
+if pullup is on, RESET to re-enumerate. Guest-visible
+semantics: USBRESET+CONNDONE on attach, DISCONNECT on
+detach/peer close, XferComplete/XferNotReady endpoint
+events, TRB HWO/remaining-size writeback, SETSTALL
+honoured, setup clears EP0 stall. Labelled
+simplifications: one host packet completes the TRB(s)
+it touches, OUT before TRB is held (NAK-retry
+equivalent), speed is bridge-chosen, no SOF/link-state
+timing, no isochronous. Vmstate: subsection only under
+the quirk; chardev/partial frame not migrated.
+
+Next proof (host): boot stock to gadget start with the
+quirk composed onto slowhost16, scripted peer
+enumerates (descriptors from guest configfs), then
+bridge daemon to USB-IP: `adb shell` against the adb
+function, Heimdall PIT read against Odin-mode gadget.

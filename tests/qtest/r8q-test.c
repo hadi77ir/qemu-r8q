@@ -15,6 +15,8 @@
  */
 
 #include "qemu/osdep.h"
+#include <sys/socket.h>
+#include <sys/un.h>
 #include "libqtest-single.h"
 #include "block/ufs.h"
 #include "qobject/qdict.h"
@@ -3057,6 +3059,352 @@ static void test_dwc3_gadget_core(void)
     qtest_end();
 }
 
+/* ------------------------------------------------------------------ */
+/* DWC3 virtual-host bridge (dwc3-virtual-host quirk)                  */
+/* ------------------------------------------------------------------ */
+
+/* Bridge frame: 16-byte LE header + payload (USB-SENSORS-KEYS.md). */
+static int vh_sock;
+static uint32_t vh_seq;
+
+static void vh_send(uint8_t op, uint8_t ep, uint8_t flags,
+                    const uint8_t *payload, uint32_t len)
+{
+    uint8_t hdr[16];
+    uint32_t le;
+
+    le = cpu_to_le32(0x48563852U);
+    memcpy(hdr, &le, 4);
+    hdr[4] = 1;
+    hdr[5] = op;
+    hdr[6] = ep;
+    hdr[7] = flags;
+    le = cpu_to_le32(len);
+    memcpy(hdr + 8, &le, 4);
+    le = cpu_to_le32(++vh_seq);
+    memcpy(hdr + 12, &le, 4);
+    g_assert_cmpint(send(vh_sock, hdr, sizeof(hdr), 0), ==,
+                    sizeof(hdr));
+    if (len) {
+        g_assert_cmpint(send(vh_sock, payload, len, 0), ==, len);
+    }
+}
+
+static void vh_recv_exact(uint8_t *buf, uint32_t len)
+{
+    uint32_t got = 0;
+
+    while (got < len) {
+        ssize_t n = recv(vh_sock, buf + got, len - got, 0);
+
+        g_assert_cmpint(n, >, 0);
+        got += n;
+    }
+}
+
+/* Returns flags/status; payload copied to buf (<= 64 KiB). */
+static uint8_t vh_recv(uint8_t *op, uint8_t *buf, uint32_t *len)
+{
+    uint8_t hdr[16];
+    uint32_t le;
+
+    vh_recv_exact(hdr, sizeof(hdr));
+    memcpy(&le, hdr, 4);
+    g_assert_cmphex(le32_to_cpu(le), ==, 0x48563852U);
+    *op = hdr[5];
+    memcpy(&le, hdr + 8, 4);
+    *len = le32_to_cpu(le);
+    g_assert_cmpuint(*len, <=, 65536);
+    if (*len) {
+        vh_recv_exact(buf, *len);
+    }
+    return hdr[7];
+}
+
+static uint8_t vh_cmd(uint8_t op, uint8_t ep, uint8_t flags,
+                      const uint8_t *payload, uint32_t len,
+                      uint8_t *buf, uint32_t *out_len)
+{
+    uint8_t rop;
+    uint8_t status;
+
+    vh_send(op, ep, flags, payload, len);
+    status = vh_recv(&rop, buf, out_len);
+    g_assert_cmpuint(rop, ==, 0x81); /* REPLY */
+    return status;
+}
+
+#define DWC3_BASE 0x0a600000ULL
+static uint32_t vh_ev_pos;
+
+static uint32_t vh_expect_event(void)
+{
+    uint32_t ev;
+
+    g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), >=, 4);
+    ev = readl(SCRATCH + vh_ev_pos);
+    vh_ev_pos += 4;
+    writel(DWC3_BASE + 0xc40c, 4); /* ack */
+    return ev;
+}
+
+static void vh_trb(uint64_t trb, uint64_t buf, uint32_t size,
+                   uint32_t type)
+{
+    writel(trb, (uint32_t)buf);
+    writel(trb + 4, (uint32_t)(buf >> 32));
+    writel(trb + 8, size);
+    writel(trb + 12, BIT(0) | (type << 4)); /* HWO + type */
+}
+
+static void vh_start(uint64_t trb, unsigned phys_ep)
+{
+    uint64_t dep = DWC3_BASE + 0xc800 + phys_ep * 0x10;
+
+    writel(dep + 4, (uint32_t)(trb >> 32)); /* PAR1 */
+    writel(dep + 8, (uint32_t)trb); /* PAR0 */
+    writel(dep + 0xc, 6); /* START_TRANSFER */
+}
+
+static void test_dwc3_virtual_host(void)
+{
+    g_autoptr(GError) err = NULL;
+    g_autofree char *dir = g_dir_make_tmp("r8q-vh-XXXXXX", &err);
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    static uint8_t buf[65536];
+    uint32_t len, ev, i;
+    uint8_t op, status;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    struct timeval tv = { .tv_sec = 5 };
+    /* GET_DESCRIPTOR(device, wLength 64), SET_ADDRESS(5). */
+    static const uint8_t setup_desc[8] =
+        { 0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00 };
+    static const uint8_t setup_addr[8] =
+        { 0x00, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    const uint64_t trb = SCRATCH + 0x1000;
+    const uint64_t xbuf = SCRATCH + 0x2000;
+
+    g_assert_no_error(err);
+    path = g_strdup_printf("%s/usb0.sock", dir);
+    /* Quirk alone implies the gadget core; chardev is the peer. */
+    args = g_strdup_printf(
+        "-machine r8q,quirks=dwc3-virtual-host -m 512M -smp 2 "
+        "-display none -chardev socket,id=usb0,path=%s,server=on,"
+        "wait=off -global sm8250-dwc3.chardev=usb0", path);
+    qtest_start(args);
+    g_assert_cmphex(readl(DWC3_BASE + 0xc120), ==, 0x5533300aU);
+
+    vh_sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    g_assert_cmpint(vh_sock, >=, 0);
+    g_assert_cmpuint(strlen(path), <, sizeof(addr.sun_path));
+    strcpy(addr.sun_path, path);
+    g_assert_cmpint(connect(vh_sock, (struct sockaddr *)&addr,
+                            sizeof(addr)), ==, 0);
+    setsockopt(vh_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    /* Connect reports pullup state: down. */
+    status = vh_recv(&op, buf, &len);
+    g_assert_cmpuint(op, ==, 0x82);
+    g_assert_cmpuint(status, ==, 2); /* PULLUP_OFF */
+
+    /* Gadget bind: event ring, DEVTEN, DALEPENA, pullup. */
+    writel(DWC3_BASE + 0xc400, (uint32_t)SCRATCH);
+    writel(DWC3_BASE + 0xc404, (uint32_t)(SCRATCH >> 32));
+    writel(DWC3_BASE + 0xc408, 4096);
+    writel(DWC3_BASE + 0xc708, BIT(10) | BIT(2) | BIT(1) | BIT(0));
+    writel(DWC3_BASE + 0xc720,
+           BIT(0) | BIT(1) | BIT(6) | BIT(11)); /* ep0, ep3out, ep5in */
+    writel(DWC3_BASE + 0xc700, 1); /* DCFG HS */
+    vh_ev_pos = 0;
+    writel(DWC3_BASE + 0xc704, BIT(31)); /* RUN_STOP */
+    status = vh_recv(&op, buf, &len);
+    g_assert_cmpuint(op, ==, 0x82);
+    g_assert_cmpuint(status, ==, 1); /* PULLUP_ON */
+    /* No cable yet: no events, link SS.Disabled. */
+    g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    g_assert_cmpuint((readl(DWC3_BASE + 0xc70c) >> 18) & 0xf, ==, 4);
+
+    /* Attach at HS: USBRESET then CONNDONE, DSTS HS/U0. */
+    status = vh_cmd(1, 0, 1, NULL, 0, buf, &len);
+    g_assert_cmpuint(status, ==, 0);
+    g_assert_cmphex(vh_expect_event(), ==, 1U << 8);
+    g_assert_cmphex(vh_expect_event(), ==, 2U << 8);
+    ev = readl(DWC3_BASE + 0xc70c);
+    g_assert_cmpuint(ev & 0x7, ==, 1); /* CONNECTSPD HS */
+    g_assert_cmpuint((ev >> 18) & 0xf, ==, 0); /* U0 */
+
+    /* EP0 SETUP into a queued CONTROL_SETUP TRB. */
+    vh_trb(trb, xbuf, 8, 2);
+    vh_start(trb, 0);
+    status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+    g_assert_cmpuint(status, ==, 0);
+    ev = vh_expect_event();
+    g_assert_cmpuint(ev & 1, ==, 1);
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+    g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+    for (i = 0; i < 8; i++) {
+        g_assert_cmpuint(readb(xbuf + i), ==, setup_desc[i]);
+    }
+    g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0); /* HWO */
+    g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0); /* rem */
+
+    /* EP0 data IN: 18-byte descriptor, host asked 64 (short). */
+    for (i = 0; i < 18; i++) {
+        writeb(xbuf + i, 0xa0 + i);
+    }
+    vh_trb(trb, xbuf, 18, 5); /* CONTROL_DATA */
+    vh_start(trb, 1);
+    {
+        uint32_t want = cpu_to_le32(64);
+
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+    }
+    g_assert_cmpuint(status, ==, 0);
+    g_assert_cmpuint(len, ==, 18);
+    g_assert_cmpuint(buf[0], ==, 0xa0);
+    g_assert_cmpuint(buf[17], ==, 0xb1);
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+    g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+
+    /* Status OUT stage (zero length) completes ep0 TRB. */
+    vh_trb(trb, xbuf, 0, 4);
+    vh_start(trb, 0);
+    status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+    g_assert_cmpuint(status, ==, 0);
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+
+    /* No-data control: SET_ADDRESS + status IN. */
+    vh_trb(trb, xbuf, 8, 2);
+    vh_start(trb, 0);
+    status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+    g_assert_cmpuint(status, ==, 0);
+    vh_expect_event();
+    vh_trb(trb, xbuf, 0, 3);
+    vh_start(trb, 1);
+    {
+        uint32_t want = 0;
+
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+    }
+    g_assert_cmpuint(status, ==, 0);
+    g_assert_cmpuint(len, ==, 0);
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+
+    /* Bulk OUT ep3: 100 bytes into a 512 TRB, remaining 412. */
+    for (i = 0; i < 100; i++) {
+        buf[i] = i ^ 0x5a;
+    }
+    vh_trb(trb, xbuf, 512, 1);
+    vh_start(trb, 6);
+    status = vh_cmd(5, 0x03, 0, buf, 100, buf, &len);
+    g_assert_cmpuint(status, ==, 0);
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+    g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 412);
+    for (i = 0; i < 100; i++) {
+        g_assert_cmpuint(readb(xbuf + i), ==, i ^ 0x5a);
+    }
+
+    /* Bulk IN ep5: 1000-byte TRB drained 512 + 488. */
+    for (i = 0; i < 1000; i++) {
+        writeb(xbuf + i, i & 0xff);
+    }
+    vh_trb(trb, xbuf, 1000, 1);
+    vh_start(trb, 11);
+    {
+        uint32_t want = cpu_to_le32(512);
+
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+    }
+    g_assert_cmpuint(status, ==, 0);
+    g_assert_cmpuint(len, ==, 512);
+    g_assert_cmpuint(buf[511], ==, 511 & 0xff);
+    g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0); /* partial */
+    {
+        uint32_t want = cpu_to_le32(512);
+
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+    }
+    g_assert_cmpuint(status, ==, 0);
+    g_assert_cmpuint(len, ==, 488);
+    g_assert_cmpuint(buf[0], ==, 512 & 0xff);
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 11);
+
+    /* IN poll with no TRB: NAK.  OUT with no TRB: held, then
+     * delivered by the next START_TRANSFER. */
+    {
+        uint32_t want = cpu_to_le32(512);
+
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+    }
+    g_assert_cmpuint(status, ==, 1); /* NAK */
+    memcpy(buf, "odin", 4);
+    status = vh_cmd(5, 0x03, 0, buf, 4, buf, &len);
+    g_assert_cmpuint(status, ==, 6); /* QUEUED */
+    vh_trb(trb, xbuf, 512, 1);
+    vh_start(trb, 6);
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+    g_assert_cmpuint(readl(xbuf), ==, 0x6e69646fU); /* "odin" LE */
+
+    /* Stall ep5in: IN poll stalls until CLEARSTALL. */
+    writel(DWC3_BASE + 0xc800 + 11 * 0x10 + 0xc, 4); /* SETSTALL */
+    vh_trb(trb, xbuf, 16, 1);
+    vh_start(trb, 11);
+    {
+        uint32_t want = cpu_to_le32(16);
+
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+    }
+    g_assert_cmpuint(status, ==, 2); /* STALL */
+    writel(DWC3_BASE + 0xc800 + 11 * 0x10 + 0xc, 5); /* CLEARSTALL */
+    {
+        uint32_t want = cpu_to_le32(16);
+
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+    }
+    g_assert_cmpuint(status, ==, 0);
+    g_assert_cmpuint(len, ==, 16);
+    vh_expect_event();
+
+    /* SETUP with no TRB queued: held + XferNotReady, delivered
+     * when the guest queues the setup TRB. */
+    status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+    g_assert_cmpuint(status, ==, 6); /* QUEUED */
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+    g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
+    vh_trb(trb, xbuf, 8, 2);
+    vh_start(trb, 0);
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+    g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+
+    /* Detach: DISCONNECT event, link back to SS.Disabled. */
+    status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
+    g_assert_cmpuint(status, ==, 0);
+    g_assert_cmphex(vh_expect_event(), ==, 0);
+    g_assert_cmpuint((readl(DWC3_BASE + 0xc70c) >> 18) & 0xf, ==, 4);
+    close(vh_sock);
+    qtest_end();
+
+    /* Negative: quirk without a chardev peer is the no-cable
+     * core: pullup succeeds, no events are generated. */
+    qtest_start("-machine r8q,quirks=dwc3-virtual-host "
+                "-m 512M -smp 2 -display none");
+    writel(DWC3_BASE + 0xc400, (uint32_t)SCRATCH);
+    writel(DWC3_BASE + 0xc408, 4096);
+    writel(DWC3_BASE + 0xc708, BIT(2) | BIT(1) | BIT(0));
+    writel(DWC3_BASE + 0xc704, BIT(31));
+    g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    g_assert_cmpuint((readl(DWC3_BASE + 0xc70c) >> 18) & 0xf, ==, 4);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3110,5 +3458,7 @@ int main(int argc, char **argv)
                    test_timer_ram_batch);
     qtest_add_func("/r8q/dwc3-gadget-core",
                    test_dwc3_gadget_core);
+    qtest_add_func("/r8q/dwc3-virtual-host",
+                   test_dwc3_virtual_host);
     return g_test_run();
 }

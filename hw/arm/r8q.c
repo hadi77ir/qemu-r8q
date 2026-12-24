@@ -151,6 +151,11 @@ static const QuirkInfo r8q_quirks[] = {
       "DWC3 usb0 device-mode core model (identity, event "
       "ring, EP commands, pullup; no host peer, so no "
       "enumeration) instead of the unimplemented stub" },
+    { "dwc3-virtual-host", "soc:sm8250", "dwc3-gadget",
+      "virtual USB host peer for DWC3 usb0 over chardev "
+      "bridge (implies dwc3-gadget-core): connect/reset/"
+      "setup events, EP0+bulk TRB DMA; opt-in only, in no "
+      "preset, so stock/snapshot quirk sets are unchanged" },
     { "ack-window", "soc:sm8250", "ack-window",
       "UNMIGRATED: ACK regfile windows with modelled bits" },
     { "aop-dalcfg-blob", "soc:sm8250", "aop-stub",

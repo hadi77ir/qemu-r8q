@@ -3478,3 +3478,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     stub), camera FAIL (provider SIGSEGV, no CCI/ISP);
     PCIe/GLINK/QUP-TLMM/DWC3 transports missing. GSI paused.
     Next: live run logcat/dumpsys probes, model transports.
+98. DWC3 gadget core + virtual-host bridge; host outage.
+    dwc3-gadget-core quirk (90e3e1262b): identity, event
+    ring SPI 0x85, DEPCMD/DGCMD completion, pullup truthful
+    no-cable; qtest 38/38. resume98-dwc3.log bind verdict
+    unread: EliteDesk down (outage), SSH banner timeout
+    2026-12-24; check on return before claiming bind.
+    dwc3-virtual-host quirk (no preset, vmstate subsection
+    only under quirk): chardev peer protocol R8VH,
+    attach/reset/setup, EP0 + bulk TRB DMA, stall/NAK/held
+    OUT, DISCONNECT; qtest 39/39 + migration round-trip.
+    Next on host return: composed slowhost16/virtual-host
+    stock boot, enumerate configfs mtp,adb, adb shell,
+    Odin PIT read-only proof.
+99. Voice Stage0 + camera Phase0 (local, host down).
+    Voice: SDX55M is PCIe2 (1c10000, conf 64100000) + MHI
+    QMI0/1/IPCR/RMNET + QRTR net-id3 + IPA3 + ADSP
+    AUDIO_VOICE_0; current stub misplaced at PCIe1.
+    Order: fix stub/esoc, PCIe2 RC, MHI rings, modem
+    simulator QMI/QRTR synthetic SIM, IPA/rmnet, ADSP
+    voice, IMS. Gate: ISehRadio registers, ril survives.
+    Camera: island 0ac00000-0acfffff + CAMCC ad00000
+    invisible in catch-all; Phase0 R8Q_MMIO_TRACE=cam
+    hook design, then CCI queue + sensor/EEPROM slaves,
+    TLMM subset, CSIPHY, CPAS/CDM, IFE/CSID synthetic
+    frame. SIGSEGV PC owed on shell surface.

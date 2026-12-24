@@ -27,6 +27,7 @@
 #include "crypto/hash.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
+#include "chardev/char-fe.h"
 #include "hw/virtio/virtio-mmio.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -5030,11 +5031,12 @@ static const TypeInfo sm8250_ack_info = {
  * values satisfying the driver's probe/bind paths, including
  * the stock conn_gadget ep5in/ep3out allocation.
  *
- * No host peer is modelled: pullup succeeds, transfers stay
- * active, and no connect/reset/setup events are generated.
- * That is the truthful no-cable state; enumeration needs the
- * virtual-host bridge (contrib/r8q/USB-SENSORS-KEYS.md).
- * Host (xHCI) mode registers are a plain regfile.
+ * No host peer is modelled under dwc3-gadget-core alone:
+ * pullup succeeds, transfers stay active, and no
+ * connect/reset/setup events are generated.  That is the
+ * truthful no-cable state.  The dwc3-virtual-host quirk
+ * (below) adds the virtual cable/host peer.  Host (xHCI)
+ * mode registers are a plain regfile.
  */
 #define TYPE_SM8250_DWC3 "sm8250-dwc3"
 OBJECT_DECLARE_SIMPLE_TYPE(Sm8250Dwc3State, SM8250_DWC3)
@@ -5044,10 +5046,40 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sm8250Dwc3State, SM8250_DWC3)
 #define DWC3_QSCRATCH_SIZE 0x800
 #define DWC3_NUM_EPS       32
 
+/*
+ * Virtual-host bridge (dwc3-virtual-host quirk, implies the
+ * gadget core): a packet-level USB host peer on a chardev
+ * (e.g. -chardev socket,id=usb0,path=...,server=on,wait=off
+ * -global sm8250-dwc3.chardev=usb0), so a bridge daemon can
+ * enumerate the guest gadget and carry bulk traffic for
+ * adb/mtp/Odin.  Protocol: contrib/r8q/USB-SENSORS-KEYS.md.
+ * Without the quirk, or with no peer attached, behaviour is
+ * exactly the no-cable core above.  Labelled simplifications
+ * (not silicon): one host packet completes the TRB(s) it
+ * touches, OUT data arriving before a TRB is queued is held
+ * (NAK-retry equivalent, bounded per endpoint), IN polls
+ * with no TRB queued reply NAK for the bridge to retry, and
+ * the negotiated speed is the bridge's choice (HS default),
+ * not a PHY measurement.
+ */
+#define DWC3_VH_PEND_SIZE 16384
+#define DWC3_VH_MAX_PAYLOAD 65536
+
+typedef struct Sm8250Dwc3VhEp {
+    uint64_t trb_addr; /* current TRB in guest DMA */
+    uint32_t trb_off; /* bytes consumed in current TRB */
+    uint32_t pend_len; /* held OUT bytes, no TRB yet */
+    uint8_t active;
+    uint8_t stalled;
+    uint8_t pend_setup;
+    uint8_t pend[DWC3_VH_PEND_SIZE];
+} Sm8250Dwc3VhEp;
+
 struct Sm8250Dwc3State {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
     qemu_irq irq;
+    CharFrontend chr;
     uint32_t regs[DWC3_REG_SIZE / 4];
     uint32_t qscratch[DWC3_QSCRATCH_SIZE / 4];
     uint32_t ep_par[DWC3_NUM_EPS * 3];
@@ -5055,6 +5087,15 @@ struct Sm8250Dwc3State {
     uint32_t ep_active;
     uint32_t gevnt_count;
     uint32_t gevnt_pos;
+    /* Virtual-host state; vmstate subsection, quirk only. */
+    bool vh_enabled;
+    bool vh_connected;
+    uint8_t vh_attached;
+    uint8_t vh_announced; /* mask of device events sent */
+    uint8_t vh_speed; /* DSTS CONNECTSPD code */
+    Sm8250Dwc3VhEp vh_ep[DWC3_NUM_EPS];
+    uint8_t vh_rx[16 + DWC3_VH_MAX_PAYLOAD];
+    uint32_t vh_rx_len;
 };
 
 enum {
@@ -5101,6 +5142,21 @@ enum {
 #define DWC3_DEPCMD_SETTRANSFRESOURCE 2
 #define DWC3_DEPCMD_GETEPSTATE    3
 #define DWC3_QSCRATCH_PWR_EVNT_STAT 0x58
+/* Device events (DEVTEN bit == event type), mainline core.h. */
+#define DWC3_DEVT_DISCONNECT 0
+#define DWC3_DEVT_USBRESET   1
+#define DWC3_DEVT_CONNDONE   2
+/* Endpoint events. */
+#define DWC3_DEPEVT_XFERCOMPLETE 1
+#define DWC3_DEPEVT_XFERNOTREADY 3
+#define DWC3_DEPEVT_STATUS_CONTROL_DATA 0
+/* TRB ctrl bits/types (mainline core.h). */
+#define DWC3_TRB_HWO  BIT(0)
+#define DWC3_TRB_CHN  BIT(2)
+#define DWC3_TRB_TYPE(ctrl) (((ctrl) >> 4) & 0xf)
+#define DWC3_TRB_LINK 8
+#define DWC3_DSTS_CONNECTSPD_MASK 0x7
+#define DWC3_DSTS_SPEED_HS 1
 
 static void sm8250_dwc3_update_irq(Sm8250Dwc3State *s)
 {
@@ -5126,12 +5182,504 @@ static void sm8250_dwc3_push_event(Sm8250Dwc3State *s, uint32_t event)
     sm8250_dwc3_update_irq(s);
 }
 
+/* Virtual-host bridge protocol (see USB-SENSORS-KEYS.md). */
+enum {
+    VH_OP_ATTACH = 1, /* flags = DSTS speed code */
+    VH_OP_DETACH = 2,
+    VH_OP_RESET = 3,
+    VH_OP_SETUP = 4, /* payload: 8-byte setup packet */
+    VH_OP_DATA_OUT = 5, /* ep = USB OUT address, payload data */
+    VH_OP_DATA_IN_REQ = 6, /* ep = USB IN address, payload u32 wanted */
+    VH_OP_REPLY = 0x81, /* flags = status, payload = IN data */
+    VH_OP_EVENT = 0x82, /* flags = VH_EV_* */
+};
+enum {
+    VH_OK = 0,
+    VH_NAK = 1, /* no TRB queued; bridge retries */
+    VH_STALL = 2,
+    VH_NOT_ATTACHED = 3, /* no cable or guest pullup down */
+    VH_OVERFLOW = 4,
+    VH_BAD = 5,
+    VH_QUEUED = 6, /* held until the guest queues a TRB */
+};
+enum { VH_EV_PULLUP_ON = 1, VH_EV_PULLUP_OFF = 2 };
+#define VH_MAGIC 0x48563852U /* "R8VH" little-endian */
+#define VH_VERSION 1
+#define VH_HDR_SIZE 16
+
+static bool sm8250_dwc3_vh_run_stop(Sm8250Dwc3State *s)
+{
+    return s->regs[DWC3_DCTL / 4] & DWC3_DCTL_RUN_STOP;
+}
+
+static void sm8250_dwc3_vh_send(Sm8250Dwc3State *s, uint8_t op,
+                                uint8_t ep, uint8_t flags,
+                                uint32_t seq, const uint8_t *payload,
+                                uint32_t len)
+{
+    uint8_t hdr[VH_HDR_SIZE];
+    uint32_t le;
+
+    if (!s->vh_connected) {
+        return;
+    }
+    le = cpu_to_le32(VH_MAGIC);
+    memcpy(hdr, &le, 4);
+    hdr[4] = VH_VERSION;
+    hdr[5] = op;
+    hdr[6] = ep;
+    hdr[7] = flags;
+    le = cpu_to_le32(len);
+    memcpy(hdr + 8, &le, 4);
+    le = cpu_to_le32(seq);
+    memcpy(hdr + 12, &le, 4);
+    qemu_chr_fe_write_all(&s->chr, hdr, VH_HDR_SIZE);
+    if (len) {
+        qemu_chr_fe_write_all(&s->chr, payload, len);
+    }
+}
+
+static void sm8250_dwc3_vh_push_dev_event(Sm8250Dwc3State *s,
+                                          unsigned devt)
+{
+    if (s->regs[DWC3_DEVTEN / 4] & BIT(devt)) {
+        sm8250_dwc3_push_event(s, devt << 8);
+    }
+}
+
+static void sm8250_dwc3_vh_push_ep_event(Sm8250Dwc3State *s,
+                                         unsigned ep, unsigned ev,
+                                         unsigned status)
+{
+    sm8250_dwc3_push_event(s, 1U | (ep << 1) | (ev << 6) |
+                           (status << 12) | ((ep + 1) << 16));
+}
+
+static void sm8250_dwc3_vh_clear_transfers(Sm8250Dwc3State *s)
+{
+    memset(s->vh_ep, 0, sizeof(s->vh_ep));
+    s->ep_active = 0;
+}
+
+static void sm8250_dwc3_vh_maybe_announce(Sm8250Dwc3State *s)
+{
+    static const unsigned evts[2] = {
+        DWC3_DEVT_USBRESET, DWC3_DEVT_CONNDONE
+    };
+    int i;
+
+    if (!s->vh_enabled || !s->vh_attached ||
+        !sm8250_dwc3_vh_run_stop(s)) {
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        if (!(s->vh_announced & BIT(evts[i])) &&
+            (s->regs[DWC3_DEVTEN / 4] & BIT(evts[i]))) {
+            sm8250_dwc3_push_event(s, evts[i] << 8);
+            s->vh_announced |= BIT(evts[i]);
+        }
+    }
+}
+
+static void sm8250_dwc3_vh_detach(Sm8250Dwc3State *s)
+{
+    if (s->vh_attached && s->vh_announced &&
+        sm8250_dwc3_vh_run_stop(s)) {
+        sm8250_dwc3_vh_push_dev_event(s, DWC3_DEVT_DISCONNECT);
+    }
+    s->vh_attached = 0;
+    s->vh_announced = 0;
+    sm8250_dwc3_vh_clear_transfers(s);
+}
+
+typedef struct {
+    uint64_t buf;
+    uint32_t size;
+    uint32_t ctrl;
+} Sm8250Dwc3Trb;
+
+static bool sm8250_dwc3_vh_trb_load(Sm8250Dwc3State *s,
+                                    unsigned ep,
+                                    Sm8250Dwc3Trb *trb)
+{
+    Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
+    int hops;
+
+    for (hops = 0; hops < 8; hops++) {
+        uint32_t raw[4];
+
+        if (!e->active || !e->trb_addr) {
+            return false;
+        }
+        physical_memory_read(e->trb_addr, raw, sizeof(raw));
+        trb->buf = le32_to_cpu(raw[0]) |
+                   ((uint64_t)le32_to_cpu(raw[1]) << 32);
+        trb->size = le32_to_cpu(raw[2]) & 0xffffffU;
+        trb->ctrl = le32_to_cpu(raw[3]);
+        if (!(trb->ctrl & DWC3_TRB_HWO)) {
+            e->active = 0;
+            s->ep_active &= ~BIT(ep);
+            return false;
+        }
+        if (DWC3_TRB_TYPE(trb->ctrl) != DWC3_TRB_LINK) {
+            return true;
+        }
+        e->trb_addr = trb->buf;
+        e->trb_off = 0;
+    }
+    return false;
+}
+
+/* Clear HWO, report remaining bytes, advance along the chain. */
+static void sm8250_dwc3_vh_trb_complete(Sm8250Dwc3State *s,
+                                        unsigned ep,
+                                        const Sm8250Dwc3Trb *trb,
+                                        uint32_t remaining)
+{
+    Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
+    uint32_t raw[2] = {
+        cpu_to_le32(remaining),
+        cpu_to_le32(trb->ctrl & ~DWC3_TRB_HWO),
+    };
+
+    physical_memory_write(e->trb_addr + 8, raw, sizeof(raw));
+    if (trb->ctrl & DWC3_TRB_CHN) {
+        e->trb_addr += 16;
+        e->trb_off = 0;
+    } else {
+        e->active = 0;
+        s->ep_active &= ~BIT(ep);
+    }
+}
+
+static bool sm8250_dwc3_vh_pend(Sm8250Dwc3State *s, unsigned ep,
+                                const uint8_t *data, uint32_t len,
+                                bool setup)
+{
+    Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
+
+    if (setup) {
+        if (len > DWC3_VH_PEND_SIZE) {
+            return false;
+        }
+        memcpy(e->pend, data, len);
+        e->pend_len = len;
+        e->pend_setup = 1;
+        return true;
+    }
+    if (e->pend_setup || len > DWC3_VH_PEND_SIZE - e->pend_len) {
+        return false;
+    }
+    memcpy(e->pend + e->pend_len, data, len);
+    e->pend_len += len;
+    return true;
+}
+
+static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
+                                          unsigned ep,
+                                          const uint8_t *data,
+                                          uint32_t len, bool setup)
+{
+    Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
+    Sm8250Dwc3Trb trb;
+    bool completed = false;
+    uint32_t done = 0;
+
+    if (e->stalled && !setup) {
+        return VH_STALL;
+    }
+    if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
+        if (!setup && e->pend_setup) {
+            return VH_NAK; /* setup held; data stage must wait */
+        }
+        if (!sm8250_dwc3_vh_pend(s, ep, data, len, setup)) {
+            return VH_OVERFLOW;
+        }
+        if (setup) {
+            sm8250_dwc3_vh_push_ep_event(
+                s, ep, DWC3_DEPEVT_XFERNOTREADY,
+                DWC3_DEPEVT_STATUS_CONTROL_DATA);
+        }
+        return VH_QUEUED;
+    }
+    for (;;) {
+        uint32_t cap = trb.size > e->trb_off ?
+                       trb.size - e->trb_off : 0;
+        uint32_t take = MIN(cap, len - done);
+
+        if (take) {
+            physical_memory_write(trb.buf + e->trb_off,
+                                  data + done, take);
+        }
+        e->trb_off += take;
+        done += take;
+        sm8250_dwc3_vh_trb_complete(s, ep, &trb, cap - take);
+        completed = true;
+        if (done >= len ||
+            !sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
+            break;
+        }
+    }
+    if (completed) {
+        sm8250_dwc3_vh_push_ep_event(s, ep,
+                                     DWC3_DEPEVT_XFERCOMPLETE, 0);
+    }
+    if (done < len) {
+        /* Packet outran the TRB chain; hold the remainder. */
+        return sm8250_dwc3_vh_pend(s, ep, data + done, len - done,
+                                   false) ? VH_QUEUED : VH_OVERFLOW;
+    }
+    return VH_OK;
+}
+
+static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
+                                         unsigned ep, uint32_t wanted,
+                                         uint8_t *out,
+                                         uint32_t *out_len)
+{
+    Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
+    Sm8250Dwc3Trb trb;
+    bool completed = false;
+
+    *out_len = 0;
+    if (e->stalled) {
+        return VH_STALL;
+    }
+    if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
+        return VH_NAK;
+    }
+    if (!wanted) { /* status stage */
+        uint32_t cap = trb.size > e->trb_off ?
+                       trb.size - e->trb_off : 0;
+
+        sm8250_dwc3_vh_trb_complete(s, ep, &trb, cap);
+        sm8250_dwc3_vh_push_ep_event(s, ep,
+                                     DWC3_DEPEVT_XFERCOMPLETE, 0);
+        return VH_OK;
+    }
+    while (*out_len < wanted) {
+        uint32_t cap = trb.size > e->trb_off ?
+                       trb.size - e->trb_off : 0;
+        uint32_t take = MIN(cap, wanted - *out_len);
+
+        if (take) {
+            physical_memory_read(trb.buf + e->trb_off,
+                                 out + *out_len, take);
+        }
+        e->trb_off += take;
+        *out_len += take;
+        if (e->trb_off < trb.size) {
+            break; /* partial TRB; offset persists */
+        }
+        sm8250_dwc3_vh_trb_complete(s, ep, &trb, 0);
+        completed = true;
+        if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
+            break;
+        }
+    }
+    if (completed) {
+        sm8250_dwc3_vh_push_ep_event(s, ep,
+                                     DWC3_DEPEVT_XFERCOMPLETE, 0);
+    }
+    return VH_OK;
+}
+
+/* START_TRANSFER/UPDATETRANSFER: adopt TRB chain, drain held OUT. */
+static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
+                                 uint64_t trb_addr)
+{
+    Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
+
+    if (!(e->active && e->trb_addr == trb_addr && e->trb_off)) {
+        e->trb_addr = trb_addr;
+        e->trb_off = 0;
+    }
+    e->active = 1;
+    s->ep_active |= BIT(ep);
+    if (e->pend_len) {
+        uint32_t len = e->pend_len;
+        bool setup = e->pend_setup;
+        uint8_t *tmp = g_malloc(len);
+
+        memcpy(tmp, e->pend, len);
+        e->pend_len = 0;
+        e->pend_setup = 0;
+        sm8250_dwc3_vh_deliver_out(s, ep, tmp, len, setup);
+        g_free(tmp);
+    }
+}
+
+static bool sm8250_dwc3_vh_phys(uint8_t epaddr, unsigned *phys)
+{
+    unsigned epnum = epaddr & 0x7f;
+
+    if (epnum > 15) {
+        return false;
+    }
+    *phys = epnum * 2 + ((epaddr & 0x80) ? 1 : 0);
+    return true;
+}
+
+static void sm8250_dwc3_vh_dispatch(Sm8250Dwc3State *s, uint8_t op,
+                                    uint8_t epaddr, uint8_t flags,
+                                    uint32_t seq,
+                                    const uint8_t *payload,
+                                    uint32_t len)
+{
+    uint8_t status = VH_OK;
+    unsigned phys = 0;
+    bool ep_ok = sm8250_dwc3_vh_phys(epaddr, &phys);
+    bool live = s->vh_attached && sm8250_dwc3_vh_run_stop(s);
+
+    switch (op) {
+    case VH_OP_ATTACH:
+        if (flags > 2) {
+            status = VH_BAD;
+            break;
+        }
+        sm8250_dwc3_vh_clear_transfers(s);
+        s->vh_attached = 1;
+        s->vh_speed = flags;
+        s->vh_announced = 0;
+        sm8250_dwc3_vh_maybe_announce(s);
+        break;
+    case VH_OP_DETACH:
+        sm8250_dwc3_vh_detach(s);
+        break;
+    case VH_OP_RESET:
+        if (!s->vh_attached) {
+            status = VH_NOT_ATTACHED;
+            break;
+        }
+        sm8250_dwc3_vh_clear_transfers(s);
+        s->vh_announced = 0;
+        sm8250_dwc3_vh_maybe_announce(s);
+        break;
+    case VH_OP_SETUP:
+        if (!live) {
+            status = VH_NOT_ATTACHED;
+        } else if (len != 8) {
+            status = VH_BAD;
+        } else {
+            s->vh_ep[0].stalled = 0;
+            s->vh_ep[1].stalled = 0;
+            status = sm8250_dwc3_vh_deliver_out(s, 0, payload, 8,
+                                                true);
+        }
+        break;
+    case VH_OP_DATA_OUT:
+        if (!live) {
+            status = VH_NOT_ATTACHED;
+        } else if (!ep_ok || (epaddr & 0x80)) {
+            status = VH_BAD;
+        } else {
+            status = sm8250_dwc3_vh_deliver_out(s, phys, payload,
+                                                len, false);
+        }
+        break;
+    case VH_OP_DATA_IN_REQ: {
+        uint32_t wanted, out_len = 0;
+        uint8_t *buf;
+
+        if (!live) {
+            status = VH_NOT_ATTACHED;
+            break;
+        }
+        if (!ep_ok || !(epaddr & 0x80) || len != 4) {
+            status = VH_BAD;
+            break;
+        }
+        memcpy(&wanted, payload, 4);
+        wanted = le32_to_cpu(wanted);
+        if (wanted > DWC3_VH_MAX_PAYLOAD) {
+            status = VH_BAD;
+            break;
+        }
+        buf = g_malloc(DWC3_VH_MAX_PAYLOAD);
+        status = sm8250_dwc3_vh_deliver_in(s, phys, wanted, buf,
+                                           &out_len);
+        sm8250_dwc3_vh_send(s, VH_OP_REPLY, epaddr, status, seq,
+                            buf, out_len);
+        g_free(buf);
+        return;
+    }
+    default:
+        status = VH_BAD;
+        break;
+    }
+    sm8250_dwc3_vh_send(s, VH_OP_REPLY, epaddr, status, seq,
+                        NULL, 0);
+}
+
+static int sm8250_dwc3_vh_can_read(void *opaque)
+{
+    Sm8250Dwc3State *s = opaque;
+
+    return sizeof(s->vh_rx) - s->vh_rx_len;
+}
+
+static void sm8250_dwc3_vh_read(void *opaque, const uint8_t *buf,
+                                int size)
+{
+    Sm8250Dwc3State *s = opaque;
+
+    memcpy(s->vh_rx + s->vh_rx_len, buf, size);
+    s->vh_rx_len += size;
+    while (s->vh_rx_len >= VH_HDR_SIZE) {
+        uint32_t magic, len, seq;
+
+        memcpy(&magic, s->vh_rx, 4);
+        memcpy(&len, s->vh_rx + 8, 4);
+        memcpy(&seq, s->vh_rx + 12, 4);
+        magic = le32_to_cpu(magic);
+        len = le32_to_cpu(len);
+        seq = le32_to_cpu(seq);
+        if (magic != VH_MAGIC || s->vh_rx[4] != VH_VERSION ||
+            len > DWC3_VH_MAX_PAYLOAD) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sm8250-dwc3: bad virtual-host frame\n");
+            s->vh_rx_len = 0;
+            return;
+        }
+        if (s->vh_rx_len < VH_HDR_SIZE + len) {
+            break;
+        }
+        sm8250_dwc3_vh_dispatch(s, s->vh_rx[5], s->vh_rx[6],
+                                s->vh_rx[7], seq,
+                                s->vh_rx + VH_HDR_SIZE, len);
+        s->vh_rx_len -= VH_HDR_SIZE + len;
+        memmove(s->vh_rx, s->vh_rx + VH_HDR_SIZE + len,
+                s->vh_rx_len);
+    }
+}
+
+static void sm8250_dwc3_vh_chr_event(void *opaque,
+                                     QEMUChrEvent event)
+{
+    Sm8250Dwc3State *s = opaque;
+
+    if (event == CHR_EVENT_OPENED) {
+        s->vh_connected = true;
+        sm8250_dwc3_vh_send(s, VH_OP_EVENT, 0,
+                            sm8250_dwc3_vh_run_stop(s) ?
+                            VH_EV_PULLUP_ON : VH_EV_PULLUP_OFF,
+                            0, NULL, 0);
+    } else if (event == CHR_EVENT_CLOSED) {
+        s->vh_connected = false;
+        s->vh_rx_len = 0;
+        sm8250_dwc3_vh_detach(s); /* cable yanked */
+    }
+}
+
 static void sm8250_dwc3_device_reset(Sm8250Dwc3State *s)
 {
     s->regs[DWC3_DCTL / 4] = 0;
     s->regs[DWC3_DALEPENA / 4] = 0;
     s->regs[DWC3_DEVTEN / 4] = 0;
     s->ep_active = 0;
+    /* Cable stays attached; enumeration restarts at pullup. */
+    s->vh_announced = 0;
+    sm8250_dwc3_vh_clear_transfers(s);
     memset(s->ep_cmd, 0, sizeof(s->ep_cmd));
     s->gevnt_count = 0;
     s->gevnt_pos = 0;
@@ -5163,12 +5711,21 @@ static uint64_t sm8250_dwc3_read(void *opaque, hwaddr offset,
         /* CURMOD: 0 device, 1 host, from GCTL PRTCAP. */
         return ((s->regs[DWC3_GCTL / 4] & DWC3_GCTL_PRTCAP_MASK) ==
                 (1U << 12)) ? 1 : 0;
-    case DWC3_DSTS:
-        /* Ready, RX empty, SS.Disabled (no peer), halt tracks RUN_STOP. */
+    case DWC3_DSTS: {
+        /*
+         * Ready, RX empty, halt tracks RUN_STOP.  Link state:
+         * SS.Disabled with no peer; U0 at the bridge-chosen
+         * speed while a virtual host is attached and pulled up.
+         */
+        bool live = s->vh_enabled && s->vh_attached &&
+                    sm8250_dwc3_vh_run_stop(s);
+
         return DWC3_DSTS_DCNRD | DWC3_DSTS_RXFIFOEMPTY |
-               DWC3_DSTS_SS_DIS |
-               ((s->regs[DWC3_DCTL / 4] & DWC3_DCTL_RUN_STOP) ?
+               (live ? (s->vh_speed & DWC3_DSTS_CONNECTSPD_MASK)
+                     : DWC3_DSTS_SS_DIS) |
+               (sm8250_dwc3_vh_run_stop(s) ?
                 0 : DWC3_DSTS_DEVCTRLHLT);
+    }
     case DWC3_GEVNTCOUNT:
         return s->gevnt_count;
     default:
@@ -5204,6 +5761,7 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
     switch (cmd) {
     case DWC3_DEPCMD_DEPSTARTCFG:
         s->ep_active = 0;
+        sm8250_dwc3_vh_clear_transfers(s);
         break;
     case DWC3_DEPCMD_SETTRANSFRESOURCE:
         /* Unique resource index per physical endpoint. */
@@ -5213,16 +5771,34 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
         s->ep_par[ep * 3] = 0;
         break;
     case DWC3_DEPCMD_STARTTRANSFER:
-        /* No host peer: the transfer stays active. */
-        s->ep_active |= BIT(ep);
+        if (s->vh_enabled) {
+            /* PAR0/PAR1 carry the TRB DMA address. */
+            sm8250_dwc3_vh_start(s, ep,
+                s->ep_par[ep * 3 + 2] |
+                ((uint64_t)s->ep_par[ep * 3 + 1] << 32));
+        } else {
+            /* No host peer: the transfer stays active. */
+            s->ep_active |= BIT(ep);
+        }
         break;
     case DWC3_DEPCMD_ENDTRANSFER:
         s->ep_active &= ~BIT(ep);
+        s->vh_ep[ep].active = 0;
+        break;
+    case 4: /* SETSTALL */
+        s->vh_ep[ep].stalled = 1;
+        break;
+    case 5: /* CLEARSTALL */
+        s->vh_ep[ep].stalled = 0;
+        break;
+    case 7: /* UPDATETRANSFER */
+        if (s->vh_enabled && !s->vh_ep[ep].active) {
+            sm8250_dwc3_vh_start(s, ep,
+                s->ep_par[ep * 3 + 2] |
+                ((uint64_t)s->ep_par[ep * 3 + 1] << 32));
+        }
         break;
     case 1: /* SETEPCONFIG */
-    case 4: /* SETSTALL */
-    case 5: /* CLEARSTALL */
-    case 7: /* UPDATETRANSFER */
         break;
     default:
         status = 1;
@@ -5262,12 +5838,35 @@ static void sm8250_dwc3_write(void *opaque, hwaddr offset,
     case DWC3_GUSB3PIPECTL:
         s->regs[offset / 4] = v & ~DWC3_PHYSOFTRST;
         return;
-    case DWC3_DCTL:
+    case DWC3_DCTL: {
+        bool was_run = sm8250_dwc3_vh_run_stop(s);
+
         s->regs[offset / 4] = v & ~DWC3_DCTL_CSFTRST;
         if (v & DWC3_DCTL_CSFTRST) {
             s->regs[offset / 4] &= ~DWC3_DCTL_RUN_STOP;
             s->ep_active = 0;
+            s->vh_announced = 0;
+            sm8250_dwc3_vh_clear_transfers(s);
         }
+        if (s->vh_enabled &&
+            was_run != sm8250_dwc3_vh_run_stop(s)) {
+            if (sm8250_dwc3_vh_run_stop(s)) {
+                sm8250_dwc3_vh_send(s, VH_OP_EVENT, 0,
+                                    VH_EV_PULLUP_ON, 0, NULL, 0);
+                sm8250_dwc3_vh_maybe_announce(s);
+            } else {
+                /* Cable stays; re-pullup re-enumerates. */
+                s->vh_announced = 0;
+                sm8250_dwc3_vh_clear_transfers(s);
+                sm8250_dwc3_vh_send(s, VH_OP_EVENT, 0,
+                                    VH_EV_PULLUP_OFF, 0, NULL, 0);
+            }
+        }
+        return;
+    }
+    case DWC3_DEVTEN:
+        s->regs[offset / 4] = v;
+        sm8250_dwc3_vh_maybe_announce(s);
         return;
     case DWC3_GEVNTADRLO:
         s->regs[offset / 4] = v;
@@ -5346,6 +5945,10 @@ static void sm8250_dwc3_reset(DeviceState *dev)
     s->ep_active = 0;
     s->gevnt_count = 0;
     s->gevnt_pos = 0;
+    /* Cable stays attached across guest reset; transfers die. */
+    s->vh_announced = 0;
+    sm8250_dwc3_vh_clear_transfers(s);
+    s->vh_rx_len = 0;
     /* PRTCAP OTG at reset; EP0 FIFO depths for TX resize. */
     s->regs[DWC3_GCTL / 4] = 3U << 12;
     s->regs[DWC3_GTXFIFOSIZ / 4] = 0x200;
@@ -5358,6 +5961,51 @@ static int sm8250_dwc3_post_load(void *opaque, int version_id)
     sm8250_dwc3_update_irq(opaque);
     return 0;
 }
+
+/*
+ * Virtual-host state rides a subsection present only under
+ * dwc3-virtual-host, so gadget-core snapshots keep the exact
+ * v1 stream and older snapshots load unchanged.  The chardev
+ * connection and partial bridge frame are not migrated; a
+ * reconnecting bridge re-RESETs if the guest is pulled up.
+ */
+static bool sm8250_dwc3_vh_needed(void *opaque)
+{
+    return ((Sm8250Dwc3State *)opaque)->vh_enabled;
+}
+
+static const VMStateDescription vmstate_sm8250_dwc3_vh_ep = {
+    .name = "sm8250-dwc3/vh-ep",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(trb_addr, Sm8250Dwc3VhEp),
+        VMSTATE_UINT32(trb_off, Sm8250Dwc3VhEp),
+        VMSTATE_UINT32(pend_len, Sm8250Dwc3VhEp),
+        VMSTATE_UINT8(active, Sm8250Dwc3VhEp),
+        VMSTATE_UINT8(stalled, Sm8250Dwc3VhEp),
+        VMSTATE_UINT8(pend_setup, Sm8250Dwc3VhEp),
+        VMSTATE_UINT8_ARRAY(pend, Sm8250Dwc3VhEp,
+                            DWC3_VH_PEND_SIZE),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription vmstate_sm8250_dwc3_vh = {
+    .name = "sm8250-dwc3/virtual-host",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sm8250_dwc3_vh_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(vh_attached, Sm8250Dwc3State),
+        VMSTATE_UINT8(vh_announced, Sm8250Dwc3State),
+        VMSTATE_UINT8(vh_speed, Sm8250Dwc3State),
+        VMSTATE_STRUCT_ARRAY(vh_ep, Sm8250Dwc3State, DWC3_NUM_EPS,
+                             1, vmstate_sm8250_dwc3_vh_ep,
+                             Sm8250Dwc3VhEp),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_sm8250_dwc3 = {
     .name = TYPE_SM8250_DWC3,
@@ -5376,6 +6024,10 @@ static const VMStateDescription vmstate_sm8250_dwc3 = {
         VMSTATE_UINT32(gevnt_count, Sm8250Dwc3State),
         VMSTATE_UINT32(gevnt_pos, Sm8250Dwc3State),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription *const []) {
+        &vmstate_sm8250_dwc3_vh,
+        NULL
     }
 };
 
@@ -5383,11 +6035,29 @@ static void sm8250_dwc3_realize(DeviceState *dev, Error **errp)
 {
     Sm8250Dwc3State *s = SM8250_DWC3(dev);
 
+    s->vh_enabled = quirks_enabled("dwc3-virtual-host");
+    s->vh_speed = DWC3_DSTS_SPEED_HS;
     memory_region_init_io(&s->iomem, OBJECT(dev), &sm8250_dwc3_ops,
                           s, "sm8250-usb0-dwc3", 0x100000);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
+    if (s->vh_enabled) {
+        /* Handlers even with no backend yet: late connects. */
+        qemu_chr_fe_set_handlers(&s->chr,
+                                 sm8250_dwc3_vh_can_read,
+                                 sm8250_dwc3_vh_read,
+                                 sm8250_dwc3_vh_chr_event,
+                                 NULL, s, NULL, true);
+    } else if (qemu_chr_fe_backend_connected(&s->chr)) {
+        error_report("sm8250-dwc3: chardev set but "
+                     "dwc3-virtual-host quirk off; "
+                     "bridge peer ignored");
+    }
 }
+
+static const Property sm8250_dwc3_properties[] = {
+    DEFINE_PROP_CHR("chardev", Sm8250Dwc3State, chr),
+};
 
 static void sm8250_dwc3_class_init(ObjectClass *oc, const void *data)
 {
@@ -5398,6 +6068,7 @@ static void sm8250_dwc3_class_init(ObjectClass *oc, const void *data)
     device_class_set_legacy_reset(dc, sm8250_dwc3_reset);
     dc->desc = "SM8250 DWC3 device-mode core (usb0)";
     dc->user_creatable = false;
+    device_class_set_props(dc, sm8250_dwc3_properties);
 }
 
 static const TypeInfo sm8250_dwc3_info = {
@@ -6449,10 +7120,13 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
 
     /*
      * DWC3 gadget core (usb0) over the unimplemented stub,
-     * only under its quirk; usb1 stays a stub (disabled in
-     * the stock DTB).  SPI 0x85 (r8q-design-notes.md).
+     * only under its quirk; dwc3-virtual-host implies the
+     * core and adds the bridge peer.  usb1 stays a stub
+     * (disabled in the stock DTB).  SPI 0x85
+     * (r8q-design-notes.md).
      */
-    if (quirks_enabled("dwc3-gadget-core")) {
+    if (quirks_enabled("dwc3-gadget-core") ||
+        quirks_enabled("dwc3-virtual-host")) {
         DeviceState *dwc3 = qdev_new(TYPE_SM8250_DWC3);
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dwc3),
