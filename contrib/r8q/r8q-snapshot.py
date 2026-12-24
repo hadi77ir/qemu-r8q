@@ -869,6 +869,7 @@ def cmd_resume(args):
     mean = open(mean_path, "w")
     try:
         init_wall = None
+        boot_wall = None
         poll = 0
         while time.time() - t0 < args.cap:
             time.sleep(args.poll)
@@ -899,6 +900,15 @@ def cmd_resume(args):
             if any(re.search(r"sys\.boot_completed.*\b1\b|"
                              r"boot_completed=1", x[3])
                    for x in new):
+                if boot_wall is None:
+                    boot_wall = time.time() - t0
+                    print(f"[{boot_wall:.0f}s] BOOT_COMPLETED "
+                          f"past-boot={args.past_boot}s", flush=True)
+                if args.past_boot <= 0:
+                    reason = "boot-completed"
+                    break
+            if boot_wall is not None and \
+                    time.time() - t0 - boot_wall >= args.past_boot:
                 reason = "boot-completed"
                 break
             for x in new:
@@ -922,7 +932,7 @@ def cmd_resume(args):
                 if any("Kernel panic" in x[3] for x in new):
                     reason = "kernel-panic"
                     break
-                if init_wall is not None and \
+                if init_wall is not None and not args.past_boot and \
                         time.time() - t0 - init_wall >= \
                         args.after_init:
                     reason = "init-observed"
@@ -1087,6 +1097,9 @@ def main():
                     help="resume: rewrite pre-stage-72 HYP CB "
                          "aperture descriptors in guest RAM "
                          "(stale-snapshot compat, stage 73)")
+    ap.add_argument("--past-boot", type=int, default=0,
+                    help="resume: wall seconds to keep observing "
+                         "after sys.boot_completed=1 (hw exercise)")
     ap.add_argument("--after-init", type=int, default=300,
                     help="resume: seconds to observe after init")
     ap.add_argument("--ufs-disk", default=None,

@@ -40,6 +40,29 @@ remoteproc/GLINK (modem/SLPI/ADSP/GNSS), QUP I2C/SPI+TLMM
 (USB/Odin/DeX). Next: live hw-sim run past boot_completed
 with logcat radio + dumpsys media.camera/telecom/audio,
 fabric/QMP injections, frame assertions; then model
-transports in dependency order. Gate: W2 GSI stays paused
+transports in dependency order. Principle (Augustus, 2026-12-24): full hardware emulation
++ simulation across stock, LineageOS, Halium and mainline
+kernel proves the grounds for the work. Matrix is
+per-target (stock / LineageOS / Halium / mainline): same
+scripted scenarios each target, pass on one does not cover
+others. Current matrix column = stock only; LineageOS,
+Halium, mainline columns owed. Mining licence does not
+restrict reading/learning; shipped tree is clean-room
+reimplementation for incompatible code, no blind copy.
+Gate: W2 GSI stays paused
 until this matrix is exercised live and gaps are either
 fixed or labelled truthful-absent with Augustus's call.
+
+Android emulator mining (goldfish/ranchu, 2026-12-24):
+stock HALs never bind ranchu HALs; value is host backends
+behind standard wire protocols or frame/value sources.
+Take as external Apache processes: rootcanal (BT HCI),
+casimir (NFC NCI) with thin UART/I2C shims. Backend
+reference: Cuttlefish modem simulator behind MHI/QMI,
+virtual-scene frame source behind CCI/CSIPHY/IFE, sensor
+physical model behind SLPI-QMI, NMEA behind QMI location.
+GSI-only: gfxstream, virtio-snd, virtio-wifi, goldfish
+HALs. Nothing there: DWC3 gadget, MHI/PCIe endpoint, IFE,
+SLPI, ADSP, watchdog — clean-room from mainline/vendor
+source. Apache backends run separate processes, not linked
+into GPL QEMU; reading unrestricted, no blind copy.
