@@ -59,6 +59,8 @@ struct Sm8250GeniI2cState {
     uint32_t rx_rfr_watermark;
     uint32_t gp_length;
 
+    uint64_t trace_rd[SM8250_GENI_I2C_MMIO_SIZE / 256];
+    uint64_t trace_wr[SM8250_GENI_I2C_MMIO_SIZE / 256];
     bool cmd_active;
     uint32_t cmd_opcode;
     uint32_t cmd_addr;

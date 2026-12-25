@@ -42,6 +42,7 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
+#include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
@@ -539,7 +540,26 @@ static uint32_t geni_i2c_rx_fifo_status(Sm8250GeniI2cState *s)
     return val;
 }
 
-static uint64_t geni_i2c_read(void *opaque, hwaddr offset,
+
+static void geni_trace_first(Sm8250GeniI2cState *s, bool write,
+                             hwaddr offset, uint64_t val)
+{
+    unsigned idx = offset / 4;
+
+    if (idx >= SM8250_GENI_I2C_MMIO_SIZE / 4) {
+        return;
+    }
+    if (!((write ? s->trace_wr : s->trace_rd)[idx / 64] &
+          (1ULL << (idx % 64)))) {
+        (write ? s->trace_wr : s->trace_rd)[idx / 64] |=
+            1ULL << (idx % 64);
+        error_report("sm8250-geni-i2c: first %s off=0x%" HWADDR_PRIx
+                     " val=0x%" PRIx64,
+                     write ? "write" : "read", offset, val);
+    }
+}
+
+static uint64_t geni_i2c_read_inner(void *opaque, hwaddr offset,
                               unsigned size)
 {
     Sm8250GeniI2cState *s = opaque;
@@ -610,11 +630,22 @@ static uint64_t geni_i2c_read(void *opaque, hwaddr offset,
     }
 }
 
+static uint64_t geni_i2c_read(void *opaque, hwaddr offset,
+                              unsigned size)
+{
+    uint64_t val = geni_i2c_read_inner(opaque, offset, size);
+
+    geni_trace_first(opaque, false, offset, val);
+    return val;
+}
+
 static void geni_i2c_write(void *opaque, hwaddr offset,
                            uint64_t val, unsigned size)
 {
     Sm8250GeniI2cState *s = opaque;
     uint32_t v = val;
+
+    geni_trace_first(s, true, offset, val);
 
     switch (offset) {
     case SE_I2C_TX_TRANS_LEN:

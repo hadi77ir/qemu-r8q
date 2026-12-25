@@ -18,6 +18,7 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
+#include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
@@ -654,9 +655,19 @@ void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
     p = &s->pins[pin];
     switch (reg) {
     case 0x0:
+        if ((pin == 1 || pin == 3 || pin == 56 || pin == 57 ||
+             pin == 85) && p->ctl != val) {
+            error_report("sm8250-tlmm: pin %u ctl 0x%x -> 0x%"
+                         PRIx64, pin, p->ctl, val);
+        }
         p->ctl = val;
         break;
     case 0x4:
+        if ((pin == 1 || pin == 3 || pin == 56 || pin == 57 ||
+             pin == 85) && p->out != !!(val & 2)) {
+            error_report("sm8250-tlmm: pin %u out %d -> %d",
+                         pin, p->out, !!(val & 2));
+        }
         p->out = !!(val & 2);
         break;
     case 0x8:
