@@ -2,6 +2,8 @@
 
 Augustus: modem full simulation, separate hardware. Hard boundary: no modem computer is emulated and no stock modem partition or firmware is ever executed, read, or shipped.
 
+Principle (Augustus, 2026-12-26, applies to modem and every peripheral): full emulation means devices are mapped, proxied, replayed, translated, or simulated — never recreated. Invent the simulator/translator/player/mock as needed; never attempt complete bug-to-bug hardware simulation for anything that is not the main computer. The AP SoC is modelled register-exact where stock drivers demand it; everything behind it (SDX55, MAX77705, camera sensors, USB peer, Bluetooth/NFC backends) is an invented simulation at its wire/protocol boundary, truthful about absence and unmodelled surfaces, never a second emulated computer.
+
 ## Boundary
 
 - AP side (QEMU): PCIe2 root complex, PARF/DBI/config/MEM windows, MHI host rings/doorbells, TLMM/PDC pins, clocks/regulators/GDSC as guest drivers program them.
