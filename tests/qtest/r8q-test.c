@@ -1010,7 +1010,7 @@ static void test_strict_spmi_conformance(void)
  */
 static void test_pmic_presets(void)
 {
-    qtest_start("-machine r8q,quirks=pm8150l-gpio-identity "
+    qtest_start("-machine r8q,quirks=pm8150l-gpio-identity/spmi-arbiter-irq "
                 "-m 512M -smp 2 -display none");
 
     spmi_map(1, 0x14); /* PM8150 SMPS1 FTS510 */
@@ -1047,6 +1047,33 @@ static void test_pmic_presets(void)
      * TCSR HW version + chip ID: SM8250 v2.0 for CPR
      * rail-table lookup, chip ID 0x6008 for DDR DCB naming.
      */
+    /*
+     * Arbiter IRQ accumulation (v5): QPNPINT regs reset
+     * clear, latched+enabled bit appears in IRQ_STATUS
+     * only after ACC_ENABLE, owner bitmap names the APID,
+     * IRQ_CLEAR + LATCHED_CLR drain it.
+     */
+    spmi_map(4, 0xca);
+    g_assert_cmphex(spmi_read(0x18, 1) & 0xff, ==, 0);
+    g_assert_cmphex(spmi_read(0x15, 1) & 0xff, ==, 0);
+    spmi_write(0x18, 0x02, 1); /* latched irq1 */
+    spmi_write(0x15, 0x02, 1); /* EN_SET irq1 */
+    g_assert_cmphex(spmi_read(0x15, 1) & 0xff, ==, 0x02);
+    g_assert_cmpuint(readl(SPMI_APID + SPMI_CH * 0x10000 + 0x104),
+                     ==, 0x02);
+    g_assert_cmpuint(readl(SPMI_EE_PIC), ==, 0);
+    writel(SPMI_APID + SPMI_CH * 0x10000 + 0x100, 1);
+    g_assert_cmpuint(readl(SPMI_APID + SPMI_CH * 0x10000 + 0x100),
+                     ==, 1);
+    g_assert_cmpuint(readl(SPMI_EE_PIC), ==, 1u << SPMI_CH);
+    spmi_write(0x14, 0x02, 1); /* LATCHED_CLR */
+    g_assert_cmphex(spmi_read(0x18, 1) & 0xff, ==, 0);
+    g_assert_cmpuint(readl(SPMI_APID + SPMI_CH * 0x10000 + 0x104),
+                     ==, 0);
+    g_assert_cmpuint(readl(SPMI_EE_PIC), ==, 0);
+    spmi_write(0x16, 0x02, 1); /* EN_CLR */
+    g_assert_cmphex(spmi_read(0x15, 1) & 0xff, ==, 0);
+
     g_assert_cmphex(readl(0x01fc8000), ==, 0x60080200);
 
     qtest_end();

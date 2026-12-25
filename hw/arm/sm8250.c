@@ -201,6 +201,20 @@ struct Sm8250AckState {
  * PLL lock bit on the injected read).  Other ACK blocks are not
  * checked yet.
  */
+/*
+ * SPMI arbiter v5 interrupt accumulation (mainline
+ * spmi-pmic-arb.c ver_ops v5): per-APID ACC_ENABLE at
+ * wr_base+0x100+apid*0x10000, IRQ_STATUS +0x104,
+ * IRQ_CLEAR +0x108; owner bitmap at intr+ee*0x10000+
+ * word*4.  Parent line is PDC irq1 -> GIC SPI 481
+ * (stock DTB spmi interrupts-extended <pdc 1 4>,
+ * qcom,pdc-ranges first tuple pdc0->gic480 count94).
+ * Behind spmi-arbiter-irq: without it status/owner read
+ * as before and no line is ever asserted.
+ */
+static uint8_t sm8250_spmi_acc_enable[512];
+static uint8_t sm8250_spmi_irq_status[512];
+
 static const char *sm8250_ack_strict_kind(Sm8250AckState *s)
 {
     if (s->is_gcc) {
@@ -2039,6 +2053,29 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
          * onto this bitmap and break readback verify.)
          */
         val = (offset & 0x1fff) == 0x900 ? 1U : 0;
+    } else if (s->is_spmi_apid && quirks_enabled("spmi-arbiter-irq") &&
+               (offset & 0xffff) >= 0x100 && (offset & 0xffff) <= 0x108 &&
+               ((offset & 0xffff) & 3) == 0) {
+        unsigned ch = offset / 0x10000;
+
+        val = (offset & 0xffff) == 0x100 ?
+              sm8250_spmi_acc_enable[ch] :
+              (offset & 0xffff) == 0x104 ?
+              sm8250_spmi_irq_status[ch] : 0;
+    } else if (s->name && !strcmp(s->name, "sm8250-spmi-ee2") &&
+               quirks_enabled("spmi-arbiter-irq") && offset < 0x10000) {
+        /* EE0 owner-accumulation bitmap, 512 APIDs. */
+        unsigned word = offset / 4, ch;
+
+        val = 0;
+        if (word < 16) {
+            for (ch = word * 32; ch < word * 32 + 32; ch++) {
+                if (sm8250_spmi_acc_enable[ch] &&
+                    sm8250_spmi_irq_status[ch]) {
+                    val |= 1U << (ch & 31);
+                }
+            }
+        }
     } else if (s->is_spmi_ee && (offset & 0x7f) >= 0x18 &&
                (offset & 0x7f) < 0x20 && s->regs) {
         /* SPMI read data must be exact, not ORed with status ones. */
@@ -2160,6 +2197,26 @@ static void sm8250_pmic_init(void)
 
     if (!sm8250_pmic_init_done) {
         memset(sm8250_pmic_regs, 1, sizeof(sm8250_pmic_regs));
+        if (quirks_enabled("spmi-arbiter-irq")) {
+            /*
+             * QPNPINT regs (mainline spmi-pmic-arb.c):
+             * RT_STS 0x10, LATCHED_CLR 0x14, EN_SET 0x15,
+             * EN_CLR 0x16, LATCHED_STS 0x18 reset clear;
+             * the unwritten-1 regfile would report a
+             * latched+enabled irq0 on every peripheral.
+             */
+            unsigned sl, pe;
+
+            for (sl = 0; sl < 16; sl++) {
+                for (pe = 0; pe < 256; pe++) {
+                    sm8250_pmic_regs[sl][pe][0x10] = 0;
+                    sm8250_pmic_regs[sl][pe][0x14] = 0;
+                    sm8250_pmic_regs[sl][pe][0x15] = 0;
+                    sm8250_pmic_regs[sl][pe][0x16] = 0;
+                    sm8250_pmic_regs[sl][pe][0x18] = 0;
+                }
+            }
+        }
         for (slave = 0; slave < 6; slave += 2) {
             /* Chip subtype @revid+5: PM8150 0x1e, PM8150B 0x20,
              * PM8150L 0x1f (mainline qcom-spmi-pmic.c). */
@@ -2385,6 +2442,32 @@ static uint8_t *sm8250_pmic_reg(unsigned ch, unsigned addr)
     }
     return &sm8250_pmic_regs[(map >> 16) & 0xf][(map >> 8) & 0xff]
                             [addr & 0xff];
+}
+
+static void sm8250_spmi_irq_line(Sm8250AckState *s)
+{
+    unsigned ch;
+    bool pending = false;
+
+    for (ch = 0; ch < 512; ch++) {
+        if (sm8250_spmi_acc_enable[ch] &&
+            sm8250_spmi_irq_status[ch]) {
+            pending = true;
+            break;
+        }
+    }
+    qemu_set_irq(s->irq[0], pending);
+}
+
+static void sm8250_spmi_irq_recompute(Sm8250AckState *s, unsigned ch)
+{
+    uint32_t map = sm8250_spmi_map[ch];
+    uint8_t *r = sm8250_pmic_regs[(map >> 16) & 0xf]
+                                 [(map >> 8) & 0xff];
+
+    /* Arbiter status accumulates latched & enabled bits. */
+    sm8250_spmi_irq_status[ch] = r[0x18] & r[0x15];
+    sm8250_spmi_irq_line(s);
 }
 
 /*
@@ -4271,6 +4354,20 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
         }
     }
     if (size == 4 && s->is_spmi_apid &&
+        quirks_enabled("spmi-arbiter-irq") &&
+        ((offset & 0xffff) == 0x100 || (offset & 0xffff) == 0x108) &&
+        offset / 0x10000 < 512) {
+        unsigned ch = offset / 0x10000;
+
+        if ((offset & 0xffff) == 0x100) {
+            sm8250_spmi_acc_enable[ch] = val & 1;
+            sm8250_spmi_irq_recompute(s, ch);
+        } else {
+            sm8250_spmi_irq_status[ch] &= ~val;
+            sm8250_spmi_irq_line(s);
+        }
+    }
+    if (size == 4 && s->is_spmi_apid &&
         ((val & (1U << 26)) || (val >> 27) == 0 ||
          (val >> 27) == 2 || (val >> 27) == 14) &&
         (offset & 0xffff) == 0 && offset / 0x10000 < 512) {
@@ -4314,14 +4411,35 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 (addr + i == 0x08 || addr + i == 0x40)) {
                 continue; /* GPIO1 LP5 strap, see preset above */
             }
-            *sm8250_pmic_reg(ch, addr + i) =
-                (data >> (8 * (i & 3))) & 0xff;
+            {
+                uint8_t byte = (data >> (8 * (i & 3))) & 0xff;
+                uint8_t *reg = sm8250_pmic_reg(ch, addr + i);
+
+                if (quirks_enabled("spmi-arbiter-irq") &&
+                    addr + i == 0x15) {
+                    *reg |= byte; /* EN_SET */
+                } else if (quirks_enabled("spmi-arbiter-irq") &&
+                           addr + i == 0x16) {
+                    *sm8250_pmic_reg(ch, 0x15) &= ~byte;
+                    *reg = 0; /* EN_CLR */
+                } else if (quirks_enabled("spmi-arbiter-irq") &&
+                           addr + i == 0x14) {
+                    *sm8250_pmic_reg(ch, 0x18) &= ~byte;
+                    *reg = 0; /* LATCHED_CLR */
+                } else {
+                    *reg = byte;
+                }
+            }
         }
         qemu_log_mask(LOG_UNIMP,
                       "spmi-wr slave=%u periph=%02x addr=%02x len=%u\n",
                       (sm8250_spmi_map[ch] >> 16) & 0xf,
                       (sm8250_spmi_map[ch] >> 8) & 0xff, addr, len);
         sm8250_spmi_gpio_trace(ch, true, addr, len, data0);
+        if (quirks_enabled("spmi-arbiter-irq") &&
+            addr < 0x19 && addr + len > 0x14) {
+            sm8250_spmi_irq_recompute(s, ch);
+        }
     }
     if (s->regs && offset / 4 < s->size / 4) {
         if (size == 8) {
@@ -5096,6 +5214,24 @@ static int sm8250_ack_vm_custom_get(QEMUFile *f, void *pv, size_t size,
         if (quirks_enabled("pm8150l-gpio-identity")) {
             /* Resume-only: identity over restored regs. */
             sm8250_pm8150l_gpio_identity();
+        }
+        if (quirks_enabled("spmi-arbiter-irq")) {
+            /* Snapshot predates quirk: QPNPINT regs reset. */
+            unsigned sl, pe;
+
+            for (sl = 0; sl < 16; sl++) {
+                for (pe = 0; pe < 256; pe++) {
+                    sm8250_pmic_regs[sl][pe][0x10] = 0;
+                    sm8250_pmic_regs[sl][pe][0x14] = 0;
+                    sm8250_pmic_regs[sl][pe][0x15] = 0;
+                    sm8250_pmic_regs[sl][pe][0x16] = 0;
+                    sm8250_pmic_regs[sl][pe][0x18] = 0;
+                }
+            }
+            memset(sm8250_spmi_acc_enable, 0,
+                   sizeof(sm8250_spmi_acc_enable));
+            memset(sm8250_spmi_irq_status, 0,
+                   sizeof(sm8250_spmi_irq_status));
         }
     }
     return 0;
@@ -7126,6 +7262,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 "sm8250-spmi-apid", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0c600000);
+        /* Arbiter parent IRQ: PDC irq1 -> GIC SPI 481. */
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->spi[481]);
     }
     {
         DeviceState *dev = qdev_new(TYPE_SM8250_ACK);

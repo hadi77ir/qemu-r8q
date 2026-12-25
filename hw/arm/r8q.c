@@ -185,6 +185,11 @@ static const QuirkInfo r8q_quirks[] = {
       "capture loops in max77705 init with it (run114-117), "
       "so capture without, resume with via snapshot-compat "
       "superset; re-applied post_load over vmstate regs" },
+    { "spmi-arbiter-irq", "soc:sm8250", "spmi-gpio",
+      "SPMI arbiter v5 interrupt accumulation: per-APID "
+      "ACC_ENABLE/IRQ_STATUS/IRQ_CLEAR, EE owner bitmap, "
+      "QPNPINT EN/LATCHED semantics, parent PDC irq1 -> "
+      "GIC SPI 481; opt-in only, in no preset" },
     { "esoc-sdx55-handshake", "soc:sm8250", "pcie-mhi",
       "eSoC power handshake for SDX55 (implies PCIe2/MHI + "
       "TLMM, no CCI): ap2mdm-status gpio56/errfatal gpio57 "
