@@ -3941,3 +3941,14 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     nice+10 taskset 1,2, qtest 45/45.  Run139 resume
     cap3600 peers attached taskset 10,11: verdict
     owed (PERST deassert, LTSSM, MHI frames, boot).
+121. Run139 PDC wake IRQ insufficient; PDC regs trace.
+    Same panic t=142.6 lr mdm_subsys_powerup+0x574,
+    wdogbite do_msm_restart+0x524; PERST never
+    deasserted, LTSSM off, MHI 0 B, usb no pullup.
+    SPI562 pad-follow alone does not complete mdm
+    powerup: either kernel never enabled that IRQ
+    (PDC enable/type in ack regfile unobserved), or
+    powerup waits past status (WAKE gpio87, PCIe
+    probe/link, MHI ready).  Trace apss-pdc OS DRV
+    writes (IRQ_ENABLE_BANK +0x10, IRQ_i_CFG +0x110)
+    next run; no guessed completion.

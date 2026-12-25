@@ -4067,6 +4067,15 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
 
     sm8250_prof_access(s, offset, true);
 
+    if (!strcmp(s->name, "sm8250-apss-pdc") &&
+        offset >= 0x20000 && offset < 0x20400) {
+        /* OS DRV window: IRQ_ENABLE_BANK +0x10, IRQ_i_CFG
+         * +0x110+i*4 (mainline qcom-pdc).  Trace writes so
+         * wake-GPIO enable/type for PDC82/84 is observed,
+         * not assumed. */
+        error_report("sm8250-pdc: write off=0x%" HWADDR_PRIx
+                     " val=0x%" PRIx64, offset - 0x20000, val);
+    }
     if (s->is_catchall &&
         !sm8250_catchall_special_write(offset, size)) {
         sm8250_sparse_store(s, offset, val, size);
