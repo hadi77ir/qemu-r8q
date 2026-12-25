@@ -3918,3 +3918,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     of wdog bite (panic source, no panic log line) and
     GENI kernel probe gate.  Pushes proxy-blocked,
     retry linear backoff, work continues.
+119. Run135-138 panic caller proven: external modem.
+    Breakpoints panic/die/wdogbite/wdogbark/rpmhdebug/
+    pil_boot/mdmpowerup.  mdm_subsys_powerup hit
+    t~96.5 lr __subsystem_get+0x16c; pin56 io 0->2,
+    esoc modem powered, mdm2ap-status=1, PERST=1,
+    LTSSM=0.  Run138 panic t=143.4 lr
+    mdm_subsys_powerup+0x574, format string read from
+    kernel rodata: "Panic requested on unrecoverable
+    external_modem boot failure"; then wdogbite from
+    do_msm_restart+0x524.  Not RPMh, not softdog
+    (600 s), not bark.  Pin3 intr_cfg stayed 0 at
+    status rise: wake-GPIO IRQ routes via PDC.
+    CPU schedule enforced: QEMU/runner/peers taskset
+    10,11; builds nice+10 taskset 1,2 -j2.
+120. PDC wake IRQ delivery (66ecd106df).
+    Stock DT irqdomain-map pin1->PDC84, pin3->PDC82;
+    qcom,pdc-ranges pin0->GIC480 count94.  Quirk
+    pdc-gpio-wake: mdm2ap pad level drives GIC SPI
+    564/562; PDC enable/type regs remain ack regfile,
+    GIC enable/type remain kernel's.  Container build
+    nice+10 taskset 1,2, qtest 45/45.  Run139 resume
+    cap3600 peers attached taskset 10,11: verdict
+    owed (PERST deassert, LTSSM, MHI frames, boot).
