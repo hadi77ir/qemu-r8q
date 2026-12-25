@@ -704,10 +704,11 @@ static void esoc_drive_outputs(Sm8250MhiState *s)
 {
     qemu_set_irq(s->mdm2ap_status_irq, s->esoc_power);
     qemu_set_irq(s->mdm2ap_errfatal_irq, 0);
-    /* PCIe WAKE# (tlmm87 wake-gpio): endpoint asserts it
-     * when ready; modelled ready with modem power, before
-     * PERST# deassert/LTSSM, as on the SDX55 boot path. */
-    qemu_set_irq(s->mdm2ap_wake_irq, s->esoc_power);
+    /* PCIe WAKE# (tlmm87 wake-gpio) is active-low: endpoint
+     * pulls it low when ready.  Modelled ready with modem
+     * power, before PERST#/LTSSM.  Driving it high instead
+     * froze run141 at mdm powerup t=96.9 (wake IRQ storm). */
+    qemu_set_irq(s->mdm2ap_wake_irq, !s->esoc_power);
 }
 
 static void esoc_set_power(Sm8250MhiState *s, bool on)

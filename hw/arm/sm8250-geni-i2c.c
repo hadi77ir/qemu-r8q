@@ -291,6 +291,11 @@ static int geni_i2c_post_load(void *opaque, int version_id)
         /* Resume-only: MUIC status over restored regs. */
         max77705_muic_seed(s);
     }
+    /* Snapshot regfiles predate the PMICID1 seed (run141:
+     * restored ID 0, stock probe still failed -19).  ID/REV
+     * are read-only silicon identity, re-apply on resume. */
+    s->pmic_regs[MAX77705_PMICID1] = 0x05;
+    s->pmic_regs[MAX77705_PMICREV] = MAX77705_PASS3;
     if (quirks_enabled("snapshot-compat") && s->cmd_active) {
         /*
          * Run124: composed119 snapshot carries an ABL-era

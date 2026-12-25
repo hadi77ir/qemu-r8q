@@ -3949,7 +3949,7 @@ static void test_esoc_sdx55_handshake(void)
      * low, PCIe2 config all-ones even with LTSSM_EN. */
     g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
     g_assert_cmpuint(tlmm_io(1) & 1, ==, 0);
-    g_assert_cmpuint(tlmm_io(87) & 1, ==, 0); /* WAKE# */
+    g_assert_cmpuint(tlmm_io(87) & 1, ==, 1); /* WAKE# idle */
     writel(0x01c10000 + 0x1b0, BIT(8)); /* LTSSM_EN */
     g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
     /* PERST# deassert (gpio85 high) alone: still unpowered. */
@@ -3962,7 +3962,7 @@ static void test_esoc_sdx55_handshake(void)
     clock_step(20 * 1000000); /* 20 ms > 10 ms model delay */
     g_assert_cmpuint(tlmm_io(3) & 1, ==, 1);
     g_assert_cmpuint(tlmm_io(1) & 1, ==, 0);
-    g_assert_cmpuint(tlmm_io(87) & 1, ==, 1); /* WAKE# ready */
+    g_assert_cmpuint(tlmm_io(87) & 1, ==, 0); /* WAKE# asserted */
     g_assert_cmpuint(readl(0x01c10000 + 0x1b0) & 0xff, ==, 0x11);
     g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
     /* Guest probe path: BAR0 + MEM enable reaches MHI regs. */
@@ -3987,7 +3987,7 @@ static void test_esoc_sdx55_handshake(void)
     g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
     /* Dropping ap2mdm-status powers off immediately. */
     tlmm_drive(56, false);
-    g_assert_cmpuint(tlmm_io(87) & 1, ==, 0);
+    g_assert_cmpuint(tlmm_io(87) & 1, ==, 1);
     g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
     g_assert_cmpuint(tlmm_io(1) & 1, ==, 0);
     g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
