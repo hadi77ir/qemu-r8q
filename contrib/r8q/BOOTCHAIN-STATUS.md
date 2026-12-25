@@ -3649,3 +3649,31 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     guest log) -- next model surface is VBUS/Type-C, not
     DCTL.  MHI again zero window touches, bridge 0 B.
     Camera capture still blocked on adb.
+107. Run110 composed + max77705-vbus-extcon +
+    esoc-sdx55-handshake from capture, host load ~0.1.
+    qtest 44/44. Capture shift10 kernel entry 98 s wall
+    (stage 104: 1515 s; ccic stall PC 0x9b4858ec at
+    32/62 s, kernel by 93 s -- consistent with GENI model
+    answering ABL Max77705/ccic I2C, no direct trace line
+    proves it). Snapshot composed110 77,743,875 B sha256
+    5cee4c1e...66dea. Resume shift4 boot_completed
+    t=187.7, sample 1443 s wall, cap 1924 s.
+    USB unchanged truthfully absent: guest only
+    max77705 line t=63.1 Fail to get psy
+    (max77705-charger), zero extcon/vbus/geni lines --
+    charger driver never probes modelled GENI SE
+    0x980000 in guest. DWC3 same 9 first-writes, DCTL
+    CSFTRST only, RUN_STOP 0->0, pullup is_on=1 t=185.1,
+    usb-peer pullup-off only, no enumeration/adb/mtp.
+    PCIe2 unchanged: post_load link=0 ltssm=0 perst=1
+    esoc=0 (eSoC state live), zero window first-touches,
+    MHI bridge 0 B, no QMI chan ids; mdm_launcher/
+    mdm_helper start t=88.5-89.1, zero esoc lines,
+    ril crash-loop, ISehRadio/slot1 missing x129.
+    Camera: cameraserver signal 6 t=207.6, provider
+    signal 9 t=211.5, restarted, capture blocked on adb.
+    Exact stop: both models live + qtest-proven, neither
+    guest driver reaches them. Next surface is the guest
+    probe gates (GENI SE index/clock/DT for charger;
+    esoc/modem-power probe upstream of PCIe2 RC), not
+    DCTL or MHI rings. Logs host /work/run110*.log.
