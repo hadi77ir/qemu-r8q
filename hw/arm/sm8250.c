@@ -2112,9 +2112,6 @@ static void sm8250_pm8150l_gpio_identity(void)
     for (slave = 0; slave < 12; slave++) {
         sm8250_pmic_regs[4][0xc0 + slave][0x04] = 0x10;
         sm8250_pmic_regs[4][0xc0 + slave][0x05] = 0x10;
-        /* PM8150B (slave 2) identity, same quirk. */
-        sm8250_pmic_regs[2][0xc0 + slave][0x04] = 0x10;
-        sm8250_pmic_regs[2][0xc0 + slave][0x05] = 0x10;
     }
     /*
      * MV pads (subtype 0x11, num_sources=2): stock DTBO
@@ -2132,7 +2129,7 @@ static void sm8250_pm8150l_gpio_identity(void)
     sm8250_pmic_regs[0][0xc9][0x05] = 0x11;
     sm8250_pmic_regs[4][0xc7][0x05] = 0x11;
     sm8250_pmic_regs[4][0xca][0x05] = 0x11;
-    sm8250_pmic_regs[2][0xc4][0x05] = 0x11;
+    /* PM8150B identity omitted: run121 A/B pending. */
 }
 /*
  * PBS RAM behind peripheral 0x70: SBL1 sets a mode/pointer
