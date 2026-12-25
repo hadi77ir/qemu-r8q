@@ -3472,7 +3472,11 @@ static void test_pcie2_sdx55_mhi(void)
     /* Link down: config all-ones, no L0. */
     g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
     g_assert_cmpuint(readl(0x01c10000 + 0x1b0) & 0xff, !=, 0x11);
+    /* RP Link Status DLLLA (DBI+0x80 bit29) clear link-down:
+     * stock msm_pcie_confirm_linkup gates on it (run145). */
+    g_assert_cmpuint(readl(0x64000080) & BIT(29), ==, 0);
     writel(0x01c10000 + 0x1b0, BIT(8)); /* LTSSM_EN */
+    g_assert_cmpuint(readl(0x64000080) & BIT(29), ==, BIT(29));
     g_assert_cmpuint(readl(0x01c10000 + 0x1b0) & 0xff, ==, 0x11);
     g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
     g_assert_cmphex(readl(0x64108000), ==, 0xffffffff); /* fn1 */

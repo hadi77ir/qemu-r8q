@@ -1264,10 +1264,18 @@ static void rp_cfg_reset(Sm8250MhiState *s)
     s->rp_cfg[0x08 / 4] = 0x06040000;        /* PCI bridge */
     s->rp_cfg[0x0c / 4] = 1u << 16;          /* header type 1 */
     s->rp_cfg[0x18 / 4] = 0x00010100;        /* pri 0 sec 1 sub 1 */
-    s->rp_cfg[0x34 / 4] = 0x40;
-    s->rp_cfg[0x40 / 4] = 0x10;              /* PCIe cap, root port */
-    s->rp_cfg[0x44 / 4] = 0x41;           /* cap: type 4 (RP) */
-    s->rp_cfg[0x4c / 4] = (1u << 4) | 1;     /* link cap x1 gen1 */
+    /*
+     * PCIe cap at DBI+0x70 (DesignWare layout): stock
+     * msm_pcie_confirm_linkup reads DBI+0x80 and requires
+     * bit29, the Link Status DLLLA bit (cap+0x12, word
+     * bit13).  Run145: ELBI XMLH_LINK_UP set, DBI+0x80
+     * read 0, confirm returned 0, PERST reasserted per
+     * WAKE# edge, config window never scanned.
+     */
+    s->rp_cfg[0x34 / 4] = 0x70;
+    s->rp_cfg[0x70 / 4] = 0x10;              /* PCIe cap, root port */
+    s->rp_cfg[0x74 / 4] = 0x41;           /* cap: type 4 (RP) */
+    s->rp_cfg[0x7c / 4] = (1u << 4) | 1;     /* link cap x1 gen1 */
 }
 
 static uint32_t cfg_read32(uint32_t *cfg, uint32_t *ext, hwaddr off)
@@ -1506,7 +1514,15 @@ static uint64_t dbi_read(void *opaque, hwaddr off, unsigned size)
 
     trace_first(s, 6, "dbi read", off, 0);
 
-    if (off < 0x100) {
+    if ((off & ~3ULL) == 0x80) {
+        /* Link control (low) + status (high): DLLLA bit29,
+         * negotiated width x1 bits[25:20], speed gen1
+         * bits[19:16], only while link is up. */
+        val = s->rp_cfg[0x80 / 4] & 0xffff;
+        if (s->link_up) {
+            val |= (1u << 29) | (1u << 20) | (1u << 16);
+        }
+    } else if (off < 0x100) {
         val = s->rp_cfg[(off & ~3ULL) / 4]; /* root port via DBI */
     } else if (off == DBI_DEBUG0) {
         val = s->link_up ? LTSSM_L0 : 0;
