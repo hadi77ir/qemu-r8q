@@ -246,6 +246,27 @@ static bool max77705_pmic_w1c(uint8_t reg)
            reg == MAX77705_CHG_INT;
 }
 
+static void max77705_muic_seed(Sm8250GeniI2cState *s)
+{
+    s->muic_regs[0x01] = 0x01;
+    s->muic_regs[0x06] = s->vbus_present ? 0x27 : 0x07;
+    s->muic_regs[0x08] = s->vbus_present ? 0x81 : 0x00;
+    s->muic_regs[0x0e] = 0x04;
+    s->muic_regs[0x0f] = 0x20;
+    s->muic_regs[0x11] = 0xf0;
+}
+
+static int geni_i2c_post_load(void *opaque, int version_id)
+{
+    Sm8250GeniI2cState *s = opaque;
+
+    if (quirks_enabled("max77705-muic-charger")) {
+        /* Resume-only: MUIC status over restored regs. */
+        max77705_muic_seed(s);
+    }
+    return 0;
+}
+
 static void max77705_seed(Sm8250GeniI2cState *s)
 {
     /*
@@ -308,12 +329,7 @@ static void max77705_seed(Sm8250GeniI2cState *s)
      * by pass, r8q pass unknown).  SYSMsgI/BOOT_POR
      * timing unverified: present steady state only.
      */
-    s->muic_regs[0x01] = 0x01;
-    s->muic_regs[0x06] = s->vbus_present ? 0x27 : 0x07;
-    s->muic_regs[0x08] = s->vbus_present ? 0x81 : 0x00;
-    s->muic_regs[0x0e] = 0x04;
-    s->muic_regs[0x0f] = 0x20;
-    s->muic_regs[0x11] = 0xf0;
+    max77705_muic_seed(s);
     memset(s->chg_regs, 0, sizeof(s->chg_regs));
     s->muic_ptr = 0;
     s->chg_ptr = 0;
@@ -914,6 +930,7 @@ static const VMStateDescription vmstate_geni_i2c = {
     .name = TYPE_SM8250_GENI_I2C,
     .version_id = 2,
     .minimum_version_id = 2,
+    .post_load = geni_i2c_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(spare, Sm8250GeniI2cState,
                              SM8250_GENI_I2C_MMIO_SIZE / 4),
