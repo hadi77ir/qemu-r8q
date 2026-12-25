@@ -3981,3 +3981,27 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     never hit, MHI 0 B, no boot_completed.  WAKE#/ID
     fixes necessary, not sufficient: pcie client
     link-power completion + MFD irq/cell gate remain.
+
+123. SDX55 separate-process simulation (Augustus: full
+    simulation, separate hardware; hard no to emulating a
+    modem computer or executing stock modem partition;
+    principle: devices mapped/proxied/replayed/translated/
+    simulated, never recreated, no bug-to-bug simulation
+    for non-main-computer).  sdx55-sim.py own process owns
+    power/boot/link/MHI/QMI, BHI descriptor only, QMI
+    synthetic SIM; QEMU quirk sdx55-external-sim forwards
+    ap2mdm/PERST/LTSSM/ticks, drives pins only from peer
+    state, absent peer = absent modem (33496f38cb,
+    164ebdb029, SDX55-SIM.md).  WAKE# pin87 -> PDC100 ->
+    SPI615, ELBI link-up bits (c9618a7119).  Run143 first
+    froze t=98.2 in msm_gpio_irq_ack: TLMM detect field
+    0 level/1 pos/2 neg/3 dual and ack write-0 semantics
+    fixed (97a26dfd5a, qtest 46/46 container, sim 6/6).
+    Run143 final: WAKE# fell, guest acked, status cleared,
+    still zero PCIe2 touches/no enumeration/MHI 0 B,
+    notifyesoc 5 then 9x3, external-modem panic t=142.8.
+    Exact stops: pci-msm WAKE handler/enumerate no-op
+    condition (gpio vs PDC irq, timing vs powerup) and
+    MAX77705 MFD irq/cell gate (mfdprobe hit, chgprobe
+    never, psy missing).  USB pullup/adb, camera capture
+    still unproved.  Push proxy-blocked ahead 48.
