@@ -7595,13 +7595,16 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * ap2mdm-soft-reset is empty/garbage and fragment200
      * ap2mdm-errfatal2 is pm8150l gpio7: neither modelled. */
     {
-        bool esoc = quirks_enabled("esoc-sdx55-handshake");
+        bool esoc = quirks_enabled("esoc-sdx55-handshake") ||
+                    quirks_enabled("sdx55-external-sim");
         DeviceState *mhi = NULL;
         DeviceState *tlmm = NULL;
 
         if (quirks_enabled("pcie2-sdx55-mhi") || esoc) {
             mhi = qdev_new(TYPE_SM8250_MHI);
             qdev_prop_set_bit(mhi, "esoc-handshake", esoc);
+            qdev_prop_set_bit(mhi, "external-modem",
+                              quirks_enabled("sdx55-external-sim"));
             sysbus_realize_and_unref(SYS_BUS_DEVICE(mhi),
                                      &error_fatal);
             sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),

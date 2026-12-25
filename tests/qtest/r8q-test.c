@@ -3994,6 +3994,99 @@ static void test_esoc_sdx55_handshake(void)
     qtest_end();
 }
 
+
+/* External SDX55 process: peer state is the only readiness. */
+static void modem_peer_send_state(int sock, const char *json)
+{
+    uint8_t frame[512];
+    size_t len = strlen(json);
+
+    g_assert_cmpuint(len + 5, <=, sizeof(frame));
+    frame[0] = (len + 1) >> 24;
+    frame[1] = (len + 1) >> 16;
+    frame[2] = (len + 1) >> 8;
+    frame[3] = len + 1;
+    frame[4] = 255;
+    memcpy(frame + 5, json, len);
+    g_assert_cmpint(send(sock, frame, len + 5, 0), ==, len + 5);
+}
+
+static void test_sdx55_external_sim(void)
+{
+    g_autoptr(GError) err = NULL;
+    g_autofree char *dir = g_dir_make_tmp("r8q-sdx55-XXXXXX", &err);
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    int sock, i;
+
+    g_assert_no_error(err);
+    path = g_strdup_printf("%s/modem.sock", dir);
+    args = g_strdup_printf(
+        "-machine r8q,quirks=sdx55-external-sim -m 512M -smp 2 "
+        "-display none -chardev socket,id=modem,path=%s,server=on,"
+        "wait=off -global sm8250-pcie2-sdx55-mhi.modem-chardev=modem",
+        path);
+    qtest_start(args);
+    /* No peer yet: absent modem even with LTSSM + PERST# off
+     * + ap2mdm asserted (no internal power shortcut). */
+    writel(0x01c10000 + 0x1b0, BIT(8));
+    tlmm_drive(85, true);
+    tlmm_drive(56, true);
+    clock_step(100 * 1000000);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
+    g_assert_cmpuint(tlmm_io(87) & 1, ==, 1);
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+
+    sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    g_assert_cmpint(sock, >=, 0);
+    strcpy(addr.sun_path, path);
+    g_assert_cmpint(connect(sock, (struct sockaddr *)&addr,
+                            sizeof(addr)), ==, 0);
+    /* Peer in sbl: WAKE# asserted, status low, link down. */
+    modem_peer_send_state(sock,
+        "{\"type\":\"state\",\"power\":\"on\",\"boot\":\"sbl\","
+        "\"mdm2ap_status\":false,\"mdm2ap_errfatal\":false,"
+        "\"wake_n\":0,\"link_ready\":false,\"ee\":1,"
+        "\"bhi_ack\":null}");
+    for (i = 0; i < 200 && (tlmm_io(87) & 1); i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmpuint(tlmm_io(87) & 1, ==, 0);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+    /* Peer amss + link_ready: status high, endpoint present. */
+    modem_peer_send_state(sock,
+        "{\"type\":\"state\",\"power\":\"on\",\"boot\":\"amss\","
+        "\"mdm2ap_status\":true,\"mdm2ap_errfatal\":false,"
+        "\"wake_n\":0,\"link_ready\":true,\"ee\":2,"
+        "\"bhi_ack\":null}");
+    for (i = 0; i < 200 && readl(0x64100000) == 0xffffffff; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 1);
+    /* BHI descriptor: pending until peer acks, never instant. */
+    writel(0x64100010, 0x64300000);
+    writel(0x64100004, 0x6);
+    writel(0x64300000 + 0x900 + 0x10, 0x1234); /* IMGSIZE */
+    writel(0x64300000 + 0x900 + 0x18, 7);      /* IMGTXDB seq */
+    g_assert_cmphex(readl(0x64300000 + 0x900 + 0x2c), ==, 7);
+    modem_peer_send_state(sock,
+        "{\"type\":\"state\",\"power\":\"on\",\"boot\":\"amss\","
+        "\"mdm2ap_status\":true,\"mdm2ap_errfatal\":false,"
+        "\"wake_n\":0,\"link_ready\":true,\"ee\":2,"
+        "\"bhi_ack\":7}");
+    for (i = 0; i < 200 &&
+         readl(0x64300000 + 0x900 + 0x2c) == 7; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(readl(0x64300000 + 0x900 + 0x2c),
+                    ==, (2u << 30) | 7);
+    close(sock);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -4054,6 +4147,8 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/cam-cci-tlmm", test_cam_cci_tlmm);
     qtest_add_func("/r8q/esoc-sdx55-handshake",
                    test_esoc_sdx55_handshake);
+    qtest_add_func("/r8q/sdx55-external-sim",
+                   test_sdx55_external_sim);
     qtest_add_func("/r8q/max77705-vbus-extcon",
                    test_max77705_vbus_extcon);
     qtest_add_func("/r8q/qupv3-wrapper-trace",

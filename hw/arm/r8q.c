@@ -197,6 +197,12 @@ static const QuirkInfo r8q_quirks[] = {
       "errfatal gpio1 driven back; modem off + PERST held "
       "until guest sequence; opt-in only, in no preset, "
       "stock/snapshot quirk sets unchanged (W1.5 voice)" },
+    { "sdx55-external-sim", "soc:sm8250", "pcie-mhi",
+      "SDX55 as separate simulated hardware/process "
+      "(contrib/r8q/sdx55-sim.py, own power/boot/link "
+      "state) behind PCIe/MHI/QMI; QEMU AP-side only, "
+      "absent peer = absent modem; full simulation only, "
+      "no stock modem firmware execution; opt-in, no preset" },
     { "pdc-gpio-wake", "soc:sm8250", "pdc",
       "Wake-GPIO IRQ delivery for mdm2ap errfatal/status: "
       "DT irqdomain-map pin1->PDC84, pin3->PDC82, "

@@ -36,6 +36,9 @@
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
+#include "qapi/qmp/qdict.h"
+#include "qapi/qmp/qjson.h"
+#include "qapi/qmp/qobject.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "system/address-spaces.h"
@@ -138,8 +141,18 @@ static void trace_first(Sm8250MhiState *s, unsigned bit,
 
 static bool link_up(Sm8250MhiState *s)
 {
+    if (s->external_modem) {
+        /* Endpoint readiness is the peer process's verdict. */
+        return s->ltssm_en && !s->perst_asserted &&
+               s->modem_link_ready;
+    }
     return s->ltssm_en && !s->perst_asserted && s->esoc_power;
 }
+
+static void modem_control_send(Sm8250MhiState *s, const char *json);
+static void modem_control_sync(Sm8250MhiState *s);
+static void modem_control_apply(Sm8250MhiState *s,
+                                const uint8_t *buf, uint32_t len);
 
 bool sm8250_mhi_link_up(Sm8250MhiState *s)
 {
@@ -396,7 +409,9 @@ static void modem_chr_read(void *opaque, const uint8_t *buf, int size)
             return; /* partial frame */
         }
         chan = s->modem_rx->data[4];
-        if (chan < s->max_chan && len > 1) {
+        if (chan == 255 && len > 1) {
+            modem_control_apply(s, s->modem_rx->data + 5, len - 1);
+        } else if (chan < s->max_chan && len > 1) {
             sm8250_mhi_inject(s, chan, s->modem_rx->data + 5,
                               len - 1);
         } else {
@@ -414,6 +429,17 @@ static void modem_chr_event(void *opaque, QEMUChrEvent event)
 
     if (event == CHR_EVENT_CLOSED && s->modem_rx) {
         g_byte_array_set_size(s->modem_rx, 0);
+    }
+    if (s->external_modem && event == CHR_EVENT_OPENED) {
+        modem_control_sync(s);
+    }
+    if (s->external_modem && event == CHR_EVENT_CLOSED) {
+        /* Peer died: modem absent, never stale-ready. */
+        s->modem_link_ready = false;
+        s->modem_status = false;
+        s->modem_errfatal = false;
+        s->modem_wake_n = true;
+        s->esoc_power = false;
     }
 }
 
@@ -681,6 +707,9 @@ void sm8250_mhi_set_perst(Sm8250MhiState *s, bool asserted)
 {
     s->perst_asserted = asserted;
     link_update(s);
+    if (s->external_modem) {
+        modem_control_sync(s);
+    }
 }
 
 /*
@@ -702,6 +731,12 @@ void sm8250_mhi_set_perst(Sm8250MhiState *s, bool asserted)
 
 static void esoc_drive_outputs(Sm8250MhiState *s)
 {
+    if (s->external_modem) {
+        qemu_set_irq(s->mdm2ap_status_irq, s->modem_status);
+        qemu_set_irq(s->mdm2ap_errfatal_irq, s->modem_errfatal);
+        qemu_set_irq(s->mdm2ap_wake_irq, s->modem_wake_n);
+        return;
+    }
     qemu_set_irq(s->mdm2ap_status_irq, s->esoc_power);
     qemu_set_irq(s->mdm2ap_errfatal_irq, 0);
     /* PCIe WAKE# (tlmm87 wake-gpio) is active-low: endpoint
@@ -739,6 +774,10 @@ static void esoc_timer_cb(void *opaque)
 
 static void esoc_eval(Sm8250MhiState *s)
 {
+    if (s->external_modem) {
+        modem_control_sync(s);
+        return;
+    }
     if (!s->esoc_handshake) {
         return;
     }
@@ -757,6 +796,109 @@ static void esoc_eval(Sm8250MhiState *s)
 void sm8250_mhi_set_power(Sm8250MhiState *s, bool on)
 {
     esoc_set_power(s, on);
+}
+
+
+/* ---- external SDX55 process (separate simulated hardware) ---- */
+
+static void modem_control_send(Sm8250MhiState *s, const char *json)
+{
+    if (!s->external_modem ||
+        !qemu_chr_fe_backend_connected(&s->modem_chr)) {
+        return; /* absent peer: modem absent, nothing faked */
+    }
+    modem_chr_send(s, 255, (const uint8_t *)json, strlen(json));
+}
+
+static void modem_control_sync(Sm8250MhiState *s)
+{
+    g_autofree char *json = g_strdup_printf(
+        "{\"type\":\"ap2mdm_status\",\"level\":%s}",
+        s->ap2mdm_status ? "true" : "false");
+    modem_control_send(s, json);
+    g_free(json);
+    json = g_strdup_printf(
+        "{\"type\":\"ap2mdm_errfatal\",\"level\":%s}",
+        s->ap2mdm_errfatal ? "true" : "false");
+    modem_control_send(s, json);
+    g_free(json);
+    json = g_strdup_printf(
+        "{\"type\":\"perst_asserted\",\"level\":%s}",
+        s->perst_asserted ? "true" : "false");
+    modem_control_send(s, json);
+    g_free(json);
+    json = g_strdup_printf(
+        "{\"type\":\"ltssm_en\",\"level\":%s}",
+        s->ltssm_en ? "true" : "false");
+    modem_control_send(s, json);
+    g_free(json);
+    json = g_strdup_printf(
+        "{\"type\":\"tick\",\"virtual_ms\":%" PRId64 "}",
+        qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+    modem_control_send(s, json);
+}
+
+static void modem_tick_cb(void *opaque)
+{
+    Sm8250MhiState *s = opaque;
+    g_autofree char *json;
+
+    if (!s->external_modem) {
+        return;
+    }
+    json = g_strdup_printf(
+        "{\"type\":\"tick\",\"virtual_ms\":%" PRId64 "}",
+        qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+    modem_control_send(s, json);
+    timer_mod(s->modem_tick_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 10);
+}
+
+static void modem_control_apply(Sm8250MhiState *s,
+                                const uint8_t *buf, uint32_t len)
+{
+    g_autofree char *json = g_strndup((const char *)buf, len);
+    QObject *obj = qobject_from_json(json, NULL);
+    QDict *d;
+    const char *type;
+
+    if (!s->external_modem || !obj ||
+        qobject_type(obj) != QTYPE_QDICT) {
+        qobject_unref(obj);
+        return;
+    }
+    d = qobject_to(QDict, obj);
+    type = qdict_get_try_str(d, "type");
+    if (type && !strcmp(type, "state")) {
+        const char *power = qdict_get_try_str(d, "power");
+        int64_t ack = qdict_get_try_int(d, "bhi_ack", -1);
+
+        s->esoc_power = power && !strcmp(power, "on");
+        s->modem_status = qdict_get_try_bool(d, "mdm2ap_status",
+                                             false);
+        s->modem_errfatal = qdict_get_try_bool(d, "mdm2ap_errfatal",
+                                               false);
+        s->modem_wake_n = qdict_get_try_int(d, "wake_n", 1) != 0;
+        s->modem_link_ready = qdict_get_try_bool(d, "link_ready",
+                                                 false);
+        s->ee = qdict_get_try_int(d, "ee", s->ee);
+        if (s->bhi_pending && ack == s->bhi_pending_seq) {
+            s->bhi_pending = false;
+            s->bhi_status = (2u << 30) | s->bhi_pending_seq;
+            raise_event_irq(s, 0, s->bhi_intvec);
+        }
+        error_report("sm8250-mhi: external modem boot=%s "
+                     "status=%d wake_n=%d link_ready=%d ee=%u",
+                     qdict_get_try_str(d, "boot") ?: "?",
+                     s->modem_status, s->modem_wake_n,
+                     s->modem_link_ready, s->ee);
+        esoc_drive_outputs(s);
+        link_update(s);
+    } else {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "sm8250-mhi: modem control %s\n", json);
+    }
+    qobject_unref(obj);
 }
 
 static void mhi_set_state(Sm8250MhiState *s, uint32_t want)
@@ -933,6 +1075,21 @@ static void mhi_write32(Sm8250MhiState *s, hwaddr off, uint32_t val)
         case BHI_IMGTXDB: {
             uint32_t seq = val & 0x3fffffff;
 
+            if (s->external_modem) {
+                /* Descriptor only to the modem process; image
+                 * bytes are never fetched or executed.  Ack
+                 * comes back as a state report (bhi_ack). */
+                g_autofree char *json = g_strdup_printf(
+                    "{\"type\":\"bhi_image\",\"addr\":%" PRIu64
+                    ",\"size\":%u,\"seq\":%u}",
+                    ((uint64_t)s->bhi_imgaddr_hi << 32) |
+                    s->bhi_imgaddr_lo, s->bhi_imgsize, seq);
+                s->bhi_pending = true;
+                s->bhi_pending_seq = seq;
+                s->bhi_status = seq; /* pending, not SUCCESS */
+                modem_control_send(s, json);
+                break;
+            }
             /* Acknowledge only: image is never fetched or run. */
             qemu_log_mask(LOG_UNIMP,
                           "sm8250-mhi: BHI image 0x%" PRIx64 "+0x%x "
@@ -961,6 +1118,17 @@ static void mhi_write32(Sm8250MhiState *s, hwaddr off, uint32_t val)
             mhi_reset_state(s);
         } else {
             mhi_set_state(s, (val >> 8) & 0xff);
+        }
+        if (s->external_modem) {
+            static const char *names[] = {
+                "reset", "ready", "m0", "m1", "m2", "m3"
+            };
+            if (s->mhi_state < ARRAY_SIZE(names)) {
+                g_autofree char *json = g_strdup_printf(
+                    "{\"type\":\"mhi_state\",\"state\":\"%s\"}",
+                    names[s->mhi_state]);
+                modem_control_send(s, json);
+            }
         }
         break;
     case MHI_CCABAP_LO: set64_lo(&s->ccabap, val); break;
@@ -1301,6 +1469,9 @@ static void parf_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
     if (off == PARF_LTSSM) {
         s->ltssm_en = val & PARF_LTSSM_EN;
         link_update(s);
+        if (s->external_modem) {
+            modem_control_sync(s);
+        }
     } else if (off == PARF_INT_CLEAR) {
         s->parf[PARF_INT_STATUS / 4] &= ~val;
     }
@@ -1398,6 +1569,9 @@ static void perst_gpio(void *opaque, int n, int level)
 
     s->perst_asserted = !level; /* PERST# active low */
     link_update(s);
+    if (s->external_modem) {
+        modem_control_sync(s);
+    }
 }
 
 static void power_gpio(void *opaque, int n, int level)
@@ -1472,6 +1646,13 @@ static void sm8250_mhi_realize(DeviceState *dev, Error **errp)
                              "mdm2ap-wake", 1);
     s->esoc_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
                                  esoc_timer_cb, s);
+    s->modem_wake_n = true;
+    s->modem_tick_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                       modem_tick_cb, s);
+    if (s->external_modem) {
+        timer_mod(s->modem_tick_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 10);
+    }
     /* Handlers even with no backend yet: late connects. */
     qemu_chr_fe_set_handlers(&s->modem_chr, modem_chr_can_read,
                              modem_chr_read, modem_chr_event,
@@ -1507,6 +1688,17 @@ static void sm8250_mhi_reset_hold(Object *obj, ResetType type)
         s->perst_asserted = false;
         s->esoc_power = true;
     }
+    if (s->external_modem) {
+        s->modem_link_ready = false;
+        s->modem_status = false;
+        s->modem_errfatal = false;
+        s->modem_wake_n = true;
+        s->bhi_pending = false;
+        if (s->esoc_handshake) {
+            s->perst_asserted = true;
+            s->esoc_power = false;
+        }
+    }
     s->link_up = false;
     link_update(s); /* sets link_up + MHI READY/RESET */
     if (!s->link_up) {
@@ -1530,7 +1722,7 @@ static int sm8250_mhi_post_load(void *opaque, int version_id)
     s->link_up = link_up(s);
     qemu_set_irq(s->link_irq, s->link_up);
     esoc_drive_outputs(s);
-    esoc_eval(s); /* re-arm a power-up cut by the snapshot */
+    esoc_eval(s); /* re-arm / re-sync external modem state */
     update_irq(s);
     error_report("sm8250-mhi: post_load link=%d ltssm=%d "
                  "perst=%d esoc=%d mhi_state=%u ee=%u",
@@ -1604,6 +1796,8 @@ static const VMStateDescription vmstate_sm8250_mhi = {
 static const Property sm8250_mhi_properties[] = {
     DEFINE_PROP_BOOL("esoc-handshake", Sm8250MhiState,
                      esoc_handshake, false),
+    DEFINE_PROP_BOOL("external-modem", Sm8250MhiState,
+                     external_modem, false),
     DEFINE_PROP_BOOL("auto-link", Sm8250MhiState, auto_link, false),
     DEFINE_PROP_BOOL("loopback", Sm8250MhiState, loopback, true),
     DEFINE_PROP_UINT32("exec-env", Sm8250MhiState, exec_env,

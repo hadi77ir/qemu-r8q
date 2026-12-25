@@ -17,6 +17,18 @@
  * parent-supplied handler, or loop back to the paired channel
  * (chan ^ 1) when no handler is set and loopback is on.
  *
+ * External modem (property "external-modem", r8q quirk
+ * "sdx55-external-sim"): the SDX55 is a separate simulated
+ * device/process (contrib/r8q/sdx55-sim.py) with its own
+ * power/boot/link state.  QEMU is AP-side only: it forwards
+ * ap2mdm/PERST/LTSSM/BHI-descriptor/virtual-time control
+ * frames (modem chardev channel 255, JSON) and drives
+ * mdm2ap/WAKE#/link/EE/BHI-status solely from the process's
+ * state reports.  No peer connected = modem absent (status
+ * low, WAKE# high, link down).  Full simulation only: no
+ * modem computer is emulated and no stock modem firmware
+ * is ever executed; BHI carries a descriptor, never bytes.
+ *
  * eSoC handshake (property "esoc-handshake", r8q quirk
  * "esoc-sdx55-handshake"): modem starts unpowered with PERST#
  * asserted; GPIO in "ap2mdm-status" (TLMM 56) asserted and
@@ -123,6 +135,7 @@ struct Sm8250MhiState {
 
     /* Properties. */
     bool esoc_handshake;   /* ap2mdm/mdm2ap GPIO power sequence */
+    bool external_modem;   /* SDX55 state owned by peer process */
     bool auto_link;        /* preset LTSSM_EN at reset */
     bool loopback;         /* no handler: chan -> chan^1 queue */
     uint32_t exec_env;     /* initial BHI EXECENV */
@@ -154,6 +167,15 @@ struct Sm8250MhiState {
     bool ap2mdm_errfatal;  /* gpio in "ap2mdm-errfatal" */
     QEMUTimer *esoc_timer; /* power-up delay, not migrated */
     bool link_up;
+    /* External modem outputs (peer-owned, not migrated:
+     * re-queried from the process after snapshot load). */
+    bool modem_link_ready;
+    bool modem_status;     /* mdm2ap-status */
+    bool modem_errfatal;   /* mdm2ap-errfatal */
+    bool modem_wake_n;     /* WAKE# level, 1 = released */
+    uint32_t bhi_pending_seq;
+    bool bhi_pending;
+    QEMUTimer *modem_tick_timer; /* virtual-time ticks */
 
     /* Register files (guest-visible storage). */
     uint32_t parf[0x3000 / 4];
