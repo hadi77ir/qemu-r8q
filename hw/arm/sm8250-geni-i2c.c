@@ -545,7 +545,18 @@ static void geni_i2c_start_rx(Sm8250GeniI2cState *s)
         geni_i2c_finish(s);
         return;
     }
+    /*
+     * Run125: stock Samsung driver combined form (WRITE
+     * opcode, params bit2, txlen 1 rxlen 2 to 0x66) drains
+     * RX only on CMD_DONE; with RX_LAST alone its handler
+     * clears RX_LAST without draining and the level
+     * re-latches forever (freeze t=31.3).  The bus transfer
+     * is complete once RX bytes sit in the FIFO, so latch
+     * CMD_DONE with RX_LAST/WATERMARK; FIFO data stays
+     * readable after finish until drained.
+     */
     geni_i2c_refresh_watermarks(s);
+    geni_i2c_finish(s);
 }
 
 static void geni_i2c_tx_complete(Sm8250GeniI2cState *s)

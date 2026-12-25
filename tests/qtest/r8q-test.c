@@ -3654,6 +3654,10 @@ static uint32_t geni_read_reg(uint8_t addr, uint8_t reg, uint32_t len)
                      GENI_IRQ_RX_WM, ==, 0);
     g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
                      GENI_IRQ_RX_LAST, ==, GENI_IRQ_RX_LAST);
+    /* Run125: CMD_DONE latches with RX ready, before drain;
+     * stock driver drains only on CMD_DONE. */
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
     writel(GENI_BASE + GENI_RX_WM, 0);
     g_assert_cmpuint(readl(GENI_BASE + GENI_RX_FIFO_ST) &
                      0x1ffffff, ==, (len + 3) / 4);
