@@ -3900,3 +3900,21 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     task, 820 never fired.  Run133 queued stack_at
     980,1040 post-freeze.  Pushes proxy-blocked qemu
     ahead 28, Droidius ahead 7.
+118. Run133 stack + arbiter IRQ; freeze unchanged.
+    Run133 stack_at 980/1040: pc __const_udelay+0x74,
+    x1 msm_trigger_wdog_bite+0xb0 (slide 0x170000),
+    guest froze t=144.0 log_lines 14956, no
+    boot_completed, usb-peer no pullup, MHI 0 B.
+    SPMI arbiter v5 IRQ accumulation modelled behind
+    spmi-arbiter-irq (0ab9ba2eda): ACC_ENABLE/IRQ_STATUS/
+    IRQ_CLEAR, EE0 owner bitmap, QPNPINT EN/LATCHED
+    semantics reset-clear, parent PDC irq1 -> GIC SPI
+    481 (stock DTB).  Container build, qtest 45/45.
+    Run134 resume + spmi-arbiter-irq: same freeze
+    t=143.7 log_lines 14819, STACK x1
+    msm_trigger_wdog_bite+0xb0, psy still missing
+    t=69.2, usb no pullup, MHI 0 B, camera blocked adb.
+    Arbiter IRQ ruled out as freeze cause; next caller
+    of wdog bite (panic source, no panic log line) and
+    GENI kernel probe gate.  Pushes proxy-blocked,
+    retry linear backoff, work continues.
