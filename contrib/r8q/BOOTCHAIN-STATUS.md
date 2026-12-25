@@ -3976,3 +3976,8 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     cell registration), next breakpoint irq_init/
     mfd_add_devices return.  qtest 45/45 container.
     Push proxy-blocked ahead 39, linear backoff.
+    Run142 final: same external-modem panic t=143.4,
+    cap 2403 s wall, notifyesoc x6, mdmstatus/chgprobe
+    never hit, MHI 0 B, no boot_completed.  WAKE#/ID
+    fixes necessary, not sufficient: pcie client
+    link-power completion + MFD irq/cell gate remain.
