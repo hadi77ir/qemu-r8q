@@ -133,7 +133,7 @@
 #define I2C_OP_ADDR_ONLY   4
 #define I2C_OP_BUS_CLEAR   6
 #define I2C_OP_STOP_ON_BUS 7
-#define I2C_PARAM_READ            (1u << 2) /* ABL trace */
+#define I2C_PARAM_STOP_STRETCH    (1u << 2) /* i2c-qcom-geni */
 #define I2C_PARAM_IGNORE_ADD_NACK (1u << 6)
 #define I2C_SLV_ADDR_SHIFT 9
 #define I2C_SLV_ADDR_MASK  (0x7fu << I2C_SLV_ADDR_SHIFT)
@@ -565,9 +565,8 @@ static void geni_i2c_start_rx(Sm8250GeniI2cState *s)
         return;
     }
     /*
-     * Run125: stock Samsung driver combined form (WRITE
-     * opcode, params bit2, txlen 1 rxlen 2 to 0x66) drains
-     * RX only on CMD_DONE; with RX_LAST alone its handler
+     * Run125: stock Samsung driver drains RX only on
+     * CMD_DONE; with RX_LAST alone its handler
      * clears RX_LAST without draining and the level
      * re-latches forever (freeze t=31.3).  The bus transfer
      * is complete once RX bytes sit in the FIFO, so latch
@@ -593,15 +592,7 @@ static void geni_i2c_tx_complete(Sm8250GeniI2cState *s)
                      s->tx_need > 3 ? s->tx_buf[3] : 0);
     }
     geni_i2c_slave_write(s, s->cmd_addr, s->tx_buf, s->tx_need);
-    if (s->cmd_opcode == I2C_OP_WRITE_READ ||
-        (s->cmd_opcode == I2C_OP_WRITE &&
-         (s->cmd_params & I2C_PARAM_READ))) {
-        /*
-         * ABL combined transfer: WRITE opcode, params bit2
-         * set, TX pointer byte then RX phase (run116 trace:
-         * reads params 0x4a04, writes 0x4a00, RX length
-         * register stale at 1 for both).
-         */
+    if (s->cmd_opcode == I2C_OP_WRITE_READ) {
         geni_i2c_start_rx(s);
     } else {
         geni_i2c_finish(s);

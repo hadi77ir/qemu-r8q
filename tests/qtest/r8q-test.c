@@ -3798,6 +3798,28 @@ static void test_max77705_vbus_extcon(void)
 
     /* PMICID1 0x05 + PMICREV PASS3 (stock probe pair);
      * INTSRC latched CHG|USBC, W1C clears. */
+    /*
+     * Kernel form (run145): WRITE pointer byte with
+     * STOP_STRETCH params bit2 and stale RX_LEN=2, then a
+     * separate READ opcode.  Bit2 is not a combined-read
+     * trigger: consuming RX on the WRITE ate PMICID1/REV
+     * and the READ returned MAINCTRL1=0, so stock probe
+     * read pmic_id:0 pmic_rev:0 and exited before cells.
+     */
+    writel(GENI_BASE + GENI_TX_LEN, 1);
+    writel(GENI_BASE + GENI_RX_LEN, 2);
+    writel(GENI_BASE + GENI_M_CMD0,
+           GENI_CMD(1, 0x66) | BIT(2));
+    writel(GENI_BASE + GENI_TX_FIFO, 0x00);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    writel(GENI_BASE + GENI_M_IRQ_CLR, GENI_IRQ_DONE);
+    writel(GENI_BASE + GENI_RX_LEN, 1);
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(2, 0x66));
+    g_assert_cmphex(readl(GENI_BASE + GENI_RX_FIFO) & 0xff,
+                    ==, 5);
+    writel(GENI_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_DONE | GENI_IRQ_RX_LAST);
     g_assert_cmphex(geni_read_reg(0x66, 0x00, 1) & 0xff, ==, 5);
     g_assert_cmphex(geni_read_reg(0x66, 0x01, 1) & 0xff, ==, 3);
     /* MUIC FW rev/minor match PASS3 embedded header so
