@@ -1287,8 +1287,12 @@ static void rp_cfg_reset(Sm8250MhiState *s)
      * WAKE# edge, config window never scanned.
      */
     s->rp_cfg[0x34 / 4] = 0x70;
-    s->rp_cfg[0x70 / 4] = 0x10;              /* PCIe cap, root port */
-    s->rp_cfg[0x74 / 4] = 0x41;           /* cap: type 4 (RP) */
+    /* PCIe cap flags (cap+2): version 1, type 4 root port.
+     * Run148: type sat in dev-cap dword, pci_find_pcie_root_port
+     * returned NULL and mhi_arch_pcie_init faulted at +0x134
+     * dereferencing root+880. */
+    s->rp_cfg[0x70 / 4] = 0x10 | (1u << 16) | (4u << 20);
+    s->rp_cfg[0x74 / 4] = 0;                 /* dev cap */
     s->rp_cfg[0x7c / 4] = (1u << 4) | 1;     /* link cap x1 gen1 */
 }
 

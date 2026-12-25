@@ -3475,6 +3475,8 @@ static void test_pcie2_sdx55_mhi(void)
     /* RP Link Status DLLLA (DBI+0x80 bit29) clear link-down:
      * stock msm_pcie_confirm_linkup gates on it (run145). */
     g_assert_cmpuint(readl(0x64000080) & BIT(29), ==, 0);
+    /* RP PCIe cap flags: type 4 root port (run148 NULL root). */
+    g_assert_cmpuint((readl(0x64000070) >> 20) & 0xf, ==, 4);
     writel(0x01c10000 + 0x1b0, BIT(8)); /* LTSSM_EN */
     g_assert_cmpuint(readl(0x64000080) & BIT(29), ==, BIT(29));
     g_assert_cmpuint(readl(0x01c10000 + 0x1b0) & 0xff, ==, 0x11);
