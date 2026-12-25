@@ -3658,6 +3658,11 @@ static uint32_t geni_read_reg(uint8_t addr, uint8_t reg, uint32_t len)
      * stock driver drains only on CMD_DONE. */
     g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
                      GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    /* Run126: RX_LAST edge-latched; clear stays clear
+     * while FIFO undrained (no IRQ storm). */
+    writel(GENI_BASE + GENI_M_IRQ_CLR, GENI_IRQ_RX_LAST);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_RX_LAST, ==, 0);
     writel(GENI_BASE + GENI_RX_WM, 0);
     g_assert_cmpuint(readl(GENI_BASE + GENI_RX_FIFO_ST) &
                      0x1ffffff, ==, (len + 3) / 4);

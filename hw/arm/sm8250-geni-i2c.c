@@ -238,9 +238,13 @@ static void geni_i2c_refresh_watermarks(Sm8250GeniI2cState *s)
         } else {
             s->m_irq_status &= ~M_RX_FIFO_WATERMARK;
         }
-        if (s->rx_total - s->rx_pos <= 4) {
-            s->m_irq_status |= M_RX_FIFO_LAST;
-        }
+        /*
+         * RX_LAST is edge-latched at RX-ready (start_rx),
+         * never re-latched here: run126 handler cleared
+         * CMD_DONE|RX_LAST without draining and the level
+         * re-asserted forever.  Refresh only clears it
+         * once drained (below).
+         */
     } else {
         s->m_irq_status &= ~(M_RX_FIFO_WATERMARK | M_RX_FIFO_LAST);
     }
@@ -556,6 +560,9 @@ static void geni_i2c_start_rx(Sm8250GeniI2cState *s)
      * readable after finish until drained.
      */
     geni_i2c_refresh_watermarks(s);
+    if (s->rx_total <= 4) {
+        s->m_irq_status |= M_RX_FIFO_LAST;
+    }
     geni_i2c_finish(s);
 }
 
@@ -710,6 +717,11 @@ static uint32_t geni_i2c_rx_fifo_read(Sm8250GeniI2cState *s)
     }
     for (i = 0; i < 4 && s->rx_pos < s->rx_total; i++) {
         val |= (uint32_t)s->rx_buf[s->rx_pos++] << (8 * i);
+    }
+    if (s->rx_pos < s->rx_total &&
+        s->rx_total - s->rx_pos <= 4) {
+        /* Drained into final word: edge-latch RX_LAST. */
+        s->m_irq_status |= M_RX_FIFO_LAST;
     }
     if (s->cmd_active && s->rx_total &&
         s->rx_pos >= s->rx_total) {
