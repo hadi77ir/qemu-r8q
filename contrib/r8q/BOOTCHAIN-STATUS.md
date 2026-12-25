@@ -3791,3 +3791,21 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next: trace PM ops after slave4 GPIO creator and
     ABL max77705 I2C failure vs run113; do not guess
     subtype/count further without that evidence.
+112. Run115/116/117 stage112 trace verdict + MUIC/charger.
+    Host reachable in outage window, load ~0.9.  Build +
+    qtest 45/45 at ac3ee62d3b.  Diag capture cap240:
+    GENI cmds 395x addr 0x25, 3x 0x69, 2x FG 0x36, none
+    to PMIC 0x66 in first 400; 0x25/0x69 NACKed, ABL
+    loops max77705 init.  Mainline max77705-private.h
+    8-bit: PMIC 0xcc, charger 0xd2, FG 0x6c, MUIC 0x4a,
+    debug 0xc4 (7-bit 0x66/0x69/0x36/0x25/0x62).
+    MUIC+charger stored regfiles added (605f6539b5,
+    semantics unverified, zero seed, vmstate v2) +
+    qtest helper RX_LEN clear (7d23193091), qtest 45/45.
+    Run116: writes still failed code10; RX length stale
+    at 1, direction is params bit2 (reads 0x4a04, writes
+    0x4a00).  Combined RX gated on bit2 (e85d79e418),
+    qtest 45/45.  Run117 full capture+resume running:
+    ccic PC samples past 394 s, full init slow, kernel
+    entry not yet reached at report time.  Pushes still
+    proxy-blocked (qemu ahead 9, Droidius ahead 4).
