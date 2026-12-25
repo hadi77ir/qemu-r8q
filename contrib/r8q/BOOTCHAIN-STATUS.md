@@ -4018,3 +4018,14 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     across PON trials (notify 9 PRIMARY_CRASH x3).
     Simulator must re-edge WAKE per trial after
     AP2MDM_STATUS, before IMG_XFER_FAIL.
+    Run145 (WAKE re-edge e465c87f81, sim 7/7 container,
+    taskset 10,11): handle_wake_irq x320, msm_pcie_
+    enumerate x315 (x0=2 PCIe2 from modem powerup; early
+    x0=0 hits are cnss_pci_init), PCIe2 link up L0 then
+    PERST reassert per edge -- enumerate runs but fails,
+    MHI 0 B, notify 9 x3, same external-modem panic.
+    Re-edge necessary, not sufficient; next why enumerate
+    fails (LTSSM state/config read).  MFD: max77705_
+    irq_init never hit, mfd_add_devices hits are cs35l41
+    only, chgprobe never -- probe stops between ID/REV
+    and irq_init (fw_setting/gpio_request), psy missing.
