@@ -3820,3 +3820,15 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Resume with snapshot-compat + both quirks running;
     max77705 psy still missing at t=65.1 early log.
     Pushes proxy-blocked qemu ahead 12, Droidius 4.
+114. Run119 resume verdict: identity populates, boot freezes.
+    Resume snapshot-compat + pm8150l-gpio-identity +
+    max77705-muic-charger: qcom-spmi-gpio pm8150l
+    pin_config_group_set op failed group 8 t=31.3 (pm8150
+    group 4 t=62.6), max77705 psy still missing t=65.1,
+    GENI kernel cmds 0, guest froze t=139.9 (sample
+    1083/1443 s wall same PC ffffff8009e0d194, log_lines
+    14819), no boot_completed, usb-peer no pullup, MHI
+    bridge 0 B.  Killed at freeze.  Next: SPMI GPIO
+    pin_config semantics (mode/pull/drive regs) from
+    mainline qcom-spmi-gpio, symbolize frozen PC, MUIC
+    status seed from Samsung ccic source.
