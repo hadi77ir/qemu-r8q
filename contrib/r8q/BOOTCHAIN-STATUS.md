@@ -4054,3 +4054,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     MAX77705 IRQ level (gpio11) vs udelay, DWC3
     RUN_STOP/VBUS after psy present, modem powerup
     re-trial past t=98.4.
+124. Run148-152 frozen stack, RP cap, MAX77705 INT, EE.
+    Frozen t=98.4 symbolized (kallsym slide 0x170000):
+    die <- do_page_fault <- mhi_arch_pcie_init+0x134,
+    ldr x8,[x0,#880] after pci_find_pcie_root_port.
+    RP PCIe cap type 4 sat in dev-cap dword, not cap
+    flags cap+2; guest never recognised a root port,
+    lookup NULL (2eeeecdf15, qtest type assert).
+    Snapshot kernel caches RP cap at scan: composed119
+    resume still died; recapture composed150 68 s wall
+    (identity/MUIC quirks excluded from capture, as
+    run119; ABL loops with them), resume full quirks.
+    MAX77705 INT wired active-low from INTSRC&~MASK to
+    PM8150L gpio11 SPMI 4,0xca + QPNPINT RT/LATCHED
+    bit0 + arbiter recompute (c4ac453f0d, qtest
+    unmask->gpio11 low/latched/IRQ_STATUS/owner,
+    clear drains).  External EE peer-owned: link reset
+    no longer overwrites sim SBL with AMSS, peer death
+    EE=PBL/link down/no loopback (5c28fcf43c, qtest
+    SBL BHI pending EXECENV=1, ack AMSS, death
+    all-ones).  Python sim/qmi/bridge 29 tests OK.
+    Run151/152: mhiprobe+mhiarch pass, no die t=98.4,
+    guest to t=143.5, config trace BAR0 0x64300000
+    assign, command MEM/bus-master, devctl 0xf, zero
+    BAR writes, MHI 0 B, notifyesoc 9, panic
+    mdm_subsys_powerup+0x574 external modem.  Next:
+    BAR read trace (8ffd827ddd) run153 -- probe
+    rejects BAR values or waits pre-BHI.  DWC3:
+    charger cell probes, status 0x00 t=69.2, INT wired,
+    configfs still -19 t=97.2, usb-peer no pullup/adb;
+    psy presence not directly proven.  Camera:
+    sec-camera-provider running, cameraserver t=97.7,
+    capture unexercised (no adb/shell), CCI zero
+    slaves/no IRQ in production wiring, OIS NACK.
+    Pushes proxy-blocked, linear backoff.
