@@ -282,6 +282,33 @@ static int geni_i2c_post_load(void *opaque, int version_id)
         /* Resume-only: MUIC status over restored regs. */
         max77705_muic_seed(s);
     }
+    if (quirks_enabled("snapshot-compat") && s->cmd_active) {
+        /*
+         * Run124: composed119 snapshot carries an ABL-era
+         * active command (got=1 need=1 rx 2 bytes undrained,
+         * RX_WATERMARK|RX_LAST latched) from before the
+         * identity/MUIC quirks existed.  On resume the kernel
+         * driver enables IRQs with no current message, clears
+         * RX_LAST without draining, and the level re-latches
+         * forever (IRQ storm, freeze t=31.3).  A fresh capture
+         * with the quirks completes ABL transfers, so this
+         * stale state is a snapshot-compat artefact: drop the
+         * restored command, keep slave regfiles.
+         */
+        error_report("sm8250-geni-i2c: post_load dropping "
+                     "stale snapshot command addr=0x%02x op=%u "
+                     "rx %u/%u status=0x%x",
+                     s->cmd_addr, s->cmd_opcode, s->rx_pos,
+                     s->rx_total, s->m_irq_status);
+        s->cmd_active = false;
+        s->rx_total = 0;
+        s->rx_pos = 0;
+        s->tx_need = 0;
+        s->tx_got = 0;
+        s->m_irq_status &= ~(M_RX_FIFO_WATERMARK |
+                             M_RX_FIFO_LAST | M_TX_FIFO_WATERMARK);
+        geni_i2c_update_irq(s);
+    }
     return 0;
 }
 
