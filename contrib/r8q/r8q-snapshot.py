@@ -546,6 +546,30 @@ def dump_boot_log(args, tag, qmp):
         print(f"boot-log dump failed: {e}", flush=True)
 
 
+def dump_dtbo_strings(args, qmp):
+    """ABL seclog/secdbg strings naming dtbo/overlay/FDT at
+    kernel entry: settles dtbo-apply without adb.  Guest is
+    stopped; same regions dump_boot_log reads."""
+    try:
+        for name, val, size in (("seclog", 0x9F200000, 0x200000),
+                                ("secdbg", 0x9F000000, 0x1FF000)):
+            path = os.path.join(args.scratch,
+                                f"snap-capture.{name}.bin")
+            qmp.cmd("pmemsave", {"val": val, "size": size,
+                                 "filename": path})
+            data = open(path, "rb").read()
+            hits = [x.decode(errors="replace")[:200]
+                    for x in re.findall(rb"[ -~]{8,}", data)
+                    if re.search(rb"dtbo|overlay|fdt|device.?tree",
+                                 x, re.I)]
+            print(f"dtbo-strings {name}: {len(hits)} hits",
+                  flush=True)
+            for h in hits:
+                print("  " + h, flush=True)
+    except Exception as e:
+        print(f"dtbo-strings dump failed: {e}", flush=True)
+
+
 def cmd_capture(args):
     t0 = time.time()
     proc, qmp = launch(args, "snap-capture", [])
@@ -582,6 +606,7 @@ def cmd_capture(args):
                       "kernel init", flush=True)
                 break
         print("stop:", qmp.cmd("stop"), flush=True)
+        dump_dtbo_strings(args, qmp)
         st = migrate_out(qmp, args.snapshot)
         print(f"migrate completed ram={st.get('ram', {})}",
               flush=True)

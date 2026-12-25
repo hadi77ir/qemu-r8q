@@ -388,6 +388,25 @@ static UfsReqResult ufs_process_scsi_cmd(UfsLu *lu, UfsRequest *req)
         return ufs_emulate_scsi_cmd(lu, req);
     }
 
+    /* r8q dtbo-apply audit: raw CDB extent of every SCSI
+     * read/write, so capture can tell whether ABL read the
+     * dtbo partition (lun0 LBA 152083..154642, 4096-byte
+     * blocks per stock GPT) before kernel entry. */
+    switch (cdb[0]) {
+    case READ_10:
+    case WRITE_10:
+        trace_ufs_scsi_rw(lu->lun, cdb[0], ldl_be_p(&cdb[2]),
+                          lduw_be_p(&cdb[7]));
+        break;
+    case READ_16:
+    case WRITE_16:
+        trace_ufs_scsi_rw(lu->lun, cdb[0], ldq_be_p(&cdb[2]),
+                          ldl_be_p(&cdb[10]));
+        break;
+    default:
+        break;
+    }
+
     /*
      * scsi-hd implements SYNCHRONIZE CACHE(10) only, while Linux sends the
      * 16-byte variant to zoned disks. scsi-hd flushes the whole medium for
