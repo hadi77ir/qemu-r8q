@@ -3600,6 +3600,7 @@ static void geni_write_bytes(uint8_t addr, const uint8_t *buf,
     uint32_t i;
 
     writel(GENI_BASE + GENI_TX_LEN, len);
+    writel(GENI_BASE + GENI_RX_LEN, 0);
     writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(1, addr));
     writel(GENI_BASE + GENI_TX_WM, 1);
     g_assert_cmpuint(readl(GENI_BASE + GENI_STATUS) & 1, ==, 1);
