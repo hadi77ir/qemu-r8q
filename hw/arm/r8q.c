@@ -156,6 +156,12 @@ static const QuirkInfo r8q_quirks[] = {
       "bridge (implies dwc3-gadget-core): connect/reset/"
       "setup events, EP0+bulk TRB DMA; opt-in only, in no "
       "preset, so stock/snapshot quirk sets are unchanged" },
+    { "max77705-vbus-extcon", "soc:sm8250", "usb-vbus",
+      "GENI I2C SE 0x980000 (FIFO, SPI 0x259) + MAX77705 "
+      "slave 0x66 charger/Type-C with VBUS present, so the "
+      "stock driver registers psy/extcon and dwc3-msm "
+      "starts gadget pullup; opt-in only, in no preset, "
+      "stock/snapshot quirk sets unchanged (W1.5 USB)" },
     { "pcie2-sdx55-mhi", "soc:sm8250", "pcie-mhi",
       "PCIe2 RC + SDX55 endpoint/MHI rings model instead of "
       "stubs; opt-in only, in no preset, stock/snapshot quirk "

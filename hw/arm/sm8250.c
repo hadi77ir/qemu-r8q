@@ -20,6 +20,7 @@
 #include "hw/arm/sm8250.h"
 #include "hw/arm/sm8250-mhi.h"
 #include "hw/arm/sm8250-cci.h"
+#include "hw/arm/sm8250-geni-i2c.h"
 #include "hw/char/pl011.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
@@ -7183,6 +7184,24 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 0x03d00000, 1);
         /* kgsl-3d0 IRQ: SPI 300 (kona-gpu.dtsi). */
         sysbus_connect_irq(SYS_BUS_DEVICE(gpu_dev), 0, s->spi[300]);
+    }
+
+    /*
+     * GENI I2C SE + MAX77705 VBUS/extcon surface, only under
+     * its quirk.  i2c@980000 qcom,i2c-geni, SPI 0x259 (r8q
+     * DT); MAX77705 at 0x66 with VBUS present so dwc3-msm
+     * glue stops deferring gadget pullup.  The MAX77705 INT
+     * line (pm8150l gpio11) is not wired.
+     */
+    if (quirks_enabled("max77705-vbus-extcon")) {
+        DeviceState *geni = qdev_new(TYPE_SM8250_GENI_I2C);
+
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(geni),
+                                 &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(geni), 0,
+                                SM8250_GENI_I2C_BASE, 1);
+        sysbus_connect_irq(SYS_BUS_DEVICE(geni), 0,
+                           s->spi[SM8250_GENI_I2C_SPI]);
     }
 
     /*

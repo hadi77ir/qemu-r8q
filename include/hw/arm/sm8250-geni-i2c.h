@@ -1,0 +1,84 @@
+/*
+ * Qualcomm GENI Serial Engine in I2C master mode (FIFO) with a
+ * MAX77705 companion PMIC slave, for the r8q USB VBUS/extcon
+ * surface.  See hw/arm/sm8250-geni-i2c.c for register sources.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * Wiring (parent, behind the "max77705-vbus-extcon" quirk):
+ *   TYPE_SM8250_GENI_I2C mmio 0x4000 at 0x00980000, 1 sysbus
+ *     IRQ = SPI 0x259 [r8q DT: i2c@980000 qcom,i2c-geni].
+ *     Window size UNVERIFIED (DT reg size not supplied); 0x4000
+ *     covers the summary SE_IRQ_EN at +0xe1c.
+ *   MAX77705 PMIC/charger slave at 7-bit 0x66 [r8q DT], VBUS
+ *     present.  Its INT line (pm8150l gpio11, SPMI 4,0xca,0,8)
+ *     is NOT wired: no SPMI GPIO interrupt injection exists yet,
+ *     so attach state is visible by polling INTSRC/status.
+ *   MAX77705 fuel-gauge slave at 7-bit 0x36: address INFERRED
+ *     (mainline simple-mfd-i2c separate client, MAX17042-family
+ *     standard address), not confirmed from the r8q DT.
+ *   No USBC/PDIC slave address is confirmed, so none is ACKed;
+ *     unknown addresses NACK truthfully.
+ */
+#ifndef HW_ARM_SM8250_GENI_I2C_H
+#define HW_ARM_SM8250_GENI_I2C_H
+
+#include "hw/core/sysbus.h"
+#include "hw/core/irq.h"
+#include "qom/object.h"
+
+#define TYPE_SM8250_GENI_I2C "sm8250-geni-i2c"
+
+#define SM8250_GENI_I2C_BASE      0x00980000ULL
+#define SM8250_GENI_I2C_MMIO_SIZE 0x4000
+#define SM8250_GENI_I2C_SPI       0x259
+
+#define GENI_I2C_FIFO_MAX_BYTES 8192
+
+struct Sm8250GeniI2cState {
+    SysBusDevice parent_obj;
+    MemoryRegion iomem;
+    qemu_irq irq;
+
+    /* properties */
+    bool vbus_present;
+
+    /* GENI SE common / I2C master state */
+    uint32_t spare[SM8250_GENI_I2C_MMIO_SIZE / 4];
+    uint32_t m_cmd0;
+    uint32_t m_irq_status;
+    uint32_t m_irq_en;
+    uint32_t s_irq_status;
+    uint32_t s_irq_en;
+    uint32_t se_irq_en;
+    uint32_t dma_mode_en;
+    uint32_t tx_trans_len;
+    uint32_t rx_trans_len;
+    uint32_t tx_watermark;
+    uint32_t rx_watermark;
+    uint32_t rx_rfr_watermark;
+    uint32_t gp_length;
+
+    bool cmd_active;
+    uint32_t cmd_opcode;
+    uint32_t cmd_addr;
+    uint32_t cmd_params;
+    uint8_t tx_buf[GENI_I2C_FIFO_MAX_BYTES];
+    uint32_t tx_need;
+    uint32_t tx_got;
+    uint8_t rx_buf[GENI_I2C_FIFO_MAX_BYTES];
+    uint32_t rx_total;
+    uint32_t rx_pos;            /* bytes drained via RX FIFO */
+
+    /* MAX77705 PMIC/charger slave (0x66), 8-bit registers */
+    uint8_t pmic_regs[256];
+    uint8_t pmic_ptr;
+
+    /* MAX77705 fuel gauge slave (0x36), 16-bit registers */
+    uint16_t fg_regs[256];
+    uint8_t fg_ptr;
+    bool fg_lo_phase;           /* next byte is the low byte */
+};
+OBJECT_DECLARE_SIMPLE_TYPE(Sm8250GeniI2cState, SM8250_GENI_I2C)
+
+#endif /* HW_ARM_SM8250_GENI_I2C_H */

@@ -3559,6 +3559,228 @@ static void test_mhi_modem_chardev(void)
     qtest_end();
 }
 
+/* GENI I2C SE 0x980000 + MAX77705 VBUS/extcon surface. */
+#define GENI_BASE        0x00980000ULL
+#define GENI_STATUS      0x040
+#define GENI_FW_REV      0x068
+#define GENI_TX_LEN      0x26c
+#define GENI_RX_LEN      0x270
+#define GENI_M_CMD0      0x600
+#define GENI_M_CTRL      0x604
+#define GENI_M_IRQ_ST    0x610
+#define GENI_M_IRQ_EN    0x614
+#define GENI_M_IRQ_CLR   0x618
+#define GENI_M_IRQ_EN_SET 0x61c
+#define GENI_M_IRQ_EN_CLR 0x620
+#define GENI_TX_FIFO     0x700
+#define GENI_RX_FIFO     0x780
+#define GENI_RX_FIFO_ST  0x804
+#define GENI_TX_WM       0x80c
+#define GENI_GP_LENGTH   0x910
+#define GENI_SE_IRQ_EN   0xe1c
+#define GENI_HW_PARAM0   0xe24
+#define GENI_IRQ_DONE    BIT(0)
+#define GENI_IRQ_ILLEGAL BIT(2)
+#define GENI_IRQ_FAILURE BIT(3)
+#define GENI_IRQ_CANCEL  BIT(4)
+#define GENI_IRQ_GP1     BIT(10)
+#define GENI_IRQ_RX_WM   BIT(26)
+#define GENI_IRQ_RX_LAST BIT(27)
+#define GENI_IRQ_TX_WM   BIT(30)
+#define GENI_CMD(op, addr) (((uint32_t)(op) << 27) | \
+                            ((uint32_t)(addr) << 9))
+
+static void geni_write_bytes(uint8_t addr, const uint8_t *buf,
+                             uint32_t len)
+{
+    uint32_t i;
+
+    writel(GENI_BASE + GENI_TX_LEN, len);
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(1, addr));
+    writel(GENI_BASE + GENI_TX_WM, 1);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_STATUS) & 1, ==, 1);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_TX_WM, ==, GENI_IRQ_TX_WM);
+    for (i = 0; i < len; i += 4) {
+        uint32_t word = 0, j;
+
+        for (j = 0; j < 4 && i + j < len; j++) {
+            word |= (uint32_t)buf[i + j] << (8 * j);
+        }
+        writel(GENI_BASE + GENI_TX_FIFO, word);
+    }
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_STATUS) & 1, ==, 0);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_GP_LENGTH), ==, len);
+    writel(GENI_BASE + GENI_TX_WM, 0);
+    writel(GENI_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_DONE | GENI_IRQ_TX_WM);
+}
+
+/* WRITE_READ one register-pointer byte, read len <= 4 bytes. */
+static uint32_t geni_read_reg(uint8_t addr, uint8_t reg, uint32_t len)
+{
+    uint32_t word, i;
+
+    writel(GENI_BASE + GENI_TX_LEN, 1);
+    writel(GENI_BASE + GENI_RX_LEN, len);
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(3, addr));
+    writel(GENI_BASE + GENI_TX_WM, 1);
+    writel(GENI_BASE + GENI_TX_FIFO, reg);
+    writel(GENI_BASE + GENI_TX_WM, 0);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_RX_FIFO_ST) &
+                     0x1ffffff, ==, (len + 3) / 4);
+    word = readl(GENI_BASE + GENI_RX_FIFO);
+    for (i = 4; i < len; i += 4) {
+        word |= readl(GENI_BASE + GENI_RX_FIFO) << (8 * i);
+    }
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_GP_LENGTH), ==, 1 + len);
+    writel(GENI_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_DONE | GENI_IRQ_RX_WM | GENI_IRQ_RX_LAST);
+    return word;
+}
+
+static void test_max77705_vbus_extcon(void)
+{
+    uint32_t irq_mask = GENI_IRQ_DONE | GENI_IRQ_ILLEGAL |
+                        GENI_IRQ_FAILURE | GENI_IRQ_CANCEL |
+                        GENI_IRQ_GP1 | GENI_IRQ_RX_WM |
+                        GENI_IRQ_RX_LAST | GENI_IRQ_TX_WM;
+    uint32_t v;
+
+    /* Quirk off: no GENI identity at 0x980000. */
+    qtest_start("-machine r8q,quirks=none "
+                "-m 512M -smp 2 -display none");
+    g_assert_cmphex(readl(GENI_BASE + GENI_FW_REV), ==, 0);
+    g_assert_cmphex(readl(GENI_BASE + GENI_HW_PARAM0), ==, 0);
+    qtest_end();
+
+    qtest_start("-machine r8q,quirks=max77705-vbus-extcon "
+                "-m 512M -smp 2 -display none");
+    /* GENI identity: I2C protocol, FIFO width/depth. */
+    g_assert_cmpuint((readl(GENI_BASE + GENI_FW_REV) >> 8) &
+                     0xff, ==, 3);
+    g_assert_cmphex(readl(GENI_BASE + GENI_HW_PARAM0), ==,
+                    (4u << 24) | (16u << 16));
+    g_assert_cmpuint(readl(GENI_BASE + GENI_SE_IRQ_EN) & BIT(2),
+                     ==, BIT(2));
+    /* IRQ enable set/clear registers. */
+    writel(GENI_BASE + GENI_M_IRQ_EN_SET, irq_mask);
+    g_assert_cmphex(readl(GENI_BASE + GENI_M_IRQ_EN), ==,
+                    irq_mask);
+    writel(GENI_BASE + GENI_M_IRQ_EN_CLR, GENI_IRQ_GP1);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_EN) &
+                     GENI_IRQ_GP1, ==, 0);
+    writel(GENI_BASE + GENI_M_IRQ_EN_SET, GENI_IRQ_GP1);
+
+    /*
+     * Charger status block: INT_OK/DETAILS_00..DTLS_03 read
+     * as VBUS valid + full (observed Samsung dump values).
+     */
+    writel(GENI_BASE + GENI_TX_LEN, 1);
+    writel(GENI_BASE + GENI_RX_LEN, 5);
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(3, 0x66));
+    writel(GENI_BASE + GENI_TX_WM, 1);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_TX_WM, ==, GENI_IRQ_TX_WM);
+    writel(GENI_BASE + GENI_TX_FIFO, 0xb2);
+    writel(GENI_BASE + GENI_TX_WM, 0);
+    v = readl(GENI_BASE + GENI_RX_FIFO_ST);
+    g_assert_cmpuint(v & 0x1ffffff, ==, 2);
+    g_assert_cmpuint(v & BIT(31), ==, 0); /* not last word */
+    g_assert_cmphex(readl(GENI_BASE + GENI_RX_FIFO), ==,
+                    0x0038e0df);
+    v = readl(GENI_BASE + GENI_RX_FIFO_ST);
+    g_assert_cmpuint(v & 0x1ffffff, ==, 1);
+    g_assert_cmpuint(v & BIT(31), ==, BIT(31)); /* RX_LAST */
+    g_assert_cmphex(readl(GENI_BASE + GENI_RX_FIFO), ==, 0xff);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_GP_LENGTH), ==, 6);
+    /* SPI 0x259 pending at the GIC distributor. */
+    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x248) & BIT(25),
+                     ==, BIT(25));
+    writel(GENI_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_DONE | GENI_IRQ_RX_WM | GENI_IRQ_RX_LAST);
+    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x248) & BIT(25),
+                     ==, 0);
+
+    /* PMICREV PASS3; INTSRC latched CHG|USBC, W1C clears. */
+    g_assert_cmphex(geni_read_reg(0x66, 0x01, 1) & 0xff, ==, 3);
+    g_assert_cmphex(geni_read_reg(0x66, 0x22, 1) & 0xff, ==,
+                    0x09);
+    geni_write_bytes(0x66, (const uint8_t[]){ 0x22, 0x09 }, 2);
+    g_assert_cmphex(geni_read_reg(0x66, 0x22, 1) & 0xff, ==, 0);
+
+    /* Config registers store; status registers are read-only. */
+    geni_write_bytes(0x66, (const uint8_t[]){ 0xb7, 0x15 }, 2);
+    g_assert_cmphex(geni_read_reg(0x66, 0xb7, 1) & 0xff, ==,
+                    0x15);
+    geni_write_bytes(0x66, (const uint8_t[]){ 0xb7, 0x14 }, 2);
+    geni_write_bytes(0x66, (const uint8_t[]){ 0xb2, 0x00 }, 2);
+    g_assert_cmphex(geni_read_reg(0x66, 0xb2, 1) & 0xff, ==,
+                    0xdf);
+
+    /* Plain READ from the latched pointer. */
+    geni_write_bytes(0x66, (const uint8_t[]){ 0xb2 }, 1);
+    writel(GENI_BASE + GENI_RX_LEN, 4);
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(2, 0x66));
+    g_assert_cmphex(readl(GENI_BASE + GENI_RX_FIFO), ==,
+                    0x0038e0df);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    writel(GENI_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_DONE | GENI_IRQ_RX_WM | GENI_IRQ_RX_LAST);
+
+    /* Fuel gauge SOCREP 100.00% at inferred 0x36. */
+    g_assert_cmphex(geni_read_reg(0x36, 0x06, 2) & 0xffff, ==,
+                    0x0064);
+
+    /* ADDR_ONLY ACKs 0x66, NACKs unclaimed 0x25. */
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(4, 0x66));
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    writel(GENI_BASE + GENI_M_IRQ_CLR, GENI_IRQ_DONE);
+    writel(GENI_BASE + GENI_TX_LEN, 1);
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(1, 0x25));
+    v = readl(GENI_BASE + GENI_M_IRQ_ST);
+    g_assert_cmpuint(v & GENI_IRQ_GP1, ==, GENI_IRQ_GP1);
+    g_assert_cmpuint(v & GENI_IRQ_FAILURE, ==, GENI_IRQ_FAILURE);
+    g_assert_cmpuint(v & GENI_IRQ_DONE, ==, 0);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_GP_LENGTH), ==, 0);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_STATUS) & 1, ==, 0);
+    writel(GENI_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_GP1 | GENI_IRQ_FAILURE);
+
+    /* Illegal opcode and cancel are truthful. */
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(5, 0x66));
+    v = readl(GENI_BASE + GENI_M_IRQ_ST);
+    g_assert_cmpuint(v & GENI_IRQ_ILLEGAL, ==, GENI_IRQ_ILLEGAL);
+    writel(GENI_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_ILLEGAL | GENI_IRQ_FAILURE);
+    writel(GENI_BASE + GENI_TX_LEN, 4);
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(1, 0x66));
+    writel(GENI_BASE + GENI_TX_WM, 1);
+    writel(GENI_BASE + GENI_M_CTRL, BIT(2)); /* cancel */
+    v = readl(GENI_BASE + GENI_M_IRQ_ST);
+    g_assert_cmpuint(v & GENI_IRQ_CANCEL, ==, GENI_IRQ_CANCEL);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_STATUS) & 1, ==, 0);
+    writel(GENI_BASE + GENI_TX_WM, 0);
+    writel(GENI_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_CANCEL | GENI_IRQ_TX_WM);
+
+    /* SoC reset: GENI clears, MAX77705 VBUS state retained. */
+    qtest_system_reset(global_qtest);
+    g_assert_cmphex(readl(GENI_BASE + GENI_M_IRQ_EN), ==, 0);
+    writel(GENI_BASE + GENI_M_IRQ_EN_SET, irq_mask);
+    g_assert_cmphex(geni_read_reg(0x66, 0xb2, 1) & 0xff, ==,
+                    0xdf);
+    qtest_end();
+}
+
 static void test_cam_cci_tlmm(void)
 {
     qtest_start("-machine r8q,quirks=cam-cci-tlmm "
@@ -3655,5 +3877,7 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/pcie2-sdx55-mhi", test_pcie2_sdx55_mhi);
     qtest_add_func("/r8q/mhi-modem-chardev", test_mhi_modem_chardev);
     qtest_add_func("/r8q/cam-cci-tlmm", test_cam_cci_tlmm);
+    qtest_add_func("/r8q/max77705-vbus-extcon",
+                   test_max77705_vbus_extcon);
     return g_test_run();
 }
