@@ -3796,6 +3796,10 @@ static void test_max77705_vbus_extcon(void)
      * INTSRC latched CHG|USBC, W1C clears. */
     g_assert_cmphex(geni_read_reg(0x66, 0x00, 1) & 0xff, ==, 5);
     g_assert_cmphex(geni_read_reg(0x66, 0x01, 1) & 0xff, ==, 3);
+    /* MUIC FW rev/minor match PASS3 embedded header so
+     * Samsung fw_update exits without flashing. */
+    g_assert_cmphex(geni_read_reg(0x25, 0x01, 1) & 0xff, ==, 0x29);
+    g_assert_cmphex(geni_read_reg(0x25, 0x09, 1) & 0xff, ==, 0x00);
     g_assert_cmphex(geni_read_reg(0x66, 0x22, 1) & 0xff, ==,
                     0x09);
     geni_write_bytes(0x66, (const uint8_t[]){ 0x22, 0x09 }, 2);

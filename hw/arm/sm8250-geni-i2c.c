@@ -275,7 +275,12 @@ static bool max77705_pmic_w1c(uint8_t reg)
 
 static void max77705_muic_seed(Sm8250GeniI2cState *s)
 {
-    s->muic_regs[0x01] = 0x01;
+    /* UIC_FW_REV/MINOR = PASS3 embedded header (0x29/0x00):
+     * Samsung max77705_usbc_fw_update then takes the
+     * "Don't need to update!" exit; 0x01 entered secure
+     * flashing and blocked MFD probe before cells. */
+    s->muic_regs[0x01] = 0x29;
+    s->muic_regs[0x09] = 0x00;
     s->muic_regs[0x06] = s->vbus_present ? 0x27 : 0x07;
     s->muic_regs[0x08] = s->vbus_present ? 0x81 : 0x00;
     s->muic_regs[0x0e] = 0x04;
@@ -384,9 +389,8 @@ static void max77705_seed(Sm8250GeniI2cState *s)
      * BC_STATUS (b7 VBUSDet, [1:0] ChgTyp 1=SDP),
      * 0x0b CC_STATUS1 CCStat.  Zero seed decodes as
      * UIADC=GND + FW dead, which ABL polls forever
-     * (run117 regs 1/2).  FW_REV value unverified
-     * (nonzero = USBC FW alive; in-tree blobs 0x29/0x01
-     * by pass, r8q pass unknown).  SYSMsgI/BOOT_POR
+     * (run117 regs 1/2).  FW_REV 0x29 = PASS3 embedded
+     * header, matching PMICID1 PASS3 seed.  SYSMsgI/BOOT_POR
      * timing unverified: present steady state only.
      */
     max77705_muic_seed(s);
