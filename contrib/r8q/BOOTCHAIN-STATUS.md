@@ -3832,3 +3832,25 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     pin_config semantics (mode/pull/drive regs) from
     mainline qcom-spmi-gpio, symbolize frozen PC, MUIC
     status seed from Samsung ccic source.
+115. Run120 MV pads + MUIC status; freeze moves earlier.
+    pin_config root cause: DTBO power-source=<1> pins
+    presented GPIO_LV (num_sources=1), config_set
+    -EINVAL pre-write.  MV subtype 0x11 on PM8150
+    gpio9/10, PM8150L gpio8/11, PM8150B gpio5 +
+    PM8150B identity (275fa14f79, quirk-gated).
+    MUIC regs 1/2 = UIC_FW_REV/UIC_INT, status
+    0x06/0x07/0x08 (Samsung ccic); seed FW nonzero
+    (value unverified), STATUS1 0x27, BC 0x81 VBUS,
+    masks 04/20/00/f0; post_load re-apply 6e3f4fe.
+    Frozen run119 PC ffffff8009e0d194 =
+    __const_udelay+0x88 (slide 0x170000, kallsym.py).
+    qtest 45/45 container.  Fresh capture both quirks
+    stalls SBL1 creator PC 0x14824264 (run120).
+    Resume composed119 both quirks: pin_config
+    failures 0, but guest froze t=31.3 log_lines=858
+    (run119: t=139.9), samples geni_i2c_irq+0x5c,
+    arch_counter_get_cntvct via sched_clock; no
+    boot_completed, usb no pullup, MHI 0 B, camera
+    blocked adb.  Next: A/B identity-only vs
+    MUIC-only resume cap700, GENI IRQ/transfer trace.
+    Pushes proxy-blocked ahead 17.
