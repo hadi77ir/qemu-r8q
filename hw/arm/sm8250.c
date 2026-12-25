@@ -2112,7 +2112,27 @@ static void sm8250_pm8150l_gpio_identity(void)
     for (slave = 0; slave < 12; slave++) {
         sm8250_pmic_regs[4][0xc0 + slave][0x04] = 0x10;
         sm8250_pmic_regs[4][0xc0 + slave][0x05] = 0x10;
+        /* PM8150B (slave 2) identity, same quirk. */
+        sm8250_pmic_regs[2][0xc0 + slave][0x04] = 0x10;
+        sm8250_pmic_regs[2][0xc0 + slave][0x05] = 0x10;
     }
+    /*
+     * MV pads (subtype 0x11, num_sources=2): stock DTBO
+     * states set power-source=<1> on PM8150 gpio9/10
+     * (hall/usb2_vbus), PM8150L gpio8/11 (sde_fg_err/
+     * chg_int), PM8150B gpio5 (haptics_boost).  LV
+     * subtype there makes pin_config_group_set fail
+     * -EINVAL before any register write (mainline
+     * pinctrl-spmi-gpio pmic_gpio_config_set; run119
+     * group 8/4 failures, hall -22).  Other DTBO pins
+     * use power-source=<0>, consistent with LV;
+     * unreferenced pins unverified.
+     */
+    sm8250_pmic_regs[0][0xc8][0x05] = 0x11;
+    sm8250_pmic_regs[0][0xc9][0x05] = 0x11;
+    sm8250_pmic_regs[4][0xc7][0x05] = 0x11;
+    sm8250_pmic_regs[4][0xca][0x05] = 0x11;
+    sm8250_pmic_regs[2][0xc4][0x05] = 0x11;
 }
 /*
  * PBS RAM behind peripheral 0x70: SBL1 sets a mode/pointer

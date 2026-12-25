@@ -1028,6 +1028,17 @@ static void test_pmic_presets(void)
     g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x1010);
     spmi_map(4, 0xcb); /* PM8150L GPIO12 (max77705 IRQ gpio11) */
     g_assert_cmphex(spmi_read(0x04, 1) & 0xff, ==, 0x10);
+    /* MV pads: DTBO power-source=<1> pins, subtype 0x11. */
+    spmi_map(0, 0xc8); /* PM8150 gpio9 hall/usb2_vbus */
+    g_assert_cmphex(spmi_read(0x05, 1) & 0xff, ==, 0x11);
+    spmi_map(0, 0xc9); /* PM8150 gpio10 usb2_vbus_det */
+    g_assert_cmphex(spmi_read(0x05, 1) & 0xff, ==, 0x11);
+    spmi_map(4, 0xc7); /* PM8150L gpio8 sde_fg_err */
+    g_assert_cmphex(spmi_read(0x05, 1) & 0xff, ==, 0x11);
+    spmi_map(4, 0xca); /* PM8150L gpio11 chg_int */
+    g_assert_cmphex(spmi_read(0x05, 1) & 0xff, ==, 0x11);
+    spmi_map(2, 0xc4); /* PM8150B gpio5 haptics_boost */
+    g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x1110);
     spmi_map(0, 0xb0); /* PM8150 SDAM */
     g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x012e);
     /*
@@ -3765,6 +3776,13 @@ static void test_max77705_vbus_extcon(void)
     g_assert_cmphex(geni_read_reg(0x36, 0x06, 2) & 0xffff, ==,
                     0x0064);
 
+    /* MUIC status seed: FW alive, VBUS 5V, SDP, UIADC open. */
+    g_assert_cmphex(geni_read_reg(0x25, 0x01, 1) & 0xff, ==,
+                    0x01);
+    g_assert_cmphex(geni_read_reg(0x25, 0x06, 1) & 0xff, ==,
+                    0x27);
+    g_assert_cmphex(geni_read_reg(0x25, 0x08, 1) & 0xff, ==,
+                    0x81);
     /* MUIC 0x25 + charger 0x69 stored regfiles (run115). */
     geni_write_bytes(0x25, (const uint8_t[]){ 0x10, 0xa5 }, 2);
     g_assert_cmphex(geni_read_reg(0x25, 0x10, 1) & 0xff, ==,

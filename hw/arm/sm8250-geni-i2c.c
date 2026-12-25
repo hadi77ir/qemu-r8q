@@ -295,6 +295,25 @@ static void max77705_seed(Sm8250GeniI2cState *s)
     s->fg_ptr = 0;
     s->fg_lo_phase = false;
     memset(s->muic_regs, 0, sizeof(s->muic_regs));
+    /*
+     * MUIC/USBC status (Samsung ccic max77705.h/muic.h):
+     * 0x01 UIC_FW_REV, 0x02 UIC_INT, 0x06 USBC_STATUS1
+     * ([7:4] VBADC, [2:0] UIADC, 7=OPEN), 0x07
+     * USBC_STATUS2 SYSMSG (0x05 BOOT_POR), 0x08
+     * BC_STATUS (b7 VBUSDet, [1:0] ChgTyp 1=SDP),
+     * 0x0b CC_STATUS1 CCStat.  Zero seed decodes as
+     * UIADC=GND + FW dead, which ABL polls forever
+     * (run117 regs 1/2).  FW_REV value unverified
+     * (nonzero = USBC FW alive; in-tree blobs 0x29/0x01
+     * by pass, r8q pass unknown).  SYSMsgI/BOOT_POR
+     * timing unverified: present steady state only.
+     */
+    s->muic_regs[0x01] = 0x01;
+    s->muic_regs[0x06] = s->vbus_present ? 0x27 : 0x07;
+    s->muic_regs[0x08] = s->vbus_present ? 0x81 : 0x00;
+    s->muic_regs[0x0e] = 0x04;
+    s->muic_regs[0x0f] = 0x20;
+    s->muic_regs[0x11] = 0xf0;
     memset(s->chg_regs, 0, sizeof(s->chg_regs));
     s->muic_ptr = 0;
     s->chg_ptr = 0;
