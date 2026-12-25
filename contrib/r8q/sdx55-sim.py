@@ -102,6 +102,7 @@ class Sdx55:
         self.virtual_ms = 0
         self.counters = {"qmi_rx": 0, "qmi_tx": 0, "dropped": 0,
                          "power_cycles": 0, "bhi_images": 0}
+        self._last_reported = None
         self._reset_state()
 
     def _reset_state(self):
@@ -151,8 +152,17 @@ class Sdx55:
             "counters": dict(self.counters),
         }
 
-    def _report(self):
-        return [control_frame(self.state())]
+    def _report(self, force=False):
+        # Dedupe: AP pin re-drives must not ping-pong state
+        # reports through TLMM back into control sync.
+        st = self.state()
+        key = (st["power"], st["boot"], st["link"], st["mhi"],
+               st["mdm2ap_status"], st["mdm2ap_errfatal"],
+               st["wake_n"], st["link_ready"], st["bhi_ack"])
+        if not force and key == self._last_reported:
+            return []
+        self._last_reported = key
+        return [control_frame(st)]
 
     # -- boot sequencing -------------------------------------------
     def _schedule(self, delay_ms, next_boot, base_ms=None):
@@ -208,7 +218,7 @@ class Sdx55:
         if kind == "tick":
             return self._tick(int(obj["virtual_ms"]))
         if kind == "query_state":
-            return self._report()
+            return self._report(force=True)
         if kind == "reset":
             self._power_off()
             return self._report()

@@ -176,6 +176,9 @@ struct Sm8250MhiState {
     uint32_t bhi_pending_seq;
     bool bhi_pending;
     QEMUTimer *modem_tick_timer; /* virtual-time ticks */
+    bool modem_sync_valid;
+    bool modem_sync_ap, modem_sync_err, modem_sync_perst;
+    bool modem_sync_ltssm;
 
     /* Register files (guest-visible storage). */
     uint32_t parf[0x3000 / 4];

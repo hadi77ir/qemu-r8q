@@ -812,7 +812,21 @@ static void modem_control_send(Sm8250MhiState *s, const char *json)
 
 static void modem_control_sync(Sm8250MhiState *s)
 {
-    g_autofree char *json = g_strdup_printf(
+    g_autofree char *json;
+
+    if (s->modem_sync_valid &&
+        s->modem_sync_ap == s->ap2mdm_status &&
+        s->modem_sync_err == s->ap2mdm_errfatal &&
+        s->modem_sync_perst == s->perst_asserted &&
+        s->modem_sync_ltssm == s->ltssm_en) {
+        return; /* TLMM re-drives pins; no ping-pong */
+    }
+    s->modem_sync_valid = true;
+    s->modem_sync_ap = s->ap2mdm_status;
+    s->modem_sync_err = s->ap2mdm_errfatal;
+    s->modem_sync_perst = s->perst_asserted;
+    s->modem_sync_ltssm = s->ltssm_en;
+    json = g_strdup_printf(
         "{\"type\":\"ap2mdm_status\",\"level\":%s}",
         s->ap2mdm_status ? "true" : "false");
     modem_control_send(s, json);
@@ -1570,6 +1584,9 @@ static void perst_gpio(void *opaque, int n, int level)
 {
     Sm8250MhiState *s = opaque;
 
+    if (s->perst_asserted == !level) {
+        return; /* TLMM re-drives every pin on any write */
+    }
     s->perst_asserted = !level; /* PERST# active low */
     link_update(s);
     if (s->external_modem) {
