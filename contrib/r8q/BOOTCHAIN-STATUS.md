@@ -3809,3 +3809,14 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     ccic PC samples past 394 s, full init slow, kernel
     entry not yet reached at report time.  Pushes still
     proxy-blocked (qemu ahead 9, Droidius ahead 4).
+113. Run117-119 quirk-gated identity/MUIC, capture fixed.
+    MUIC ACK alone loops ABL polling MUIC regs 1/2 zero
+    (183 reads each run117); PM8150L identity alone
+    loops via creator.  Both gated: pm8150l-gpio-identity
+    (87cf07f26e, post_load re-apply) and
+    max77705-muic-charger (f0feb5bf39), qtest 45/45.
+    Run119 capture without either: kernel entry 196 s
+    wall, snapshot composed119 sha256 ec102b52...d46.
+    Resume with snapshot-compat + both quirks running;
+    max77705 psy still missing at t=65.1 early log.
+    Pushes proxy-blocked qemu ahead 12, Droidius 4.
