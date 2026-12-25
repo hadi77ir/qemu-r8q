@@ -3884,3 +3884,19 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     still truthfully absent.  Next: symbolize t=143.6
     freeze stack, CCI/sensor GPIO surface, MAX77705 IRQ
     line gpio11, rerun peers attached.
+117. Run129-132 peers attached, freeze stack owed.
+    Peer root cause: run128 script lacked R8Q_QEMU_EXTRA
+    chardevs, peers never attached regardless of 1900s
+    connect wait.  Run130/132 with chardevs: usb-peer
+    connected waiting pullup whole run, no pullup frame;
+    MHI bridge 0 B.  Freeze reproduced t=145.3/143.9,
+    pc __const_udelay+0x74 (kallsym slide 0x170000),
+    log_lines ~14930/15021, no boot_completed.
+    MAX77705 chg_int gpio11 status seeded 0x81 valid/high
+    deasserted (3e34047f9a, qtest 45/45 container);
+    psy still missing t=69.2, arbiter IRQ routing to GIC
+    unmodelled labelled.  --stop-samples froze guest at
+    t=90 (run131, discarded); R8Q_STACK_AT 760 hit user
+    task, 820 never fired.  Run133 queued stack_at
+    980,1040 post-freeze.  Pushes proxy-blocked qemu
+    ahead 28, Droidius ahead 7.
