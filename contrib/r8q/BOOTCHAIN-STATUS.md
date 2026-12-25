@@ -3757,3 +3757,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     read trace over the dtbo partition extent + ABL
     seclog dtbo strings in capture to settle apply
     without adb.
+111. Run114: PM8150L identity breaks capture, resume ok.
+    Host build 11 s, qtest 45/45 incl. PM8150L identity.
+    Capture (slowhost32/shift10) stalls in SBL1 PM scan
+    at slave4 periph 0xc0, PC 0x14824264, 202 spmi-scan
+    lines vs 814 run113: GPIO creator runs on the new
+    identity but devcfg prop107 answered count 0 for
+    PM8150L index2 (assert loop disassembled: w0=107,
+    count 0 spins).  Count handler added (7c1fcce25d),
+    first appended to stub and clobbered by ADC cave at
+    stub+0x100, moved to cave gap 0x14876960
+    (952af806d5).  Count 12 then boot-loops (9 guest SoC
+    resets vs 1, no kernel entry 574 s); count 11
+    (populated pins, hole gpio7, 2ebc82f5a6) also loops
+    (4 resets/243 s).  Diag capture cap240 seclog tail:
+    ABL max77705 fuelgauge/charger I2C reads failing
+    retries (FG reg 0x80/0x90/0xa0, CHG 0xb7), ccic
+    stall PC 0x9b4858ec recurring.  UFS SCSI extent
+    trace (61d4b6c319, ufs_scsi_rw + capture dtbo
+    seclog strings): lun0 dtbo extent 152083..154642
+    and boot extent zero hits in loop cycles; ABL
+    never reaches kernel/dtbo load, dtbo-apply still
+    undistinguished.
+    Resume from composed113 snapshot (past-boot 60):
+    boot_completed t=185.2, wall 1444 s, usb-peer no
+    pullup, MHI bridge 0 B; pm8150l block-type failure
+    still present there because pmic_regs are
+    vmstate-restored from the pre-preset snapshot.
+    Exact stop: fresh capture regressed by PM8150L
+    identity + count; kernel-side check needs capture
+    fixed first (creator/IRQ/fuelgauge interaction) or
+    identity re-applied post_load for old snapshots.
+    Next: trace PM ops after slave4 GPIO creator and
+    ABL max77705 I2C failure vs run113; do not guess
+    subtype/count further without that evidence.
