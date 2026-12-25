@@ -3700,12 +3700,12 @@ static void test_max77705_vbus_extcon(void)
     g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
                      GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
     g_assert_cmpuint(readl(GENI_BASE + GENI_GP_LENGTH), ==, 6);
-    /* SPI 0x259 pending at the GIC distributor. */
-    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x248) & BIT(25),
+    /* SPI 0x259 (INTID 633) pending at the GIC distributor. */
+    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x24c) & BIT(25),
                      ==, BIT(25));
     writel(GENI_BASE + GENI_M_IRQ_CLR,
            GENI_IRQ_DONE | GENI_IRQ_RX_WM | GENI_IRQ_RX_LAST);
-    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x248) & BIT(25),
+    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x24c) & BIT(25),
                      ==, 0);
 
     /* PMICREV PASS3; INTSRC latched CHG|USBC, W1C clears. */
