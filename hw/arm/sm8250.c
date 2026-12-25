@@ -2215,6 +2215,19 @@ static void sm8250_pmic_init(void)
             sm8250_pmic_regs[0][0xc0 + slave][0x05] = 0x10;
         }
         /*
+         * PM8150L GPIO on slave 4 (stock DT pinctrl@c000,
+         * gpio1-gpio12 hole gpio7, max77705 IRQ on gpio11):
+         * without identity presets qcom-spmi-gpio fails
+         * populate ("incorrect block type 0x1 at 0xc000",
+         * unwritten regfile) and every PMIC-GPIO IRQ
+         * consumer defers.  Subtype GPIO_LV as PM8150;
+         * per-pin LV/MV split unverified.
+         */
+        for (slave = 0; slave < 12; slave++) {
+            sm8250_pmic_regs[4][0xc0 + slave][0x04] = 0x10;
+            sm8250_pmic_regs[4][0xc0 + slave][0x05] = 0x10;
+        }
+        /*
          * DDR type strap: sbl1_ddr_set_params reads PM8150
          * GPIO1 (slave0 periph 0xc1) status +0x08 and mode
          * +0x40 to detect LP5 vs LP4 ("Can't detect if LP5

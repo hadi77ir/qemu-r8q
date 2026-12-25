@@ -1023,6 +1023,10 @@ static void test_pmic_presets(void)
     g_assert_cmphex(spmi_read(0x39, 2) & 0xffff, ==, 3600);
     spmi_map(0, 0xc2); /* PM8150 GPIO3 */
     g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x1010);
+    spmi_map(4, 0xc0); /* PM8150L GPIO1: block type gate */
+    g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x1010);
+    spmi_map(4, 0xcb); /* PM8150L GPIO12 (max77705 IRQ gpio11) */
+    g_assert_cmphex(spmi_read(0x04, 1) & 0xff, ==, 0x10);
     spmi_map(0, 0xb0); /* PM8150 SDAM */
     g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x012e);
     /*
