@@ -95,6 +95,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sm8250CciState, SM8250_CCI)
 typedef struct Sm8250TlmmPin {
     uint32_t ctl;               /* pull[1:0] mux[5:2] drv[8:6] oe[9] */
     uint32_t intr_cfg;          /* en[0] pol[1] detect[3:2] */
+    uint32_t spare[4];          /* +0x10..+0x1c store (intr ext) */
     bool out;                   /* io out bit */
     bool in_level;              /* injected / pad level */
     bool intr_status;           /* latched, W1C via intr_status bit0 */

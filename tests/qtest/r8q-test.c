@@ -3836,6 +3836,14 @@ static void test_cam_cci_tlmm(void)
     writel(0x0f000000 + 5 * 0x1000, BIT(9)); /* OE */
     writel(0x0f000000 + 5 * 0x1000 + 4, BIT(1));
     g_assert_cmpuint(readl(0x0f000000 + 5 * 0x1000 + 4) & 2, ==, 2);
+    /* Tile decode (run112): guest pin regs live in tiles at
+     * +0x100000/+0x500000/+0x900000, pin*0x1000 within tile.
+     * Pin 6 via tile 1 must drive the same pin. */
+    writel(0x0f000000 + 0x500000 + 6 * 0x1000, BIT(9));
+    writel(0x0f000000 + 0x500000 + 6 * 0x1000 + 4, BIT(1));
+    g_assert_cmpuint(readl(0x0f000000 + 6 * 0x1000 + 4) & 2, ==, 2);
+    writel(0x0f000000 + 0x900000 + 6 * 0x1000 + 0x10, 0x801);
+    g_assert_cmphex(readl(0x0f000000 + 6 * 0x1000 + 0x10), ==, 0x801);
     qtest_end();
 }
 

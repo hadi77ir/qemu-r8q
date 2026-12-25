@@ -617,10 +617,30 @@ static void tlmm_gpio_in(void *opaque, int line, int level)
     sm8250_tlmm_set_input(opaque, line, level);
 }
 
+/*
+ * Kona TLMM tiles (run112 trace): pin registers live in
+ * four tiles at +0x100000/+0x500000/+0x900000/+0xd00000
+ * from the 0xf000000 base, pin*0x1000 within the tile
+ * (pinctrl-msm MAX_NR_TILES, ctl_reg = REG_SIZE * id).
+ * The flat pin*0x1000 decode dropped every guest pin
+ * write as out of range, so eSoC/PERST/camera pins never
+ * reached the model.  Tile assignment per pin is not
+ * modelled: any tile addressing a pin drives that pin.
+ * Offsets below the first tile keep the flat decode
+ * (xPU window shares the base; qtest/fabric path).
+ */
+static unsigned tlmm_decode_pin(hwaddr offset)
+{
+    if (offset >= 0x100000) {
+        return ((offset - 0x100000) % 0x400000) / 0x1000;
+    }
+    return offset / 0x1000;
+}
+
 static void tlmm_trace_first(Sm8250TlmmState *s, bool write,
                              hwaddr offset, uint64_t val)
 {
-    unsigned pin = offset / 0x1000;
+    unsigned pin = tlmm_decode_pin(offset);
     unsigned block = offset / 0x10000;
     uint8_t bit = write ? 2 : 1;
 
@@ -643,7 +663,7 @@ static void tlmm_trace_first(Sm8250TlmmState *s, bool write,
 uint64_t sm8250_tlmm_mmio_read(Sm8250TlmmState *s, hwaddr offset,
                                unsigned size)
 {
-    unsigned pin = offset / 0x1000;
+    unsigned pin = tlmm_decode_pin(offset);
     unsigned reg = offset % 0x1000;
     Sm8250TlmmPin *p;
     tlmm_trace_first(s, false, offset, 0);
@@ -658,6 +678,8 @@ uint64_t sm8250_tlmm_mmio_read(Sm8250TlmmState *s, hwaddr offset,
     case 0x4: return tlmm_pad_level(s, pin) | (p->out << 1);
     case 0x8: return p->intr_cfg;
     case 0xc: return p->intr_status;
+    case 0x10: case 0x14: case 0x18: case 0x1c:
+        return p->spare[(reg - 0x10) / 4];
     default:
         qemu_log_mask(LOG_UNIMP, "sm8250-tlmm: read pin %u reg 0x%x\n",
                       pin, reg);
@@ -668,7 +690,7 @@ uint64_t sm8250_tlmm_mmio_read(Sm8250TlmmState *s, hwaddr offset,
 void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
                             uint64_t val, unsigned size)
 {
-    unsigned pin = offset / 0x1000;
+    unsigned pin = tlmm_decode_pin(offset);
     unsigned reg = offset % 0x1000;
     Sm8250TlmmPin *p;
     tlmm_trace_first(s, true, offset, val);
@@ -704,6 +726,9 @@ void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
             p->intr_status = false;
             tlmm_eval_level(s, pin); /* level source re-latches */
         }
+        break;
+    case 0x10: case 0x14: case 0x18: case 0x1c:
+        p->spare[(reg - 0x10) / 4] = val;
         break;
     default:
         qemu_log_mask(LOG_UNIMP, "sm8250-tlmm: write pin %u reg 0x%x "
