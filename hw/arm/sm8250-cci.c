@@ -593,6 +593,11 @@ void sm8250_tlmm_set_input(Sm8250TlmmState *s, unsigned pin, bool level)
     }
     p->in_level = level;
     tlmm_eval_level(s, pin);
+    if (pin == 1 || pin == 3) {
+        error_report("sm8250-tlmm: pin %u in=%d cfg=0x%x "
+                     "status=%d", pin, level, p->intr_cfg,
+                     p->intr_status);
+    }
     tlmm_update(s);
 }
 
@@ -720,10 +725,24 @@ void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
         p->out = !!(val & 2);
         break;
     case 0x8:
+        if ((pin == 1 || pin == 3 || pin == 56 || pin == 57 ||
+             pin == 85) && p->intr_cfg != val) {
+            error_report("sm8250-tlmm: pin %u intr_cfg 0x%x "
+                         "-> 0x%" PRIx64 " in=%d status=%d",
+                         pin, p->intr_cfg, val, p->in_level,
+                         p->intr_status);
+        }
         p->intr_cfg = val;
         tlmm_eval_level(s, pin);
         break;
     case 0xc:
+        if (pin == 1 || pin == 3 || pin == 56 || pin == 57 ||
+            pin == 85) {
+            error_report("sm8250-tlmm: pin %u intr_status write "
+                         "0x%" PRIx64 " in=%d status=%d cfg=0x%x",
+                         pin, val, p->in_level, p->intr_status,
+                         p->intr_cfg);
+        }
         if (val & 1) {              /* W1C ack */
             p->intr_status = false;
             tlmm_eval_level(s, pin); /* level source re-latches */
