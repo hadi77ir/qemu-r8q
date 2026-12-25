@@ -2393,7 +2393,7 @@ static void sm8250_devcfg_counts_install(void)
             0x7100003f, 0x54000480, 0x7100083f, 0x54000400,
             0x1400001b, 0x7100003f, 0x54000460, 0x7100083f,
             0x540003e0, 0x14000016, 0x7100003f, 0x54000340,
-            0x1400001f, 0x7100083f, 0x540002a0, 0x14000010,
+            0x14000038, 0x7100083f, 0x540002a0, 0x14000010,
             0x7100083f, 0x54000240, 0x1400000d, 0x7100043f,
             0x540001a0, 0x1400000a, 0x7100043f, 0x54000140,
             0x14000007, 0x7100043f, 0x540000e0, 0x14000004,
@@ -2401,9 +2401,16 @@ static void sm8250_devcfg_counts_install(void)
             0xd65f03c0, 0x52800020, 0xd65f03c0, 0x52800100,
             0xd65f03c0, 0x52800140, 0xd65f03c0, 0x52800160,
             0xd65f03c0, 0x52800240, 0xd65f03c0,
-            /* prop107 index2 handler: cmp w1,#2; b.eq +2;
-             * b return-0; mov w0,#12; ret */
-            0x7100083f, 0x54000040, 0x17fffff2,
+        };
+        /* prop107 index2 handler in free cave gap
+         * 0x14876960 (devcfg stub ends 0x148768fc, ADC
+         * caves 0x14876900.., ICB stub 0x14876940,
+         * entry 0x14876980): cmp w1,#2; b.eq +2;
+         * b return-0 (0x148768cc); mov w0,#12; ret.
+         * Appending it to stub[] instead overlaps the
+         * ADC cave at +0x100 and is clobbered. */
+        static const uint32_t gpio12_stub[] = {
+            0x7100083f, 0x54000040, 0x17ffffd9,
             0x52800180, 0xd65f03c0,
         };
         uint32_t orig = 0, branch = 0x1401313b;
@@ -2420,6 +2427,8 @@ static void sm8250_devcfg_counts_install(void)
             if (quirks_enabled("devcfg-counts")) {
             physical_memory_write(0x14876800ULL, stub,
                                   sizeof(stub));
+            physical_memory_write(0x14876960ULL, gpio12_stub,
+                                  sizeof(gpio12_stub));
             physical_memory_write(0x1482a314ULL, &branch,
                                   sizeof(branch));
             }
