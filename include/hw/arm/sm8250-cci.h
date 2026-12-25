@@ -123,6 +123,8 @@ struct Sm8250TlmmState {
      * Host-side only, not migrated. */
     uint8_t trace_pin[SM8250_TLMM_MAX_PINS];
     uint8_t trace_block[SM8250_TLMM_MMIO_SIZE / 0x10000];
+    /* Last raw io-reg write per pin, for eSoC/PERST trace. */
+    uint32_t trace_io_val[SM8250_TLMM_MAX_PINS];
 };
 OBJECT_DECLARE_SIMPLE_TYPE(Sm8250TlmmState, SM8250_TLMM)
 

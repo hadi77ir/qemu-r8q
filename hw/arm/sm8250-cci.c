@@ -711,9 +711,11 @@ void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
         break;
     case 0x4:
         if ((pin == 1 || pin == 3 || pin == 56 || pin == 57 ||
-             pin == 85) && p->out != !!(val & 2)) {
-            error_report("sm8250-tlmm: pin %u out %d -> %d",
-                         pin, p->out, !!(val & 2));
+             pin == 85) && s->trace_io_val[pin] != val) {
+            error_report("sm8250-tlmm: pin %u io write 0x%x "
+                         "-> 0x%" PRIx64 " ctl=0x%x",
+                         pin, s->trace_io_val[pin], val, p->ctl);
+            s->trace_io_val[pin] = val;
         }
         p->out = !!(val & 2);
         break;
