@@ -17,8 +17,12 @@
  *   MAX77705 fuel-gauge slave at 7-bit 0x36: address INFERRED
  *     (mainline simple-mfd-i2c separate client, MAX17042-family
  *     standard address), not confirmed from the r8q DT.
- *   No USBC/PDIC slave address is confirmed, so none is ACKed;
- *     unknown addresses NACK truthfully.
+ *   MAX77705 MUIC/USBC slave 0x25 and charger slave 0x69
+ *     (8-bit 0x4a/0xd2 in mainline max77705-private.h; ABL
+ *     trace run115: 395 cmds to 0x25, 3 to 0x69, none to
+ *     PMIC 0x66 in first 400).  Stored regfiles only;
+ *     register semantics UNVERIFIED, seeded zero.
+ *     Unknown addresses NACK truthfully.
  */
 #ifndef HW_ARM_SM8250_GENI_I2C_H
 #define HW_ARM_SM8250_GENI_I2C_H
@@ -80,6 +84,12 @@ struct Sm8250GeniI2cState {
     uint16_t fg_regs[256];
     uint8_t fg_ptr;
     bool fg_lo_phase;           /* next byte is the low byte */
+
+    /* MAX77705 MUIC (0x25) + charger (0x69) stored regfiles */
+    uint8_t muic_regs[256];
+    uint8_t muic_ptr;
+    uint8_t chg_regs[256];
+    uint8_t chg_ptr;
 };
 OBJECT_DECLARE_SIMPLE_TYPE(Sm8250GeniI2cState, SM8250_GENI_I2C)
 

@@ -3763,13 +3763,21 @@ static void test_max77705_vbus_extcon(void)
     g_assert_cmphex(geni_read_reg(0x36, 0x06, 2) & 0xffff, ==,
                     0x0064);
 
-    /* ADDR_ONLY ACKs 0x66, NACKs unclaimed 0x25. */
+    /* MUIC 0x25 + charger 0x69 stored regfiles (run115). */
+    geni_write_bytes(0x25, (const uint8_t[]){ 0x10, 0xa5 }, 2);
+    g_assert_cmphex(geni_read_reg(0x25, 0x10, 1) & 0xff, ==,
+                    0xa5);
+    geni_write_bytes(0x69, (const uint8_t[]){ 0xb7, 0x14 }, 2);
+    g_assert_cmphex(geni_read_reg(0x69, 0xb7, 1) & 0xff, ==,
+                    0x14);
+
+    /* ADDR_ONLY ACKs 0x66, NACKs unclaimed 0x10. */
     writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(4, 0x66));
     g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
                      GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
     writel(GENI_BASE + GENI_M_IRQ_CLR, GENI_IRQ_DONE);
     writel(GENI_BASE + GENI_TX_LEN, 1);
-    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(1, 0x25));
+    writel(GENI_BASE + GENI_M_CMD0, GENI_CMD(1, 0x10));
     v = readl(GENI_BASE + GENI_M_IRQ_ST);
     g_assert_cmpuint(v & GENI_IRQ_GP1, ==, GENI_IRQ_GP1);
     g_assert_cmpuint(v & GENI_IRQ_FAILURE, ==, GENI_IRQ_FAILURE);

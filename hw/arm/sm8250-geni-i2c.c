@@ -139,6 +139,8 @@
 /* MAX77705 slaves */
 #define MAX77705_PMIC_ADDR 0x66
 #define MAX77705_FG_ADDR   0x36 /* inferred, see header */
+#define MAX77705_MUIC_ADDR 0x25 /* 8-bit 0x4a, run115 trace */
+#define MAX77705_CHG_ADDR  0x69 /* 8-bit 0xd2, run115 trace */
 
 /* MAX77705 PMIC registers (max77705-private.h) */
 #define MAX77705_PMICID1       0x00
@@ -290,6 +292,10 @@ static void max77705_seed(Sm8250GeniI2cState *s)
     s->fg_regs[MAX17042_TEMPERATURE] = 0x1900;
     s->fg_ptr = 0;
     s->fg_lo_phase = false;
+    memset(s->muic_regs, 0, sizeof(s->muic_regs));
+    memset(s->chg_regs, 0, sizeof(s->chg_regs));
+    s->muic_ptr = 0;
+    s->chg_ptr = 0;
 }
 
 static void max77705_pmic_write(Sm8250GeniI2cState *s,
@@ -364,9 +370,34 @@ static void max77705_fg_read(Sm8250GeniI2cState *s,
     }
 }
 
+static void max77705_regfile_write(uint8_t *regs, uint8_t *ptr,
+                                   const uint8_t *buf, uint32_t len)
+{
+    uint32_t i;
+
+    if (!len) {
+        return;
+    }
+    *ptr = buf[0];
+    for (i = 1; i < len; i++) {
+        regs[(*ptr)++] = buf[i];
+    }
+}
+
+static void max77705_regfile_read(uint8_t *regs, uint8_t *ptr,
+                                  uint8_t *buf, uint32_t len)
+{
+    uint32_t i;
+
+    for (i = 0; i < len; i++) {
+        buf[i] = regs[(*ptr)++];
+    }
+}
+
 static bool geni_i2c_slave_known(uint32_t addr)
 {
-    return addr == MAX77705_PMIC_ADDR || addr == MAX77705_FG_ADDR;
+    return addr == MAX77705_PMIC_ADDR || addr == MAX77705_FG_ADDR ||
+           addr == MAX77705_MUIC_ADDR || addr == MAX77705_CHG_ADDR;
 }
 
 static void geni_i2c_slave_write(Sm8250GeniI2cState *s, uint32_t addr,
@@ -376,6 +407,10 @@ static void geni_i2c_slave_write(Sm8250GeniI2cState *s, uint32_t addr,
         max77705_pmic_write(s, buf, len);
     } else if (addr == MAX77705_FG_ADDR) {
         max77705_fg_write(s, buf, len);
+    } else if (addr == MAX77705_MUIC_ADDR) {
+        max77705_regfile_write(s->muic_regs, &s->muic_ptr, buf, len);
+    } else if (addr == MAX77705_CHG_ADDR) {
+        max77705_regfile_write(s->chg_regs, &s->chg_ptr, buf, len);
     }
     /* Unknown address with IGNORE_ADD_NACK: bytes discarded. */
 }
@@ -387,6 +422,10 @@ static void geni_i2c_slave_read(Sm8250GeniI2cState *s, uint32_t addr,
         max77705_pmic_read(s, buf, len);
     } else if (addr == MAX77705_FG_ADDR) {
         max77705_fg_read(s, buf, len);
+    } else if (addr == MAX77705_MUIC_ADDR) {
+        max77705_regfile_read(s->muic_regs, &s->muic_ptr, buf, len);
+    } else if (addr == MAX77705_CHG_ADDR) {
+        max77705_regfile_read(s->chg_regs, &s->chg_ptr, buf, len);
     } else {
         memset(buf, 0xff, len); /* ignored-NACK read: bus floats */
     }
@@ -429,7 +468,9 @@ static void geni_i2c_tx_complete(Sm8250GeniI2cState *s)
                      s->tx_need > 3 ? s->tx_buf[3] : 0);
     }
     geni_i2c_slave_write(s, s->cmd_addr, s->tx_buf, s->tx_need);
-    if (s->cmd_opcode == I2C_OP_WRITE_READ) {
+    if (s->cmd_opcode == I2C_OP_WRITE_READ ||
+        (s->cmd_opcode == I2C_OP_WRITE && s->rx_trans_len)) {
+        /* ABL issues WRITE with RX length for combined xfer. */
         geni_i2c_start_rx(s);
     } else {
         geni_i2c_finish(s);
@@ -841,8 +882,8 @@ static const Property geni_i2c_props[] = {
 
 static const VMStateDescription vmstate_geni_i2c = {
     .name = TYPE_SM8250_GENI_I2C,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(spare, Sm8250GeniI2cState,
                              SM8250_GENI_I2C_MMIO_SIZE / 4),
@@ -875,6 +916,10 @@ static const VMStateDescription vmstate_geni_i2c = {
         VMSTATE_UINT8(pmic_ptr, Sm8250GeniI2cState),
         VMSTATE_UINT16_ARRAY(fg_regs, Sm8250GeniI2cState, 256),
         VMSTATE_UINT8(fg_ptr, Sm8250GeniI2cState),
+        VMSTATE_UINT8_ARRAY(muic_regs, Sm8250GeniI2cState, 256),
+        VMSTATE_UINT8(muic_ptr, Sm8250GeniI2cState),
+        VMSTATE_UINT8_ARRAY(chg_regs, Sm8250GeniI2cState, 256),
+        VMSTATE_UINT8(chg_ptr, Sm8250GeniI2cState),
         VMSTATE_BOOL(fg_lo_phase, Sm8250GeniI2cState),
         VMSTATE_END_OF_LIST()
     }
