@@ -3677,3 +3677,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     probe gates (GENI SE index/clock/DT for charger;
     esoc/modem-power probe upstream of PCIe2 RC), not
     DCTL or MHI rings. Logs host /work/run110*.log.
+108. Run111 trace run, same composed quirks, host load ~1.
+    DT evidence (stock boot DTB + dtbo entry 0): i2c@980000
+    qcom,i2c-geni SPI 0x259, gcc clocks 0x58/0x84/0x85,
+    wrapper qupv3_0@9c0000, base status disabled; dtbo
+    fragment165 targets qupv3_se0_i2c, status ok, adds
+    max77705@66 (irq pm8150l gpio11).  mdm0 qcom,ext-sdx55m
+    status ok; pcie@1c10000 enabled, qcom,boot-option 1,
+    mhi esoc-0 = mdm0.  SE index/clock/DT are correct.
+    Capture shift10 96 s, snapshot composed111 sha256
+    0bb4b3f0...ed2ab; resume shift4 boot_completed sample
+    1444 s wall, cap 1924 s, qtest 44/44.
+    Trace verdict: ABL/SBL touches GENI SE0 heavily in
+    capture (M_CMD/FIFO/status sequence completes), kernel
+    touches it zero times in resume; zero TLMM transitions
+    on pins 1/3/56/57/85, zero PCIe2 first-touches, MHI
+    bridge 0 B, usb-peer no pullup, max77705-charger psy
+    still missing t=63.1, ril loop/ISehRadio missing,
+    camera capture blocked on adb.  Probe gate is upstream
+    of both drivers (clock/pinctrl/wrapper/DMA deferral or
+    dtbo status not reaching kernel), not SE index, DCTL,
+    MHI rings or eSoC pin wiring.  Next: trace GCC clock
+    and qupv3 wrapper windows + TLMM probe, or read guest
+    /proc/device-tree + deferred-probe list once adb lands.
