@@ -119,6 +119,7 @@ struct Sm8250MhiState {
     qemu_irq link_irq;     /* gpio out "link-up" */
     qemu_irq mdm2ap_status_irq;   /* gpio out "mdm2ap-status" */
     qemu_irq mdm2ap_errfatal_irq; /* gpio out "mdm2ap-errfatal" */
+    qemu_irq mdm2ap_wake_irq;     /* gpio out "mdm2ap-wake" */
 
     /* Properties. */
     bool esoc_handshake;   /* ap2mdm/mdm2ap GPIO power sequence */

@@ -7591,7 +7591,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * mdm0 qcom,ext-sdx55m on tlmm (phandle 0x65):
      * mdm2ap-errfatal gpio1, ap2mdm-errfatal gpio57,
      * mdm2ap-status gpio3, ap2mdm-status gpio56; pcie2
-     * perst gpio85 (wake gpio87 unwired).  dtbo fragment107
+     * perst gpio85, wake gpio87.  dtbo fragment107
      * ap2mdm-soft-reset is empty/garbage and fragment200
      * ap2mdm-errfatal2 is pm8150l gpio7: neither modelled. */
     {
@@ -7653,6 +7653,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                 qdev_get_gpio_in_named(tlmm, "pin-in", 3));
             qdev_connect_gpio_out_named(mhi, "mdm2ap-errfatal", 0,
                 qdev_get_gpio_in_named(tlmm, "pin-in", 1));
+            qdev_connect_gpio_out_named(mhi, "mdm2ap-wake", 0,
+                qdev_get_gpio_in_named(tlmm, "pin-in", 87));
             if (quirks_enabled("pdc-gpio-wake")) {
                 /* DT irqdomain-map pin1->PDC84, pin3->PDC82;
                  * pdc-ranges pin0->GIC480 count94. */

@@ -704,6 +704,10 @@ static void esoc_drive_outputs(Sm8250MhiState *s)
 {
     qemu_set_irq(s->mdm2ap_status_irq, s->esoc_power);
     qemu_set_irq(s->mdm2ap_errfatal_irq, 0);
+    /* PCIe WAKE# (tlmm87 wake-gpio): endpoint asserts it
+     * when ready; modelled ready with modem power, before
+     * PERST# deassert/LTSSM, as on the SDX55 boot path. */
+    qemu_set_irq(s->mdm2ap_wake_irq, s->esoc_power);
 }
 
 static void esoc_set_power(Sm8250MhiState *s, bool on)
@@ -1463,6 +1467,8 @@ static void sm8250_mhi_realize(DeviceState *dev, Error **errp)
                              "mdm2ap-status", 1);
     qdev_init_gpio_out_named(dev, &s->mdm2ap_errfatal_irq,
                              "mdm2ap-errfatal", 1);
+    qdev_init_gpio_out_named(dev, &s->mdm2ap_wake_irq,
+                             "mdm2ap-wake", 1);
     s->esoc_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
                                  esoc_timer_cb, s);
     /* Handlers even with no backend yet: late connects. */
