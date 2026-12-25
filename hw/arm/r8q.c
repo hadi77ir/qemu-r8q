@@ -162,6 +162,10 @@ static const QuirkInfo r8q_quirks[] = {
       "stock driver registers psy/extcon and dwc3-msm "
       "starts gadget pullup; opt-in only, in no preset, "
       "stock/snapshot quirk sets unchanged (W1.5 USB)" },
+    { "geni-irq-trace", "soc:sm8250", "usb-vbus",
+      "bounded GENI I2C IRQ/cmd/FIFO trace (run121/122 "
+      "freeze t=31.3 in geni_i2c_irq); resume-only, "
+      "opt-in, in no preset" },
     { "pcie2-sdx55-mhi", "soc:sm8250", "pcie-mhi",
       "PCIe2 RC + SDX55 endpoint/MHI rings model instead of "
       "stubs; opt-in only, in no preset, stock/snapshot quirk "

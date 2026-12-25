@@ -177,6 +177,15 @@
 #define MAX17042_VCELL    0x09
 #define MAX17042_SOCAV    0x0e
 
+/* Bounded IRQ/cmd/FIFO trace, quirk geni-irq-trace. */
+static unsigned geni_irq_trace_n;
+
+static bool geni_irq_trace(void)
+{
+    return quirks_enabled("geni-irq-trace") &&
+           geni_irq_trace_n < 3000;
+}
+
 static void geni_i2c_update_irq(Sm8250GeniI2cState *s)
 {
     bool level = false;
@@ -478,6 +487,13 @@ static unsigned geni_i2c_cmd_trace_n;
 
 static void geni_i2c_finish(Sm8250GeniI2cState *s)
 {
+    if (geni_irq_trace()) {
+        geni_irq_trace_n++;
+        error_report("geni-trace finish addr=0x%02x op=%u "
+                     "status=0x%x en=0x%x se_en=0x%x",
+                     s->cmd_addr, s->cmd_opcode,
+                     s->m_irq_status, s->m_irq_en, s->se_irq_en);
+    }
     s->cmd_active = false;
     s->gp_length = s->tx_need + s->rx_total;
     s->m_irq_status |= M_CMD_DONE;
@@ -534,6 +550,16 @@ static void geni_i2c_start_cmd(Sm8250GeniI2cState *s, uint32_t val)
     s->rx_total = 0;
     s->rx_pos = 0;
     s->gp_length = 0;
+    if (geni_irq_trace()) {
+        geni_irq_trace_n++;
+        error_report("geni-trace cmd addr=0x%02x op=%u txlen=%u "
+                     "rxlen=%u params=0x%x status=0x%x en=0x%x "
+                     "se_en=0x%x txwm=%u rxwm=%u",
+                     s->cmd_addr, s->cmd_opcode, s->tx_trans_len,
+                     s->rx_trans_len, s->cmd_params,
+                     s->m_irq_status, s->m_irq_en, s->se_irq_en,
+                     s->tx_watermark, s->rx_watermark);
+    }
     if (geni_i2c_cmd_trace_n < 400) {
         geni_i2c_cmd_trace_n++;
         error_report("sm8250-geni-i2c: cmd addr=0x%02x op=%u "
@@ -600,6 +626,13 @@ static void geni_i2c_tx_fifo_write(Sm8250GeniI2cState *s, uint32_t val)
 {
     unsigned i;
 
+    if (geni_irq_trace()) {
+        geni_irq_trace_n++;
+        error_report("geni-trace txfifo val=0x%x active=%d "
+                     "got=%u need=%u status=0x%x en=0x%x",
+                     val, s->cmd_active, s->tx_got, s->tx_need,
+                     s->m_irq_status, s->m_irq_en);
+    }
     if (!s->cmd_active || s->tx_got >= s->tx_need) {
         qemu_log_mask(LOG_UNIMP,
                       "sm8250-geni-i2c: TX FIFO write with no "
@@ -621,6 +654,13 @@ static uint32_t geni_i2c_rx_fifo_read(Sm8250GeniI2cState *s)
     uint32_t val = 0;
     unsigned i;
 
+    if (geni_irq_trace()) {
+        geni_irq_trace_n++;
+        error_report("geni-trace rxfifo active=%d pos=%u "
+                     "total=%u op=%u status=0x%x en=0x%x",
+                     s->cmd_active, s->rx_pos, s->rx_total,
+                     s->cmd_opcode, s->m_irq_status, s->m_irq_en);
+    }
     for (i = 0; i < 4 && s->rx_pos < s->rx_total; i++) {
         val |= (uint32_t)s->rx_buf[s->rx_pos++] << (8 * i);
     }
@@ -752,6 +792,24 @@ static void geni_i2c_write(void *opaque, hwaddr offset,
     uint32_t v = val;
 
     geni_trace_first(s, true, offset, val);
+    if (geni_irq_trace() &&
+        (offset == SE_GENI_M_IRQ_EN ||
+         offset == SE_GENI_M_IRQ_EN_SET ||
+         offset == SE_GENI_M_IRQ_EN_CLEAR ||
+         offset == SE_GENI_M_IRQ_CLEAR ||
+         offset == SE_IRQ_EN ||
+         offset == SE_GENI_M_CMD_CTRL_REG ||
+         offset == SE_GENI_TX_WATERMARK_REG ||
+         offset == SE_GENI_RX_WATERMARK_REG ||
+         offset == SE_GENI_DMA_MODE_EN)) {
+        geni_irq_trace_n++;
+        error_report("geni-trace wr off=0x%" HWADDR_PRIx
+                     " val=0x%x status=0x%x en=0x%x se_en=0x%x "
+                     "active=%d got=%u need=%u rxpos=%u rxtot=%u",
+                     offset, v, s->m_irq_status, s->m_irq_en,
+                     s->se_irq_en, s->cmd_active, s->tx_got,
+                     s->tx_need, s->rx_pos, s->rx_total);
+    }
 
     switch (offset) {
     case SE_I2C_TX_TRANS_LEN:
