@@ -3592,6 +3592,7 @@ static void test_mhi_modem_chardev(void)
 #define GENI_RX_FIFO     0x780
 #define GENI_RX_FIFO_ST  0x804
 #define GENI_TX_WM       0x80c
+#define GENI_RX_WM       0x810
 #define GENI_GP_LENGTH   0x910
 #define GENI_SE_IRQ_EN   0xe1c
 #define GENI_HW_PARAM0   0xe24
@@ -3646,6 +3647,14 @@ static uint32_t geni_read_reg(uint8_t addr, uint8_t reg, uint32_t len)
     writel(GENI_BASE + GENI_TX_WM, 1);
     writel(GENI_BASE + GENI_TX_FIFO, reg);
     writel(GENI_BASE + GENI_TX_WM, 0);
+    /* Run123: watermark 15, RX <= 4 bytes: RX_LAST only,
+     * RX_WATERMARK must not latch (IRQ storm otherwise). */
+    writel(GENI_BASE + GENI_RX_WM, 15);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_RX_WM, ==, 0);
+    g_assert_cmpuint(readl(GENI_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_RX_LAST, ==, GENI_IRQ_RX_LAST);
+    writel(GENI_BASE + GENI_RX_WM, 0);
     g_assert_cmpuint(readl(GENI_BASE + GENI_RX_FIFO_ST) &
                      0x1ffffff, ==, (len + 3) / 4);
     word = readl(GENI_BASE + GENI_RX_FIFO);

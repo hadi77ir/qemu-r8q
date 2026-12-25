@@ -225,9 +225,18 @@ static void geni_i2c_refresh_watermarks(Sm8250GeniI2cState *s)
     if (s->rx_pos < s->rx_total) {
         uint32_t words = geni_i2c_rx_words(s);
 
-        if (!s->rx_watermark || words >= s->rx_watermark ||
-            s->rx_total - s->rx_pos <= 4) {
+        /*
+         * Watermark is a threshold, not last-word: run123
+         * trace, 2-byte RX with watermark 15 latched both
+         * RX_WATERMARK and RX_LAST, handler cleared without
+         * draining (FIFO wc below watermark) and the level
+         * re-asserted forever (geni_i2c_irq storm, freeze
+         * t=31.3).  RX_LAST alone covers the final word.
+         */
+        if (s->rx_watermark && words >= s->rx_watermark) {
             s->m_irq_status |= M_RX_FIFO_WATERMARK;
+        } else {
+            s->m_irq_status &= ~M_RX_FIFO_WATERMARK;
         }
         if (s->rx_total - s->rx_pos <= 4) {
             s->m_irq_status |= M_RX_FIFO_LAST;
@@ -664,9 +673,10 @@ static uint32_t geni_i2c_rx_fifo_read(Sm8250GeniI2cState *s)
     for (i = 0; i < 4 && s->rx_pos < s->rx_total; i++) {
         val |= (uint32_t)s->rx_buf[s->rx_pos++] << (8 * i);
     }
-    if (s->cmd_active && s->rx_pos >= s->rx_total &&
-        (s->cmd_opcode == I2C_OP_READ ||
-         s->cmd_opcode == I2C_OP_WRITE_READ)) {
+    if (s->cmd_active && s->rx_total &&
+        s->rx_pos >= s->rx_total) {
+        /* Any opcode with an RX phase completes on drain,
+         * including ABL WRITE+READ-param combined form. */
         geni_i2c_finish(s);
     } else {
         geni_i2c_refresh_watermarks(s);
