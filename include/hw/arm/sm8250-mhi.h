@@ -17,6 +17,19 @@
  * parent-supplied handler, or loop back to the paired channel
  * (chan ^ 1) when no handler is set and loopback is on.
  *
+ * eSoC handshake (property "esoc-handshake", r8q quirk
+ * "esoc-sdx55-handshake"): modem starts unpowered with PERST#
+ * asserted; GPIO in "ap2mdm-status" (TLMM 56) asserted and
+ * "ap2mdm-errfatal" (TLMM 57) deasserted powers it after a
+ * short boot delay, driving GPIO out "mdm2ap-status" (TLMM 3)
+ * high and "mdm2ap-errfatal" (TLMM 1) low.  Dropping status
+ * or asserting errfatal powers it down (status low, link
+ * down).  PERST# is GPIO in "perst-n" (TLMM 85, active low);
+ * link still needs LTSSM_EN, so power/PERST/LTSSM order is
+ * the guest's, as on hardware.  Without the property the
+ * modem defaults powered, PERST# deasserted (legacy seam:
+ * GPIO in "esoc-power", sm8250_mhi_set_power/perst).
+ *
  * Parent wiring:
  *   dev = qdev_new(TYPE_SM8250_MHI);
  *   qdev_prop_set_bit(dev, "auto-link", ...);      (optional)
@@ -43,6 +56,7 @@
 
 #include "chardev/char-fe.h"
 #include "hw/core/sysbus.h"
+#include "qemu/timer.h"
 #include "system/memory.h"
 
 #define TYPE_SM8250_MHI "sm8250-pcie2-sdx55-mhi"
@@ -103,8 +117,11 @@ struct Sm8250MhiState {
     MemoryRegion mem_io;
     qemu_irq irq;          /* level: unconsumed event(s) pending */
     qemu_irq link_irq;     /* gpio out "link-up" */
+    qemu_irq mdm2ap_status_irq;   /* gpio out "mdm2ap-status" */
+    qemu_irq mdm2ap_errfatal_irq; /* gpio out "mdm2ap-errfatal" */
 
     /* Properties. */
+    bool esoc_handshake;   /* ap2mdm/mdm2ap GPIO power sequence */
     bool auto_link;        /* preset LTSSM_EN at reset */
     bool loopback;         /* no handler: chan -> chan^1 queue */
     uint32_t exec_env;     /* initial BHI EXECENV */
@@ -131,7 +148,10 @@ struct Sm8250MhiState {
     /* Link / esoc state. */
     bool ltssm_en;
     bool perst_asserted;   /* gpio in "perst-n", active low */
-    bool esoc_power;       /* gpio in "esoc-power", default on */
+    bool esoc_power;       /* modem powered (mdm2ap-status high) */
+    bool ap2mdm_status;    /* gpio in "ap2mdm-status" */
+    bool ap2mdm_errfatal;  /* gpio in "ap2mdm-errfatal" */
+    QEMUTimer *esoc_timer; /* power-up delay, not migrated */
     bool link_up;
 
     /* Register files (guest-visible storage). */

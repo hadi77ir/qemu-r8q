@@ -616,9 +616,9 @@ static void tlmm_gpio_in(void *opaque, int line, int level)
     sm8250_tlmm_set_input(opaque, line, level);
 }
 
-static uint64_t tlmm_read(void *opaque, hwaddr offset, unsigned size)
+uint64_t sm8250_tlmm_mmio_read(Sm8250TlmmState *s, hwaddr offset,
+                               unsigned size)
 {
-    Sm8250TlmmState *s = opaque;
     unsigned pin = offset / 0x1000;
     unsigned reg = offset % 0x1000;
     Sm8250TlmmPin *p;
@@ -640,10 +640,9 @@ static uint64_t tlmm_read(void *opaque, hwaddr offset, unsigned size)
     }
 }
 
-static void tlmm_write(void *opaque, hwaddr offset, uint64_t val,
-                       unsigned size)
+void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
+                            uint64_t val, unsigned size)
 {
-    Sm8250TlmmState *s = opaque;
     unsigned pin = offset / 0x1000;
     unsigned reg = offset % 0x1000;
     Sm8250TlmmPin *p;
@@ -676,6 +675,17 @@ static void tlmm_write(void *opaque, hwaddr offset, uint64_t val,
         return;
     }
     tlmm_update(s);
+}
+
+static uint64_t tlmm_read(void *opaque, hwaddr offset, unsigned size)
+{
+    return sm8250_tlmm_mmio_read(opaque, offset, size);
+}
+
+static void tlmm_write(void *opaque, hwaddr offset, uint64_t val,
+                       unsigned size)
+{
+    sm8250_tlmm_mmio_write(opaque, offset, val, size);
 }
 
 static const MemoryRegionOps tlmm_ops = {

@@ -170,6 +170,13 @@ static const QuirkInfo r8q_quirks[] = {
       "Camera CCI queues + sensor slaves + TLMM GPIO subset "
       "instead of catch-all; opt-in only, in no preset "
       "(W1.5 camera)" },
+    { "esoc-sdx55-handshake", "soc:sm8250", "pcie-mhi",
+      "eSoC power handshake for SDX55 (implies PCIe2/MHI + "
+      "TLMM, no CCI): ap2mdm-status gpio56/errfatal gpio57 "
+      "and PERST gpio85 wired to modem, mdm2ap-status gpio3/"
+      "errfatal gpio1 driven back; modem off + PERST held "
+      "until guest sequence; opt-in only, in no preset, "
+      "stock/snapshot quirk sets unchanged (W1.5 voice)" },
     { "ack-window", "soc:sm8250", "ack-window",
       "UNMIGRATED: ACK regfile windows with modelled bits" },
     { "aop-dalcfg-blob", "soc:sm8250", "aop-stub",

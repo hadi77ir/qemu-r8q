@@ -683,10 +683,75 @@ void sm8250_mhi_set_perst(Sm8250MhiState *s, bool asserted)
     link_update(s);
 }
 
+/*
+ * eSoC handshake (esoc-mdm-4x semantics): AP asserts
+ * ap2mdm-status to power the modem and waits for
+ * mdm2ap-status; mdm2ap-errfatal high would mean modem
+ * fatal, so it stays low (no fatal modelled).  Asserting
+ * ap2mdm-errfatal (AP fatal) or dropping ap2mdm-status
+ * shuts the modem down.  Power-up is delayed so the status
+ * edge lands after the guest arms its IRQ, as on hardware;
+ * the exact SDX55 boot time is UNVERIFIED, 10 ms is a
+ * labelled model value well inside esoc wait timeouts.
+ * PERST# (msm_pcie: asserted through controller init,
+ * deasserted after power/clocks, then LTSSM) is guest-driven
+ * on its own GPIO; link_up() conjoins power, PERST# and
+ * LTSSM_EN, so any guest order is modelled truthfully.
+ */
+#define ESOC_POWERUP_MS 10
+
+static void esoc_drive_outputs(Sm8250MhiState *s)
+{
+    qemu_set_irq(s->mdm2ap_status_irq, s->esoc_power);
+    qemu_set_irq(s->mdm2ap_errfatal_irq, 0);
+}
+
+static void esoc_set_power(Sm8250MhiState *s, bool on)
+{
+    if (s->esoc_power == on) {
+        esoc_drive_outputs(s);
+        return;
+    }
+    s->esoc_power = on;
+    error_report("sm8250-mhi: esoc modem %s ap2mdm-status=%d "
+                 "ap2mdm-errfatal=%d mdm2ap-status=%d "
+                 "mdm2ap-errfatal=0 perst=%d ltssm=%d",
+                 on ? "powered" : "off", s->ap2mdm_status,
+                 s->ap2mdm_errfatal, on, s->perst_asserted,
+                 s->ltssm_en);
+    esoc_drive_outputs(s);
+    link_update(s);
+}
+
+static void esoc_timer_cb(void *opaque)
+{
+    Sm8250MhiState *s = opaque;
+
+    if (s->ap2mdm_status && !s->ap2mdm_errfatal) {
+        esoc_set_power(s, true);
+    }
+}
+
+static void esoc_eval(Sm8250MhiState *s)
+{
+    if (!s->esoc_handshake) {
+        return;
+    }
+    if (s->ap2mdm_status && !s->ap2mdm_errfatal) {
+        if (!s->esoc_power && !timer_pending(s->esoc_timer)) {
+            timer_mod(s->esoc_timer,
+                      qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
+                      ESOC_POWERUP_MS);
+        }
+    } else {
+        timer_del(s->esoc_timer);
+        esoc_set_power(s, false);
+    }
+}
+
 void sm8250_mhi_set_power(Sm8250MhiState *s, bool on)
 {
-    s->esoc_power = on;
-    link_update(s);
+    esoc_set_power(s, on);
 }
 
 static void mhi_set_state(Sm8250MhiState *s, uint32_t want)
@@ -1334,8 +1399,32 @@ static void power_gpio(void *opaque, int n, int level)
 {
     Sm8250MhiState *s = opaque;
 
-    s->esoc_power = level;
-    link_update(s);
+    if (s->esoc_handshake) {
+        return; /* ap2mdm-status governs, see esoc_eval() */
+    }
+    esoc_set_power(s, level);
+}
+
+static void ap2mdm_status_gpio(void *opaque, int n, int level)
+{
+    Sm8250MhiState *s = opaque;
+
+    if (s->ap2mdm_status == !!level) {
+        return; /* TLMM re-drives every pin on any write */
+    }
+    s->ap2mdm_status = level;
+    esoc_eval(s);
+}
+
+static void ap2mdm_errfatal_gpio(void *opaque, int n, int level)
+{
+    Sm8250MhiState *s = opaque;
+
+    if (s->ap2mdm_errfatal == !!level) {
+        return;
+    }
+    s->ap2mdm_errfatal = level;
+    esoc_eval(s);
 }
 
 static void sm8250_mhi_realize(DeviceState *dev, Error **errp)
@@ -1365,7 +1454,17 @@ static void sm8250_mhi_realize(DeviceState *dev, Error **errp)
     sysbus_init_irq(sbd, &s->irq);
     qdev_init_gpio_in_named(dev, perst_gpio, "perst-n", 1);
     qdev_init_gpio_in_named(dev, power_gpio, "esoc-power", 1);
+    qdev_init_gpio_in_named(dev, ap2mdm_status_gpio,
+                            "ap2mdm-status", 1);
+    qdev_init_gpio_in_named(dev, ap2mdm_errfatal_gpio,
+                            "ap2mdm-errfatal", 1);
     qdev_init_gpio_out_named(dev, &s->link_irq, "link-up", 1);
+    qdev_init_gpio_out_named(dev, &s->mdm2ap_status_irq,
+                             "mdm2ap-status", 1);
+    qdev_init_gpio_out_named(dev, &s->mdm2ap_errfatal_irq,
+                             "mdm2ap-errfatal", 1);
+    s->esoc_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                 esoc_timer_cb, s);
     /* Handlers even with no backend yet: late connects. */
     qemu_chr_fe_set_handlers(&s->modem_chr, modem_chr_can_read,
                              modem_chr_read, modem_chr_event,
@@ -1388,14 +1487,26 @@ static void sm8250_mhi_reset_hold(Object *obj, ResetType type)
     memset(s->chan_db, 0, sizeof(s->chan_db));
     memset(s->er_db, 0, sizeof(s->er_db));
     s->ltssm_en = s->auto_link;
-    s->perst_asserted = false;
-    s->esoc_power = true;
+    timer_del(s->esoc_timer);
+    s->ap2mdm_status = false;
+    s->ap2mdm_errfatal = false;
+    if (s->esoc_handshake) {
+        /* Modem off, PERST# held, until the guest drives
+         * TLMM 56/85; matches TLMM reset pin levels either
+         * reset order. */
+        s->perst_asserted = true;
+        s->esoc_power = false;
+    } else {
+        s->perst_asserted = false;
+        s->esoc_power = true;
+    }
     s->link_up = false;
     link_update(s); /* sets link_up + MHI READY/RESET */
     if (!s->link_up) {
         mhi_reset_state(s);
     }
     qemu_set_irq(s->link_irq, s->link_up);
+    esoc_drive_outputs(s);
 }
 
 static int sm8250_mhi_post_load(void *opaque, int version_id)
@@ -1411,6 +1522,8 @@ static int sm8250_mhi_post_load(void *opaque, int version_id)
     }
     s->link_up = link_up(s);
     qemu_set_irq(s->link_irq, s->link_up);
+    esoc_drive_outputs(s);
+    esoc_eval(s); /* re-arm a power-up cut by the snapshot */
     update_irq(s);
     error_report("sm8250-mhi: post_load link=%d ltssm=%d "
                  "perst=%d esoc=%d mhi_state=%u ee=%u",
@@ -1419,11 +1532,34 @@ static int sm8250_mhi_post_load(void *opaque, int version_id)
     return 0;
 }
 
+/* Subsection so pre-esoc snapshots (no handshake quirk)
+ * still load; esoc snapshots pin the quirk set anyway. */
+static bool vmstate_esoc_needed(void *opaque)
+{
+    return SM8250_MHI(opaque)->esoc_handshake;
+}
+
+static const VMStateDescription vmstate_sm8250_mhi_esoc = {
+    .name = "sm8250-pcie2-sdx55-mhi/esoc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = vmstate_esoc_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(ap2mdm_status, Sm8250MhiState),
+        VMSTATE_BOOL(ap2mdm_errfatal, Sm8250MhiState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_sm8250_mhi = {
     .name = "sm8250-pcie2-sdx55-mhi",
     .version_id = 1,
     .minimum_version_id = 1,
     .post_load = sm8250_mhi_post_load,
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_sm8250_mhi_esoc,
+        NULL
+    },
     .fields = (const VMStateField[]) {
         VMSTATE_BOOL(ltssm_en, Sm8250MhiState),
         VMSTATE_BOOL(perst_asserted, Sm8250MhiState),
@@ -1459,6 +1595,8 @@ static const VMStateDescription vmstate_sm8250_mhi = {
 };
 
 static const Property sm8250_mhi_properties[] = {
+    DEFINE_PROP_BOOL("esoc-handshake", Sm8250MhiState,
+                     esoc_handshake, false),
     DEFINE_PROP_BOOL("auto-link", Sm8250MhiState, auto_link, false),
     DEFINE_PROP_BOOL("loopback", Sm8250MhiState, loopback, true),
     DEFINE_PROP_UINT32("exec-env", Sm8250MhiState, exec_env,

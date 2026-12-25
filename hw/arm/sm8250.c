@@ -151,6 +151,7 @@ struct Sm8250AckState {
     bool is_prng;
     bool smmu_idr;
     bool is_xpu;
+    bool tlmm_xpu; /* xPU sharing the TLMM base, see ack ops */
     uint32_t xpu_regions;
     uint32_t xpu_type;
     uint32_t xpu_mode;
@@ -4505,9 +4506,54 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
     }
 }
 
+/*
+ * The TLMM xPU shares the TLMM base (0x0f000000): TZ
+ * programs its regions secure, the kernel drives GPIO
+ * non-secure, same addresses (pins 0-7 under the xPU
+ * window).  Decode by security state when the TLMM model
+ * is present (cam/esoc quirks); without it, and for secure
+ * accesses, the xPU ACK behaves exactly as before.
+ */
+static Sm8250TlmmState *sm8250_tlmm_dev;
+
+static bool sm8250_ack_tlmm_ns(Sm8250AckState *s, MemTxAttrs attrs)
+{
+    return s->tlmm_xpu && !attrs.secure && sm8250_tlmm_dev;
+}
+
+static MemTxResult sm8250_ack_read_attrs(void *opaque, hwaddr offset,
+                                         uint64_t *data, unsigned size,
+                                         MemTxAttrs attrs)
+{
+    Sm8250AckState *s = opaque;
+
+    if (sm8250_ack_tlmm_ns(s, attrs)) {
+        *data = sm8250_tlmm_mmio_read(sm8250_tlmm_dev, offset, size);
+        return MEMTX_OK;
+    }
+    *data = sm8250_ack_read(opaque, offset, size);
+    return MEMTX_OK;
+}
+
+static MemTxResult sm8250_ack_write_attrs(void *opaque, hwaddr offset,
+                                          uint64_t data, unsigned size,
+                                          MemTxAttrs attrs)
+{
+    Sm8250AckState *s = opaque;
+
+    if (sm8250_ack_tlmm_ns(s, attrs)) {
+        sm8250_tlmm_mmio_write(sm8250_tlmm_dev, offset, data, size);
+        return MEMTX_OK;
+    }
+    sm8250_ack_write(opaque, offset, data, size);
+    return MEMTX_OK;
+}
+
 static const MemoryRegionOps sm8250_ack_ops = {
-    .read = sm8250_ack_read,
-    .write = sm8250_ack_write,
+    /* Attrs variants only: plain .read/.write would shadow
+     * them in dispatch and lose the TLMM secure/NS split. */
+    .read_with_attrs = sm8250_ack_read_attrs,
+    .write_with_attrs = sm8250_ack_write_attrs,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 8 },
     .impl = { .min_access_size = 1, .max_access_size = 4 },
@@ -4983,6 +5029,7 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_BOOL("prng", Sm8250AckState, is_prng, false),
     DEFINE_PROP_BOOL("smmu-idr", Sm8250AckState, smmu_idr, false),
     DEFINE_PROP_BOOL("xpu", Sm8250AckState, is_xpu, false),
+    DEFINE_PROP_BOOL("tlmm-xpu", Sm8250AckState, tlmm_xpu, false),
     DEFINE_PROP_UINT32("xpu-regions", Sm8250AckState,
                        xpu_regions, 0),
     DEFINE_PROP_UINT32("xpu-type", Sm8250AckState, xpu_type, 0),
@@ -6262,6 +6309,7 @@ static void sm8250_xpu_create(hwaddr base)
     }
     qdev_prop_set_bit(dev, "smmu-idr", true);
     qdev_prop_set_bit(dev, "xpu", true);
+    qdev_prop_set_bit(dev, "tlmm-xpu", base == SM8250_TLMM_BASE);
     object_property_set_str(OBJECT(dev), "ack-name",
                             g_strdup_printf("sm8250-xpu@0x%" HWADDR_PRIx,
                                             base),
@@ -7225,38 +7273,73 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     /* PCIe2 SDX55/MHI + camera CCI/TLMM, opt-in quirks only;
      * IRQ SPIs unverified, so no GIC line is claimed: MHI
      * events via MSI/poll, CCI via status poll, until DTB
-     * SPIs are confirmed.  Overlap priority over stubs. */
-    if (quirks_enabled("pcie2-sdx55-mhi")) {
-        DeviceState *mhi = qdev_new(TYPE_SM8250_MHI);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(mhi), &error_fatal);
-        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
-            SM8250_MHI_MMIO_PARF, SM8250_PCIE2_PARF_BASE, 1);
-        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
-            SM8250_MHI_MMIO_DBI, SM8250_PCIE2_DBI_BASE, 1);
-        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
-            SM8250_MHI_MMIO_CONFIG, SM8250_PCIE2_CONFIG_BASE, 1);
-        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
-            SM8250_MHI_MMIO_MEM, SM8250_PCIE2_MEM_BASE, 1);
-    }
-    if (quirks_enabled("cam-cci-tlmm")) {
-        DeviceState *cci0 = qdev_new(TYPE_SM8250_CCI);
-        DeviceState *cci1 = qdev_new(TYPE_SM8250_CCI);
-        DeviceState *tlmm = qdev_new(TYPE_SM8250_TLMM);
-        object_property_set_str(OBJECT(cci0), "name", "cci0",
-                                &error_fatal);
-        object_property_set_str(OBJECT(cci1), "name", "cci1",
-                                &error_fatal);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(cci0), &error_fatal);
-        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(cci0), 0,
-                                SM8250_CCI0_BASE, 1);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(cci1), &error_fatal);
-        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(cci1), 0,
-                                SM8250_CCI1_BASE, 1);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(tlmm), &error_fatal);
-        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(tlmm), 0,
-                                SM8250_TLMM_BASE, 1);
-        sysbus_connect_irq(SYS_BUS_DEVICE(tlmm), 0,
-                           s->spi[SM8250_TLMM_SPI]);
+     * SPIs are confirmed.  Overlap priority over stubs.
+     * esoc-sdx55-handshake implies the MHI model and the
+     * TLMM (without CCI) and wires the DT eSoC/PERST pins:
+     * mdm0 qcom,ext-sdx55m on tlmm (phandle 0x65):
+     * mdm2ap-errfatal gpio1, ap2mdm-errfatal gpio57,
+     * mdm2ap-status gpio3, ap2mdm-status gpio56; pcie2
+     * perst gpio85 (wake gpio87 unwired).  dtbo fragment107
+     * ap2mdm-soft-reset is empty/garbage and fragment200
+     * ap2mdm-errfatal2 is pm8150l gpio7: neither modelled. */
+    {
+        bool esoc = quirks_enabled("esoc-sdx55-handshake");
+        DeviceState *mhi = NULL;
+        DeviceState *tlmm = NULL;
+
+        if (quirks_enabled("pcie2-sdx55-mhi") || esoc) {
+            mhi = qdev_new(TYPE_SM8250_MHI);
+            qdev_prop_set_bit(mhi, "esoc-handshake", esoc);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(mhi),
+                                     &error_fatal);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
+                SM8250_MHI_MMIO_PARF, SM8250_PCIE2_PARF_BASE, 1);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
+                SM8250_MHI_MMIO_DBI, SM8250_PCIE2_DBI_BASE, 1);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
+                SM8250_MHI_MMIO_CONFIG, SM8250_PCIE2_CONFIG_BASE, 1);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
+                SM8250_MHI_MMIO_MEM, SM8250_PCIE2_MEM_BASE, 1);
+        }
+        if (quirks_enabled("cam-cci-tlmm")) {
+            DeviceState *cci0 = qdev_new(TYPE_SM8250_CCI);
+            DeviceState *cci1 = qdev_new(TYPE_SM8250_CCI);
+
+            object_property_set_str(OBJECT(cci0), "name", "cci0",
+                                    &error_fatal);
+            object_property_set_str(OBJECT(cci1), "name", "cci1",
+                                    &error_fatal);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(cci0),
+                                     &error_fatal);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(cci0), 0,
+                                    SM8250_CCI0_BASE, 1);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(cci1),
+                                     &error_fatal);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(cci1), 0,
+                                    SM8250_CCI1_BASE, 1);
+        }
+        if (quirks_enabled("cam-cci-tlmm") || esoc) {
+            tlmm = qdev_new(TYPE_SM8250_TLMM);
+            sm8250_tlmm_dev = SM8250_TLMM(tlmm);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(tlmm),
+                                     &error_fatal);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(tlmm), 0,
+                                    SM8250_TLMM_BASE, 1);
+            sysbus_connect_irq(SYS_BUS_DEVICE(tlmm), 0,
+                               s->spi[SM8250_TLMM_SPI]);
+        }
+        if (esoc) {
+            qdev_connect_gpio_out_named(tlmm, "pin-out", 56,
+                qdev_get_gpio_in_named(mhi, "ap2mdm-status", 0));
+            qdev_connect_gpio_out_named(tlmm, "pin-out", 57,
+                qdev_get_gpio_in_named(mhi, "ap2mdm-errfatal", 0));
+            qdev_connect_gpio_out_named(tlmm, "pin-out", 85,
+                qdev_get_gpio_in_named(mhi, "perst-n", 0));
+            qdev_connect_gpio_out_named(mhi, "mdm2ap-status", 0,
+                qdev_get_gpio_in_named(tlmm, "pin-in", 3));
+            qdev_connect_gpio_out_named(mhi, "mdm2ap-errfatal", 0,
+                qdev_get_gpio_in_named(tlmm, "pin-in", 1));
+        }
     }
 
     /* Everything else on the SoC: log, don't abort. */

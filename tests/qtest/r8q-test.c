@@ -3819,6 +3819,69 @@ static void test_cam_cci_tlmm(void)
     qtest_end();
 }
 
+/* eSoC handshake: TLMM pins <-> SDX55 power/PERST, no cam. */
+static uint32_t tlmm_io(unsigned pin)
+{
+    return readl(0x0f000000 + pin * 0x1000 + 4);
+}
+
+static void tlmm_drive(unsigned pin, bool level)
+{
+    writel(0x0f000000 + pin * 0x1000, BIT(9)); /* OE */
+    writel(0x0f000000 + pin * 0x1000 + 4, level ? BIT(1) : 0);
+}
+
+static void test_esoc_sdx55_handshake(void)
+{
+    /* Quirk alone implies MHI + TLMM (CCI not required). */
+    qtest_start("-machine r8q,quirks=esoc-sdx55-handshake "
+                "-m 512M -smp 2 -display none");
+    /* Modem off: mdm2ap-status gpio3 low, errfatal gpio1
+     * low, PCIe2 config all-ones even with LTSSM_EN. */
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
+    g_assert_cmpuint(tlmm_io(1) & 1, ==, 0);
+    writel(0x01c10000 + 0x1b0, BIT(8)); /* LTSSM_EN */
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+    /* PERST# deassert (gpio85 high) alone: still unpowered. */
+    tlmm_drive(85, true);
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+    /* ap2mdm-status gpio56 high: mdm2ap-status rises after
+     * the power-up delay, errfatal stays low, link up. */
+    tlmm_drive(56, true);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
+    clock_step(20 * 1000000); /* 20 ms > 10 ms model delay */
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 1);
+    g_assert_cmpuint(tlmm_io(1) & 1, ==, 0);
+    g_assert_cmpuint(readl(0x01c10000 + 0x1b0) & 0xff, ==, 0x11);
+    g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
+    /* Guest probe path: BAR0 + MEM enable reaches MHI regs. */
+    writel(0x64100010, 0x64300000);
+    writel(0x64100004, 0x6);
+    g_assert_cmphex(readl(0x64300000), ==, 0x1000);
+    /* PERST# assert drops the link, deassert restores it;
+     * modem stays powered throughout. */
+    tlmm_drive(85, false);
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 1);
+    tlmm_drive(85, true);
+    g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
+    /* ap2mdm-errfatal gpio57 high shuts the modem down;
+     * clearing it re-powers (status still asserted). */
+    tlmm_drive(57, true);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+    tlmm_drive(57, false);
+    clock_step(20 * 1000000);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 1);
+    g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
+    /* Dropping ap2mdm-status powers off immediately. */
+    tlmm_drive(56, false);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
+    g_assert_cmpuint(tlmm_io(1) & 1, ==, 0);
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3877,6 +3940,8 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/pcie2-sdx55-mhi", test_pcie2_sdx55_mhi);
     qtest_add_func("/r8q/mhi-modem-chardev", test_mhi_modem_chardev);
     qtest_add_func("/r8q/cam-cci-tlmm", test_cam_cci_tlmm);
+    qtest_add_func("/r8q/esoc-sdx55-handshake",
+                   test_esoc_sdx55_handshake);
     qtest_add_func("/r8q/max77705-vbus-extcon",
                    test_max77705_vbus_extcon);
     return g_test_run();

@@ -120,6 +120,12 @@ struct Sm8250TlmmState {
 OBJECT_DECLARE_SIMPLE_TYPE(Sm8250TlmmState, SM8250_TLMM)
 
 /* Fabric / test API.  All take the realised device object. */
+/* MMIO entry points for the TLMM-base xPU secure/NS decode
+ * split in sm8250.c (secure: xPU, non-secure: GPIO). */
+uint64_t sm8250_tlmm_mmio_read(Sm8250TlmmState *s, hwaddr offset,
+                               unsigned size);
+void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
+                            uint64_t val, unsigned size);
 void sm8250_tlmm_set_input(Sm8250TlmmState *s, unsigned pin, bool level);
 bool sm8250_tlmm_pin_level(Sm8250TlmmState *s, unsigned pin);
 bool sm8250_tlmm_pin_is_output(Sm8250TlmmState *s, unsigned pin);
