@@ -345,6 +345,8 @@ static uint32_t chan_er(Sm8250MhiState *s, uint32_t chan)
 /* ---- transfer rings ---- */
 
 static void process_chan(Sm8250MhiState *s, uint32_t chan);
+static void link_update(Sm8250MhiState *s);
+static void esoc_drive_outputs(Sm8250MhiState *s);
 
 void sm8250_mhi_inject(Sm8250MhiState *s, uint32_t chan,
                        const uint8_t *data, uint32_t len)
@@ -440,6 +442,11 @@ static void modem_chr_event(void *opaque, QEMUChrEvent event)
         s->modem_errfatal = false;
         s->modem_wake_n = true;
         s->esoc_power = false;
+        s->bhi_pending = false;
+        s->ee = SM8250_MHI_EE_PBL;
+        esoc_drive_outputs(s);
+        link_update(s);
+        update_irq(s);
     }
 }
 
@@ -544,6 +551,9 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
                 ret = s->xfer_fn(s->xfer_opaque, chan, buf, len);
             } else if (qemu_chr_fe_backend_connected(&s->modem_chr)) {
                 ret = modem_chr_send(s, chan, buf, len);
+            } else if (s->external_modem) {
+                /* Absent peer is absent modem, not loopback. */
+                ret = -CC_UNDEFINED;
             } else if (s->loopback) {
                 uint32_t pair = chan ^ 1;
 
@@ -674,7 +684,11 @@ static void mhi_reset_state(Sm8250MhiState *s)
     int i;
 
     s->mhi_state = s->link_up ? MHI_READY : MHI_RESET;
-    s->ee = s->exec_env;
+    if (!s->external_modem) {
+        s->ee = s->exec_env;
+    }
+    /* External modem: EE is peer-owned state (PBL/SBL/AMSS);
+     * link reset must not promote SBL to the local default. */
     s->syserr = false;
     s->bhi_status = 0;
     memset(s->chan_state, 0, sizeof(s->chan_state));
@@ -1730,6 +1744,7 @@ static void sm8250_mhi_reset_hold(Object *obj, ResetType type)
         s->modem_errfatal = false;
         s->modem_wake_n = true;
         s->bhi_pending = false;
+        s->ee = SM8250_MHI_EE_PBL;
         if (s->esoc_handshake) {
             s->perst_asserted = true;
             s->esoc_power = false;
