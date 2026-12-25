@@ -102,7 +102,7 @@ def main():
     qmi_in = args.qmi_out ^ 1 if args.qmi_in is None else args.qmi_in
 
     # Bridge may start before QEMU creates the socket.
-    deadline = time.time() + 180.0
+    deadline = time.time() + 1900.0
     while True:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:

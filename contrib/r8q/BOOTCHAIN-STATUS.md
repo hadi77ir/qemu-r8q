@@ -3862,3 +3862,25 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     loops; MUIC seed ruled out.  Next: GENI IRQ
     status/enable + transfer completion trace,
     max77705 IRQ line modelling.
+116. GENI IRQ storm root-caused in three layers (run124-128).
+    Run124 composed119 identity+MUIC resume froze t=31.3:
+    first kernel GENI transfer addr 0x66 op WRITE params
+    bit2 txlen1 rxlen2, RX_LAST level re-latched after
+    clear, handler never drained.  Fixes: drop stale
+    snapshot command post_load under snapshot-compat
+    (6c5cd1fb6c, ruled out as cause: state was fresh),
+    CMD_DONE latches when RX ready (f93b6614c3, handler
+    cleared DONE|RX_LAST still undrained), RX_LAST
+    edge-latched only (d89e88de05).  qtest 45/45 each.
+    Run127 past freeze: init t=80, system_server, camera
+    EEPROM calmap; runner ended init-observed wall 395s
+    (past-boot guard bug, fixed).  Run128: max_ts 143.6
+    log_lines 14988, freeze __const_udelay after
+    CAM-SENSOR GPIO table error t=143.608; no
+    boot_completed.  max77705 psy still missing t=69.2,
+    GENI cmds to 0x66/0x57 proceed.  Peers died
+    FileNotFound (180s connect wait < snapshot load);
+    connect wait raised 1900s.  USB/MHI/camera capture
+    still truthfully absent.  Next: symbolize t=143.6
+    freeze stack, CCI/sensor GPIO surface, MAX77705 IRQ
+    line gpio11, rerun peers attached.

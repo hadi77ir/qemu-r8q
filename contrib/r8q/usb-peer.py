@@ -23,7 +23,7 @@ STATUS = ["ok", "nak", "stall", "not-attached", "overflow",
 
 
 class Peer:
-    def __init__(self, path, timeout=30.0, connect_wait=180.0):
+    def __init__(self, path, timeout=30.0, connect_wait=1900.0):
         # Peer may start before QEMU creates the socket.
         deadline = time.time() + connect_wait
         while True:
