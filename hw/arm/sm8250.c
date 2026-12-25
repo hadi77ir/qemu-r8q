@@ -2374,9 +2374,12 @@ static void sm8250_devcfg_counts_install(void)
         /*
          * Stub (assembled, plain counts): prop102
          * SMPS 10/0/8, prop104 LDO 18/0/11, prop107
-         * GPIO 10, prop148 type9 1, prop152 SDAM 8
-         * (107/148/152 index0
-         * only); else original prologue +
+         * GPIO 10/0/12, prop148 type9 1, prop152 SDAM 8
+         * (148/152 index0 only; prop107 index2 = PM8150L
+         * GPIO slots 0xc0..0xcb, added stage 111: identity
+         * preset without the count assert-loops SBL1 PM
+         * scan at slave4 periph 0xc0, PC 0x14824264);
+         * else original prologue +
          * fallthrough.  Count << 5 (earlier stub)
          * made OCP loops iterate 64 entries and
          * SDAM lazy-init scan 96 bases.
@@ -2390,7 +2393,7 @@ static void sm8250_devcfg_counts_install(void)
             0x7100003f, 0x54000480, 0x7100083f, 0x54000400,
             0x1400001b, 0x7100003f, 0x54000460, 0x7100083f,
             0x540003e0, 0x14000016, 0x7100003f, 0x54000340,
-            0x14000013, 0x7100083f, 0x540002a0, 0x14000010,
+            0x1400001f, 0x7100083f, 0x540002a0, 0x14000010,
             0x7100083f, 0x54000240, 0x1400000d, 0x7100043f,
             0x540001a0, 0x1400000a, 0x7100043f, 0x54000140,
             0x14000007, 0x7100043f, 0x540000e0, 0x14000004,
@@ -2398,6 +2401,10 @@ static void sm8250_devcfg_counts_install(void)
             0xd65f03c0, 0x52800020, 0xd65f03c0, 0x52800100,
             0xd65f03c0, 0x52800140, 0xd65f03c0, 0x52800160,
             0xd65f03c0, 0x52800240, 0xd65f03c0,
+            /* prop107 index2 handler: cmp w1,#2; b.eq +2;
+             * b return-0; mov w0,#12; ret */
+            0x7100083f, 0x54000040, 0x17fffff2,
+            0x52800180, 0xd65f03c0,
         };
         uint32_t orig = 0, branch = 0x1401313b;
         sm8250_devcfg_counts_installed = true;
