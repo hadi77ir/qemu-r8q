@@ -2104,6 +2104,16 @@ static uint64_t sm8250_ack_read(void *opaque, hwaddr offset, unsigned size)
  * PM8150-family register maps, not verified hardware values.
  */
 static uint8_t sm8250_pmic_regs[16][256][256];
+
+static void sm8250_pm8150l_gpio_identity(void)
+{
+    unsigned slave;
+
+    for (slave = 0; slave < 12; slave++) {
+        sm8250_pmic_regs[4][0xc0 + slave][0x04] = 0x10;
+        sm8250_pmic_regs[4][0xc0 + slave][0x05] = 0x10;
+    }
+}
 /*
  * PBS RAM behind peripheral 0x70: SBL1 sets a mode/pointer
  * via addr 0x40..0x42, then streams image words through
@@ -2223,9 +2233,8 @@ static void sm8250_pmic_init(void)
          * consumer defers.  Subtype GPIO_LV as PM8150;
          * per-pin LV/MV split unverified.
          */
-        for (slave = 0; slave < 12; slave++) {
-            sm8250_pmic_regs[4][0xc0 + slave][0x04] = 0x10;
-            sm8250_pmic_regs[4][0xc0 + slave][0x05] = 0x10;
+        if (quirks_enabled("pm8150l-gpio-identity")) {
+            sm8250_pm8150l_gpio_identity();
         }
         /*
          * DDR type strap: sbl1_ddr_set_params reads PM8150
@@ -5057,6 +5066,10 @@ static int sm8250_ack_vm_custom_get(QEMUFile *f, void *pv, size_t size,
         qemu_get_buffer(f, (uint8_t *)sm8250_pbs_ptr,
                         sizeof(sm8250_pbs_ptr));
         sm8250_pmic_init_done = qemu_get_be32(f) != 0;
+        if (quirks_enabled("pm8150l-gpio-identity")) {
+            /* Resume-only: identity over restored regs. */
+            sm8250_pm8150l_gpio_identity();
+        }
     }
     return 0;
 }

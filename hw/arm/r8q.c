@@ -170,6 +170,12 @@ static const QuirkInfo r8q_quirks[] = {
       "Camera CCI queues + sensor slaves + TLMM GPIO subset "
       "instead of catch-all; opt-in only, in no preset "
       "(W1.5 camera)" },
+    { "pm8150l-gpio-identity", "soc:sm8250", "spmi-gpio",
+      "PM8150L slave4 GPIO identity presets (type/subtype "
+      "0x10) so kernel qcom-spmi-gpio populates; ABL "
+      "capture loops in max77705 init with it (run114-117), "
+      "so capture without, resume with via snapshot-compat "
+      "superset; re-applied post_load over vmstate regs" },
     { "esoc-sdx55-handshake", "soc:sm8250", "pcie-mhi",
       "eSoC power handshake for SDX55 (implies PCIe2/MHI + "
       "TLMM, no CCI): ap2mdm-status gpio56/errfatal gpio57 "
