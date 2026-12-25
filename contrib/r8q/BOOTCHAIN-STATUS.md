@@ -3726,3 +3726,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     guest deferred-probe/DT status (needs adb or DTB
     dtbo apply audit) and SPMI-GPIO block-type failure
     (pm8150l gpio, gates PMIC IRQ consumers).
+110. Push + dtbo-apply audit; live run staged, not run.
+    Pushed f3378e26ae..18026a9a41 to hadi77ir/droidius-r8q
+    (ahead 6 cleared, incl. PM8150L GPIO identity).
+    Host reachable, load ~0, /work 97G free; delta bundle
+    81f1ab2..18026a9 (42K zstd) fetched on host as branch
+    stage110.  Build/live run not executed this run:
+    operator go-ahead owed before building/running the
+    synced host tree.  Local build stale (Dec 24, no
+    ninja/meson locally); qtest count stays 45/45 at
+    stage109, PM8150L identity qtest unrun.
+    dtbo audit (code + recorded DT evidence): emulator
+    never touches DTB/dtbo -- no apply, patch or status
+    handling in hw/arm or contrib/r8q (one comment only,
+    sm8250.c fragment107 note).  Stock ABL picks DTB+dtbo
+    from emulated UFS and applies the overlay itself, so
+    fragment165 (qupv3_se0_i2c status ok, max77705@66)
+    reaches the kernel iff ABL reads and applies the
+    dtbo partition.  Local ingredients are the LineageOS
+    set, not stock HYJ1, so entry contents were not
+    re-verified locally; stage108 parse stands.
+    Exact stop unchanged: esoc + GENI SE drivers never
+    probe; dtbo-not-applied vs supplier deferral still
+    undistinguished, SPMI-GPIO fix untested live.
+    Next: on go-ahead, host build + qtest, run114 =
+    run113 pattern (slowhost32/shift10 capture, shift4
+    resume) checking SPMI-GPIO block-type failure gone,
+    pm8150l gpio probe, max77705 psy, GENI/esoc/PCIe2
+    first touches, usb pullup, boot_completed; add UFS
+    read trace over the dtbo partition extent + ABL
+    seclog dtbo strings in capture to settle apply
+    without adb.
