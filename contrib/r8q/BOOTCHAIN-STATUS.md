@@ -4029,3 +4029,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     irq_init never hit, mfd_add_devices hits are cs35l41
     only, chgprobe never -- probe stops between ID/REV
     and irq_init (fw_setting/gpio_request), psy missing.
+    Run146 verdict (DLLLA 49b4425f40 + STOP_STRETCH
+    039c97fe28, qtest 46/46 container): enumerate
+    failure was not LTSSM/config addressing.  Stock
+    msm_pcie_confirm_linkup gates on DBI+0x80 bit29
+    (Link Status DLLLA, cap DBI+0x70); model cap was
+    at 0x40 and returned 0, so confirm returned 0 and
+    PERST reasserted per WAKE# edge.  MFD gate was not
+    fw_setting/gpio_request: GENI params bit2 is
+    STOP_STRETCH (i2c-qcom-geni), model consumed RX on
+    the WRITE pointer byte eating PMICID1/REV, READ
+    returned MAINCTRL1=0, probe read pmic_id:0
+    pmic_rev:0 and exited before irq_init/fw_setting/
+    cells.  Live run146: pmic_id:5 pmic_rev:3,
+    fw_setting + irq_init + mfd_add_devices hit,
+    usbc/muic/fuelgauge/charger cells probe (charger
+    ver 0x3 loaded), GENI cmds 674 (was 6), PCIe2 link
+    up L0 once, first config read/write reached,
+    enumerate x0=0 early only.  New exact stop: guest
+    froze t=98.4 in __const_udelay/arch_counter loop
+    after camera OIS GENI fail, modem dropped to off
+    (esoc=0), configfs gadget start -19, usb-peer no
+    pullup, MHI 0 B.  Next: frozen-thread stack,
+    MAX77705 IRQ level (gpio11) vs udelay, DWC3
+    RUN_STOP/VBUS after psy present, modem powerup
+    re-trial past t=98.4.
