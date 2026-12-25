@@ -3792,7 +3792,9 @@ static void test_max77705_vbus_extcon(void)
     g_assert_cmpuint(readl(GIC_DIST_BASE + 0x24c) & BIT(25),
                      ==, 0);
 
-    /* PMICREV PASS3; INTSRC latched CHG|USBC, W1C clears. */
+    /* PMICID1 0x05 + PMICREV PASS3 (stock probe pair);
+     * INTSRC latched CHG|USBC, W1C clears. */
+    g_assert_cmphex(geni_read_reg(0x66, 0x00, 1) & 0xff, ==, 5);
     g_assert_cmphex(geni_read_reg(0x66, 0x01, 1) & 0xff, ==, 3);
     g_assert_cmphex(geni_read_reg(0x66, 0x22, 1) & 0xff, ==,
                     0x09);

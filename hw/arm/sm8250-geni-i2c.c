@@ -21,8 +21,13 @@
  *    (INT_OK 0xdf, DETAILS_00 0xe0, DETAILS_01 0x38,
  *    DETAILS_02 0x00, DTLS_03 0xff, CNFG_00..12 as seeded);
  *    those seeds are observed configured state, not proven
- *    reset defaults.  PMICID1 value and the PMICREV version
- *    field are unverified and read 0; revision reads PASS3.
+ *    reset defaults.  PMICID1/PMICREV: stock
+ *    max77705_i2c_probe reads regs 0/1 and accepts ID 0x05
+ *    (rev&7==3 -> pass3, rev&7==4 -> pass4) or ID 0x15
+ *    (rev&7==2 -> pass5), else probe fails -19 before any
+ *    MFD cell registers (run140: ID 0, psy never appears).
+ *    Seed the coherent ID 0x05 + PASS3 pair; which pass
+ *    r8q silicon is remains unverified.
  *
  * Execution is synchronous: M_CMD0 latches the command, TX
  * FIFO words are consumed as written (TX watermark IRQ while
@@ -331,6 +336,7 @@ static void max77705_seed(Sm8250GeniI2cState *s)
     unsigned i;
 
     memset(s->pmic_regs, 0, sizeof(s->pmic_regs));
+    s->pmic_regs[MAX77705_PMICID1] = 0x05;
     s->pmic_regs[MAX77705_PMICREV] = MAX77705_PASS3;
     s->pmic_regs[MAX77705_INTSRC_MASK] = 0xff;
     s->pmic_regs[MAX77705_SYSTEM_INT_MASK] = 0xff;
