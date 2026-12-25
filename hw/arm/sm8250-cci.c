@@ -586,10 +586,18 @@ void sm8250_tlmm_set_input(Sm8250TlmmState *s, unsigned pin, bool level)
         return;
     }
     p = &s->pins[pin];
-    if ((p->intr_cfg & TLMM_INTR_EN) && p->in_level != level &&
-        ((p->intr_cfg >> TLMM_INTR_DETECT_SHIFT) & 3) != 0 &&
-        level == !!(p->intr_cfg & TLMM_INTR_POL)) {
-        p->intr_status = true;      /* edge toward polarity */
+    if ((p->intr_cfg & TLMM_INTR_EN) && p->in_level != level) {
+        /* Detection field: 0 level, 1 pos edge, 2 neg edge,
+         * 3 dual edge (pinctrl-msm INTR_DECT_CTL_*); polarity
+         * bit is set for every edge mode, not a level match.
+         * Run143: WAKE# cfg 0x7b = neg edge, pad fell, status
+         * must latch. */
+        unsigned detect = (p->intr_cfg >> TLMM_INTR_DETECT_SHIFT) & 3;
+
+        if (detect == 3 || (detect == 1 && level) ||
+            (detect == 2 && !level)) {
+            p->intr_status = true;
+        }
     }
     p->in_level = level;
     tlmm_eval_level(s, pin);
@@ -744,7 +752,7 @@ void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
         break;
     case 0x8:
         if ((pin == 1 || pin == 3 || pin == 56 || pin == 57 ||
-             pin == 85) && p->intr_cfg != val) {
+             pin == 85 || pin == 87) && p->intr_cfg != val) {
             error_report("sm8250-tlmm: pin %u intr_cfg 0x%x "
                          "-> 0x%" PRIx64 " in=%d status=%d",
                          pin, p->intr_cfg, val, p->in_level,
@@ -755,16 +763,18 @@ void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
         break;
     case 0xc:
         if (pin == 1 || pin == 3 || pin == 56 || pin == 57 ||
-            pin == 85) {
+            pin == 85 || pin == 87) {
             error_report("sm8250-tlmm: pin %u intr_status write "
                          "0x%" PRIx64 " in=%d status=%d cfg=0x%x",
                          pin, val, p->in_level, p->intr_status,
                          p->intr_cfg);
         }
-        if (val & 1) {              /* W1C ack */
-            p->intr_status = false;
-            tlmm_eval_level(s, pin); /* level source re-latches */
-        }
+        /* Ack polarity is SoC-specific (intr_ack_high):
+         * guest writes BIT(0) or 0 to clear.  Accept either;
+         * run143 ack looped forever under W1C-only.  Level
+         * sources re-latch via tlmm_eval_level. */
+        p->intr_status = false;
+        tlmm_eval_level(s, pin);
         break;
     case 0x10: case 0x14: case 0x18: case 0x1c:
         p->spare[(reg - 0x10) / 4] = val;

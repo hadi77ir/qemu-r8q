@@ -3925,6 +3925,20 @@ static void test_cam_cci_tlmm(void)
     g_assert_cmpuint(readl(0x0f000000 + 6 * 0x1000 + 4) & 2, ==, 2);
     writel(0x0f000000 + 0x900000 + 6 * 0x1000 + 0x10, 0x801);
     g_assert_cmphex(readl(0x0f000000 + 6 * 0x1000 + 0x10), ==, 0x801);
+    /* Intr status ack: level-low cfg latches (pad low), ack
+     * write 0 clears, level source re-latches; ack write 1
+     * also clears (intr_ack_high SoCs).  Run143 WAKE# ack
+     * looped under W1C-only. */
+    writel(0x0f000000 + 87 * 0x1000 + 8, BIT(0)); /* en, level low */
+    g_assert_cmpuint(readl(0x0f000000 + 87 * 0x1000 + 0xc) & 1, ==, 1);
+    writel(0x0f000000 + 87 * 0x1000 + 8, 0);     /* disable */
+    writel(0x0f000000 + 87 * 0x1000 + 0xc, 0);   /* ack write 0 */
+    g_assert_cmpuint(readl(0x0f000000 + 87 * 0x1000 + 0xc) & 1, ==, 0);
+    writel(0x0f000000 + 87 * 0x1000 + 8, BIT(0));
+    g_assert_cmpuint(readl(0x0f000000 + 87 * 0x1000 + 0xc) & 1, ==, 1);
+    writel(0x0f000000 + 87 * 0x1000 + 8, 0);
+    writel(0x0f000000 + 87 * 0x1000 + 0xc, 1);   /* ack write 1 */
+    g_assert_cmpuint(readl(0x0f000000 + 87 * 0x1000 + 0xc) & 1, ==, 0);
     qtest_end();
 }
 
