@@ -4005,3 +4005,16 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     MAX77705 MFD irq/cell gate (mfdprobe hit, chgprobe
     never, psy missing).  USB pullup/adb, camera capture
     still unproved.  Push proxy-blocked ahead 48.
+    Run144 (MUIC FW_REV 0x29/MINOR 0 seed fb77165184,
+    qtest 46/46): psy still missing, chgprobe never hit,
+    panic t=143.4, MHI 0 B, usb-peer no pullup.  FW seed
+    necessary not sufficient; next MFD gate irq_gpio
+    gpio_request (PM8150L gpio11) or fw_setting stall,
+    trace irq_init/mfd_add_devices.  WAKE research:
+    gpio irq falling, no PDC 0x2a0 write + TLMM ack =
+    pin87 likely not PDC-parented in guest; handler
+    no-op if enumerated/NO_WAKE or edge before drv_ready/
+    after IMG_XFER_FAIL (notify 5) with WAKE latched low
+    across PON trials (notify 9 PRIMARY_CRASH x3).
+    Simulator must re-edge WAKE per trial after
+    AP2MDM_STATUS, before IMG_XFER_FAIL.
