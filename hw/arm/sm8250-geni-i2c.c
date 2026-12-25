@@ -394,6 +394,9 @@ static void geni_i2c_slave_read(Sm8250GeniI2cState *s, uint32_t addr,
 
 /* ---- GENI I2C command execution ---- */
 
+/* Bounded command trace (stage 112): ABL max77705 init. */
+static unsigned geni_i2c_cmd_trace_n;
+
 static void geni_i2c_finish(Sm8250GeniI2cState *s)
 {
     s->cmd_active = false;
@@ -416,6 +419,15 @@ static void geni_i2c_start_rx(Sm8250GeniI2cState *s)
 
 static void geni_i2c_tx_complete(Sm8250GeniI2cState *s)
 {
+    if (geni_i2c_cmd_trace_n < 400) {
+        error_report("sm8250-geni-i2c: tx addr=0x%02x len=%u "
+                     "b0=%02x b1=%02x b2=%02x b3=%02x",
+                     s->cmd_addr, s->tx_need,
+                     s->tx_need > 0 ? s->tx_buf[0] : 0,
+                     s->tx_need > 1 ? s->tx_buf[1] : 0,
+                     s->tx_need > 2 ? s->tx_buf[2] : 0,
+                     s->tx_need > 3 ? s->tx_buf[3] : 0);
+    }
     geni_i2c_slave_write(s, s->cmd_addr, s->tx_buf, s->tx_need);
     if (s->cmd_opcode == I2C_OP_WRITE_READ) {
         geni_i2c_start_rx(s);
@@ -435,6 +447,13 @@ static void geni_i2c_start_cmd(Sm8250GeniI2cState *s, uint32_t val)
     s->rx_total = 0;
     s->rx_pos = 0;
     s->gp_length = 0;
+    if (geni_i2c_cmd_trace_n < 400) {
+        geni_i2c_cmd_trace_n++;
+        error_report("sm8250-geni-i2c: cmd addr=0x%02x op=%u "
+                     "txlen=%u rxlen=%u params=0x%x",
+                     s->cmd_addr, s->cmd_opcode, s->tx_trans_len,
+                     s->rx_trans_len, s->cmd_params);
+    }
 
     switch (s->cmd_opcode) {
     case I2C_OP_WRITE:

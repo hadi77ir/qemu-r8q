@@ -2351,6 +2351,33 @@ static uint8_t *sm8250_pmic_reg(unsigned ch, unsigned addr)
                             [addr & 0xff];
 }
 
+/*
+ * Bounded PMIC GPIO op trace (stage 112): SBL1 creator/PM
+ * ops on PM8150 slave0 GPIOs (working) vs PM8150L slave4
+ * (identity preset makes creator run, capture then loops
+ * in ABL max77705 init).  Scan reads already logged.
+ */
+static unsigned sm8250_spmi_gpio_trace_n;
+
+static void sm8250_spmi_gpio_trace(unsigned ch, bool write,
+                                   unsigned addr, unsigned len,
+                                   uint32_t data)
+{
+    unsigned slave = (sm8250_spmi_map[ch] >> 16) & 0xf;
+    unsigned periph = (sm8250_spmi_map[ch] >> 8) & 0xff;
+
+    if ((slave == 0 || slave == 4) && periph >= 0xc0 &&
+        periph <= 0xcb && !(addr == 0 && len == 7) &&
+        sm8250_spmi_gpio_trace_n < 600) {
+        sm8250_spmi_gpio_trace_n++;
+        fprintf(stderr,
+                "spmi-gpio %s slave=%u periph=%02x addr=%02x "
+                "len=%u data=%08x\n",
+                write ? "wr" : "rd", slave, periph, addr, len,
+                data);
+    }
+}
+
 static bool sm8250_devcfg_counts_installed;
 
 static void sm8250_devcfg_counts_install(void)
@@ -4195,6 +4222,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                       "spmi-rd slave=%u periph=%02x addr=%02x len=%u\n",
                       (sm8250_spmi_map[ch] >> 16) & 0xf,
                       (sm8250_spmi_map[ch] >> 8) & 0xff, addr, len);
+        sm8250_spmi_gpio_trace(ch, false, addr, len, data);
         if (addr == 0 && len == 7) {
             /* SBL1 PM peripheral scan read (devcfg prop131 bitmap). */
             uint32_t map = sm8250_spmi_map[ch];
@@ -4221,6 +4249,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                 s->sparse,
                 GUINT_TO_POINTER((guint)((offset + 0x10) / 4))));
         unsigned i;
+        uint32_t data0 = data;
 
         if (((sm8250_spmi_map[ch] >> 8) & 0xff) == 0x70 &&
             addr >= 0x40 && addr <= 0x42) {
@@ -4256,6 +4285,7 @@ static void sm8250_ack_write(void *opaque, hwaddr offset, uint64_t val,
                       "spmi-wr slave=%u periph=%02x addr=%02x len=%u\n",
                       (sm8250_spmi_map[ch] >> 16) & 0xf,
                       (sm8250_spmi_map[ch] >> 8) & 0xff, addr, len);
+        sm8250_spmi_gpio_trace(ch, true, addr, len, data0);
     }
     if (s->regs && offset / 4 < s->size / 4) {
         if (size == 8) {
