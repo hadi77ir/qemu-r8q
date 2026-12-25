@@ -95,9 +95,8 @@ static const struct {
     /* GENI/QUP serial engines.  serial0 (the console UART on
      * hardware) is the GENI UART at 0x988000; it is NOT modelled
      * yet, so use the QEMU-only PL011 or a virtio console. */
-    { 0x008c0000, 0x2000, "sm8250-qupv3-2" },
-    { 0x009c0000, 0x2000, "sm8250-qupv3-0" },
-    { 0x00ac0000, 0x2000, "sm8250-qupv3-1" },
+    /* QUPV3 wrappers 0x8c0000/0x9c0000/0xac0000 are ACK
+     * models with first-touch trace (stage 109). */
     { 0x00988000, 0x4000, "sm8250-geni-uart" }, /* SE window */
     /* Storage / USB */
     { 0x08804000, 0x1000, "sm8250-sdhci" },
@@ -187,6 +186,12 @@ struct Sm8250AckState {
     uint64_t prof_writes;
     GHashTable *prof_offsets; /* offset<<1|write -> count */
     bool is_catchall; /* name == sm8250-mmio-ack, cached */
+    /* First-touch trace (GCC/QUPV3 probe gates, stage 109):
+     * host-side only, not migrated, so capture and resume
+     * first touches are distinguishable in their logs. */
+    bool trace_first;
+    uint64_t *trace_rd;
+    uint64_t *trace_wr;
 };
 
 /*
@@ -4521,6 +4526,23 @@ static bool sm8250_ack_tlmm_ns(Sm8250AckState *s, MemTxAttrs attrs)
     return s->tlmm_xpu && !attrs.secure && sm8250_tlmm_dev;
 }
 
+static void sm8250_ack_trace_first(Sm8250AckState *s, bool write,
+                                   hwaddr offset, uint64_t val)
+{
+    unsigned idx = offset / 4;
+    uint64_t *bits = write ? s->trace_wr : s->trace_rd;
+
+    if (!s->trace_first || !bits || idx >= s->size / 4) {
+        return;
+    }
+    if (!(bits[idx / 64] & (1ULL << (idx % 64)))) {
+        bits[idx / 64] |= 1ULL << (idx % 64);
+        error_report("%s: first %s off=0x%" HWADDR_PRIx
+                     " val=0x%" PRIx64,
+                     s->name, write ? "write" : "read", offset, val);
+    }
+}
+
 static MemTxResult sm8250_ack_read_attrs(void *opaque, hwaddr offset,
                                          uint64_t *data, unsigned size,
                                          MemTxAttrs attrs)
@@ -4532,6 +4554,7 @@ static MemTxResult sm8250_ack_read_attrs(void *opaque, hwaddr offset,
         return MEMTX_OK;
     }
     *data = sm8250_ack_read(opaque, offset, size);
+    sm8250_ack_trace_first(s, false, offset, *data);
     return MEMTX_OK;
 }
 
@@ -4545,6 +4568,7 @@ static MemTxResult sm8250_ack_write_attrs(void *opaque, hwaddr offset,
         sm8250_tlmm_mmio_write(sm8250_tlmm_dev, offset, data, size);
         return MEMTX_OK;
     }
+    sm8250_ack_trace_first(s, true, offset, data);
     sm8250_ack_write(opaque, offset, data, size);
     return MEMTX_OK;
 }
@@ -4870,6 +4894,12 @@ static void sm8250_ack_realize(DeviceState *dev, Error **errp)
     Sm8250AckState *s = SM8250_ACK(dev);
 
     s->is_catchall = s->name && !strcmp(s->name, "sm8250-mmio-ack");
+    if (s->trace_first) {
+        unsigned words = (s->size / 4 + 63) / 64;
+
+        s->trace_rd = g_new0(uint64_t, words);
+        s->trace_wr = g_new0(uint64_t, words);
+    }
     /* Catch-all windows get a sparse register file instead. */
     s->regs = s->size <= 0x1000000 ? g_new0(uint32_t, s->size / 4) : NULL;
     if (!s->regs) {
@@ -5044,6 +5074,8 @@ static const Property sm8250_ack_properties[] = {
                      self_clear_bit0, false),
     DEFINE_PROP_BOOL("rpmh", Sm8250AckState, is_rpmh, false),
     DEFINE_PROP_BOOL("gcc", Sm8250AckState, is_gcc, false),
+    DEFINE_PROP_BOOL("trace-first", Sm8250AckState,
+                     trace_first, false),
     DEFINE_PROP_BOOL("spmi-ee", Sm8250AckState, is_spmi_ee, false),
     DEFINE_PROP_BOOL("spmi-apid", Sm8250AckState, is_spmi_apid, false),
     DEFINE_PROP_BOOL("spmi-arbiter", Sm8250AckState,
@@ -6765,10 +6797,42 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         qdev_prop_set_uint32(dev, "ones", 0);
         qdev_prop_set_bit(dev, "self-clear-bit0", true);
         qdev_prop_set_bit(dev, "gcc", true);
+        qdev_prop_set_bit(dev, "trace-first", true);
         object_property_set_str(OBJECT(dev), "ack-name",
                                 "sm8250-gcc", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x00100000);
+    }
+    /*
+     * QUPV3 wrappers (qupv3_0@9c0000 in stock DT, wrapper
+     * for i2c@980000 SE0; 0x8c0000/0xac0000 siblings):
+     * register file + first-touch trace.  Stage 108: kernel
+     * never touches GENI SE0, so wrapper/clock/pinctrl
+     * probe deferral is the gate; unimplemented stubs only
+     * logged under LOG_UNIMP, which the runner leaves off.
+     */
+    {
+        static const struct { hwaddr base; const char *name; }
+        qupv3[] = {
+            { 0x008c0000, "sm8250-qupv3-2" },
+            { 0x009c0000, "sm8250-qupv3-0" },
+            { 0x00ac0000, "sm8250-qupv3-1" },
+        };
+        int i;
+
+        for (i = 0; i < ARRAY_SIZE(qupv3); i++) {
+            DeviceState *qdev = qdev_new(TYPE_SM8250_ACK);
+
+            qdev_prop_set_uint32(qdev, "size", 0x2000);
+            qdev_prop_set_bit(qdev, "trace-first", true);
+            object_property_set_str(OBJECT(qdev), "ack-name",
+                                    qupv3[i].name, &error_fatal);
+            qdev_prop_set_uint64(qdev, "ack-base", qupv3[i].base);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(qdev),
+                                     &error_fatal);
+            sysbus_mmio_map_overlap(SYS_BUS_DEVICE(qdev), 0,
+                                    qupv3[i].base, 0);
+        }
     }
     /*
      * 0x09080010: XBL_SEC writes 0xf and requires readback of

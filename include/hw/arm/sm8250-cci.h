@@ -116,6 +116,12 @@ struct Sm8250TlmmState {
     uint32_t num_cam_clk_pins;
 
     Sm8250TlmmPin pins[SM8250_TLMM_MAX_PINS];
+    /* First-touch trace (stage 109 probe gate): bit0 read,
+     * bit1 write per pin, and per 64K block for offsets
+     * outside the pin array (pinctrl group windows).
+     * Host-side only, not migrated. */
+    uint8_t trace_pin[SM8250_TLMM_MAX_PINS];
+    uint8_t trace_block[SM8250_TLMM_MMIO_SIZE / 0x10000];
 };
 OBJECT_DECLARE_SIMPLE_TYPE(Sm8250TlmmState, SM8250_TLMM)
 

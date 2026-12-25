@@ -3643,6 +3643,26 @@ static uint32_t geni_read_reg(uint8_t addr, uint8_t reg, uint32_t len)
     return word;
 }
 
+/* Stage 109: QUPV3 wrappers are ACK register files with
+ * first-touch trace (were LOG_UNIMP-only stubs); GCC trace
+ * shares the path.  Wrapper writes must stick, untouched
+ * offsets read 0. */
+static void test_qupv3_wrapper_trace(void)
+{
+    qtest_start("-machine r8q");
+    g_assert_cmphex(readl(0x009c0000), ==, 0);
+    writel(0x009c0000, 0x5a5a1234);
+    g_assert_cmphex(readl(0x009c0000), ==, 0x5a5a1234);
+    writel(0x008c0010, 0x1);
+    g_assert_cmphex(readl(0x008c0010), ==, 0x1);
+    writel(0x00ac0010, 0x2);
+    g_assert_cmphex(readl(0x00ac0010), ==, 0x2);
+    /* GCC window still answers through the trace wrapper. */
+    g_assert_cmphex(readl(0x00100000 + 0x89004) & 0x80000000U,
+                    ==, 0x80000000U);
+    qtest_end();
+}
+
 static void test_max77705_vbus_extcon(void)
 {
     uint32_t irq_mask = GENI_IRQ_DONE | GENI_IRQ_ILLEGAL |
@@ -3944,5 +3964,7 @@ int main(int argc, char **argv)
                    test_esoc_sdx55_handshake);
     qtest_add_func("/r8q/max77705-vbus-extcon",
                    test_max77705_vbus_extcon);
+    qtest_add_func("/r8q/qupv3-wrapper-trace",
+                   test_qupv3_wrapper_trace);
     return g_test_run();
 }

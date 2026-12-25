@@ -617,12 +617,36 @@ static void tlmm_gpio_in(void *opaque, int line, int level)
     sm8250_tlmm_set_input(opaque, line, level);
 }
 
+static void tlmm_trace_first(Sm8250TlmmState *s, bool write,
+                             hwaddr offset, uint64_t val)
+{
+    unsigned pin = offset / 0x1000;
+    unsigned block = offset / 0x10000;
+    uint8_t bit = write ? 2 : 1;
+
+    if (pin < SM8250_TLMM_MAX_PINS &&
+        !(s->trace_pin[pin] & bit)) {
+        s->trace_pin[pin] |= bit;
+        error_report("sm8250-tlmm: first %s pin %u off=0x%"
+                     HWADDR_PRIx " val=0x%" PRIx64,
+                     write ? "write" : "read", pin, offset, val);
+    }
+    if (block < ARRAY_SIZE(s->trace_block) &&
+        !(s->trace_block[block] & bit)) {
+        s->trace_block[block] |= bit;
+        error_report("sm8250-tlmm: first %s block 0x%x off=0x%"
+                     HWADDR_PRIx " val=0x%" PRIx64,
+                     write ? "write" : "read", block, offset, val);
+    }
+}
+
 uint64_t sm8250_tlmm_mmio_read(Sm8250TlmmState *s, hwaddr offset,
                                unsigned size)
 {
     unsigned pin = offset / 0x1000;
     unsigned reg = offset % 0x1000;
     Sm8250TlmmPin *p;
+    tlmm_trace_first(s, false, offset, 0);
     if (pin >= s->npins || pin >= SM8250_TLMM_MAX_PINS) {
         qemu_log_mask(LOG_UNIMP, "sm8250-tlmm: read pin %u off=0x%"
                       HWADDR_PRIx "\n", pin, offset);
@@ -647,6 +671,7 @@ void sm8250_tlmm_mmio_write(Sm8250TlmmState *s, hwaddr offset,
     unsigned pin = offset / 0x1000;
     unsigned reg = offset % 0x1000;
     Sm8250TlmmPin *p;
+    tlmm_trace_first(s, true, offset, val);
     if (pin >= s->npins || pin >= SM8250_TLMM_MAX_PINS) {
         qemu_log_mask(LOG_UNIMP, "sm8250-tlmm: write pin %u off=0x%"
                       HWADDR_PRIx " val=0x%" PRIx64 "\n", pin, offset, val);
