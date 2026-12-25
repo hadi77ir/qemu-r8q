@@ -597,6 +597,19 @@ void sm8250_tlmm_set_input(Sm8250TlmmState *s, unsigned pin, bool level)
         error_report("sm8250-tlmm: pin %u in=%d cfg=0x%x "
                      "status=%d", pin, level, p->intr_cfg,
                      p->intr_status);
+        /*
+         * Wake-GPIO interrupts do not use TLMM intr_cfg:
+         * stock DT irqdomain-map routes pin1->PDC84 and
+         * pin3->PDC82, qcom,pdc-ranges pin0->GIC480
+         * count94, so GIC SPI 564/562.  PDC enable/type
+         * regs live in the apss-pdc ack regfile (kernel
+         * writes IRQ_ENABLE_BANK/IRQ_i_CFG there); this
+         * line follows the pad, GIC enable/type remain
+         * the kernel's.  Quirk-gated, labelled.
+         */
+        if (s->pdc_gpio_wake) {
+            qemu_set_irq(s->pdc_irq[pin == 3], level);
+        }
     }
     tlmm_update(s);
 }
@@ -809,6 +822,7 @@ static void tlmm_realize(DeviceState *dev, Error **errp)
     s->num_cam_clk_pins = count;
     s->pin_out = g_new0(qemu_irq, s->npins);
     qdev_init_gpio_out_named(dev, s->pin_out, "pin-out", s->npins);
+    qdev_init_gpio_out_named(dev, s->pdc_irq, "pdc-irq", 2);
     qdev_init_gpio_in_named(dev, tlmm_gpio_in, "pin-in", s->npins);
 }
 
@@ -827,6 +841,8 @@ static const Property tlmm_props[] = {
     DEFINE_PROP_STRING("cam-reset-pins", Sm8250TlmmState,
                        cam_reset_pins_prop),
     DEFINE_PROP_STRING("cam-clk-pins", Sm8250TlmmState, cam_clk_pins_prop),
+    DEFINE_PROP_BOOL("pdc-gpio-wake", Sm8250TlmmState,
+                     pdc_gpio_wake, false),
 };
 
 static const VMStateDescription vmstate_tlmm_pin = {

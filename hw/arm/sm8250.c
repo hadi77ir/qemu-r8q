@@ -7623,6 +7623,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         }
         if (quirks_enabled("cam-cci-tlmm") || esoc) {
             tlmm = qdev_new(TYPE_SM8250_TLMM);
+            qdev_prop_set_bit(tlmm, "pdc-gpio-wake",
+                              quirks_enabled("pdc-gpio-wake"));
             sm8250_tlmm_dev = SM8250_TLMM(tlmm);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(tlmm),
                                      &error_fatal);
@@ -7642,6 +7644,14 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                 qdev_get_gpio_in_named(tlmm, "pin-in", 3));
             qdev_connect_gpio_out_named(mhi, "mdm2ap-errfatal", 0,
                 qdev_get_gpio_in_named(tlmm, "pin-in", 1));
+            if (quirks_enabled("pdc-gpio-wake")) {
+                /* DT irqdomain-map pin1->PDC84, pin3->PDC82;
+                 * pdc-ranges pin0->GIC480 count94. */
+                qdev_connect_gpio_out_named(tlmm, "pdc-irq", 0,
+                                            s->spi[564]);
+                qdev_connect_gpio_out_named(tlmm, "pdc-irq", 1,
+                                            s->spi[562]);
+            }
         }
     }
 

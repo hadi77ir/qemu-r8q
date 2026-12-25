@@ -197,6 +197,13 @@ static const QuirkInfo r8q_quirks[] = {
       "errfatal gpio1 driven back; modem off + PERST held "
       "until guest sequence; opt-in only, in no preset, "
       "stock/snapshot quirk sets unchanged (W1.5 voice)" },
+    { "pdc-gpio-wake", "soc:sm8250", "pdc",
+      "Wake-GPIO IRQ delivery for mdm2ap errfatal/status: "
+      "DT irqdomain-map pin1->PDC84, pin3->PDC82, "
+      "qcom,pdc-ranges pin0->GIC480 count94, so pad level "
+      "drives GIC SPI 564/562; TLMM intr_cfg stays 0 for "
+      "these pins (run138) and PDC enable/type regs remain "
+      "ack-regfile; opt-in only, in no preset" },
     { "ack-window", "soc:sm8250", "ack-window",
       "UNMIGRATED: ACK regfile windows with modelled bits" },
     { "aop-dalcfg-blob", "soc:sm8250", "aop-stub",
