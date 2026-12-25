@@ -3854,3 +3854,11 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     blocked adb.  Next: A/B identity-only vs
     MUIC-only resume cap700, GENI IRQ/transfer trace.
     Pushes proxy-blocked ahead 17.
+    A/B: identity-only run121 and MV-only (PM8150B
+    identity dropped) run122 both freeze t=31.3
+    log_lines=858, geni_i2c_irq/sched_clock samples,
+    pin_config failures 0.  MV pads (likely gpio11
+    chg_int IRQ consumer) enable GENI path that
+    loops; MUIC seed ruled out.  Next: GENI IRQ
+    status/enable + transfer completion trace,
+    max77705 IRQ line modelling.
