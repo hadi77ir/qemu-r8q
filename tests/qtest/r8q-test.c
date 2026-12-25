@@ -1010,7 +1010,8 @@ static void test_strict_spmi_conformance(void)
  */
 static void test_pmic_presets(void)
 {
-    r8q_start(NULL);
+    qtest_start("-machine r8q,quirks=pm8150l-gpio-identity "
+                "-m 512M -smp 2 -display none");
 
     spmi_map(1, 0x14); /* PM8150 SMPS1 FTS510 */
     g_assert_cmphex(spmi_read(0x04, 2) & 0xffff, ==, 0x0b1c);
