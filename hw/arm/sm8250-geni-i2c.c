@@ -127,6 +127,7 @@
 #define I2C_OP_ADDR_ONLY   4
 #define I2C_OP_BUS_CLEAR   6
 #define I2C_OP_STOP_ON_BUS 7
+#define I2C_PARAM_READ            (1u << 2) /* ABL trace */
 #define I2C_PARAM_IGNORE_ADD_NACK (1u << 6)
 #define I2C_SLV_ADDR_SHIFT 9
 #define I2C_SLV_ADDR_MASK  (0x7fu << I2C_SLV_ADDR_SHIFT)
@@ -469,8 +470,14 @@ static void geni_i2c_tx_complete(Sm8250GeniI2cState *s)
     }
     geni_i2c_slave_write(s, s->cmd_addr, s->tx_buf, s->tx_need);
     if (s->cmd_opcode == I2C_OP_WRITE_READ ||
-        (s->cmd_opcode == I2C_OP_WRITE && s->rx_trans_len)) {
-        /* ABL issues WRITE with RX length for combined xfer. */
+        (s->cmd_opcode == I2C_OP_WRITE &&
+         (s->cmd_params & I2C_PARAM_READ))) {
+        /*
+         * ABL combined transfer: WRITE opcode, params bit2
+         * set, TX pointer byte then RX phase (run116 trace:
+         * reads params 0x4a04, writes 0x4a00, RX length
+         * register stale at 1 for both).
+         */
         geni_i2c_start_rx(s);
     } else {
         geni_i2c_finish(s);
