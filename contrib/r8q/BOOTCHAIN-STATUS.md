@@ -3639,3 +3639,13 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Camera provider alive, capture blocked on adb.
     Resume shift4 already runner default; slowhost32/shift4
     is the composed config (boot ~1323-1444 s vs 5662 s).
+106. Run109 write-trace composed base32/shift4 cap1504:
+    boot_completed sample 1443 s, pullup is_on=1 t=185.0,
+    only 9 DWC3 writes all boot (GUSB3PIPECTL/GUSB2PHYCFG/
+    CSFTRST/GCTL 0x3001/GUCTL/QSCRATCH 0xf885c=4,0xf8858=0):
+    no event ring, DEVTEN, DALEPENA, DCFG or RUN_STOP.
+    Gadget core never starts; msm glue defers pullup on
+    absent VBUS/extcon (max77705-charger psy missing in
+    guest log) -- next model surface is VBUS/Type-C, not
+    DCTL.  MHI again zero window touches, bridge 0 B.
+    Camera capture still blocked on adb.
