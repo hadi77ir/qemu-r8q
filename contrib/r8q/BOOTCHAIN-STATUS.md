@@ -3952,3 +3952,27 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     probe/link, MHI ready).  Trace apss-pdc OS DRV
     writes (IRQ_ENABLE_BANK +0x10, IRQ_i_CFG +0x110)
     next run; no guessed completion.
+122. Run140-142 PDC/WAKE87/PMICID1.
+    Run140 PDC trace (qemu log): IRQ_i_CFG PDC82
+    off=0x258 val=7, PDC84 off=0x260 val=6, enable
+    bank2 bit18/20 set -- kernel enables wake IRQs,
+    SPI562 pad-follow was not the missing piece.
+    PERST# never deasserted, LTSSM off, MHI 0 B,
+    max77705 psy missing t=69.2.  mdm_subsys_powerup
+    disasm: notify clients, wait completion 2500 ms,
+    state==3 success; completion is pcie esoc client
+    link-power path, which never touches PCIe2
+    windows (clocks/regulators/GDSC/WAKE gate).
+    WAKE# tlmm87 wired (821ab34c9b); driving high
+    froze run141 at powerup t=96.9, active-low
+    (536441f771) passes it run142 t>103.
+    GENI psy root: stock max77705_i2c_probe accepts
+    PMICID1 0x05/rev3 or 0x15/rev2 else -19; model
+    read ID 0 (0d7ac28784 seed, post_load re-apply
+    536441f771).  Run142 mfdprobe hit, GENI cmds
+    still only regs 0/1 + 0x57, chgprobe not hit,
+    psy still missing at t=69.2 check: MFD probe
+    stops/deferrs after ID/REV (irq gpio11 alloc or
+    cell registration), next breakpoint irq_init/
+    mfd_add_devices return.  qtest 45/45 container.
+    Push proxy-blocked ahead 39, linear backoff.
