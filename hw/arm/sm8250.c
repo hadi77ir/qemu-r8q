@@ -2129,6 +2129,16 @@ static void sm8250_pm8150l_gpio_identity(void)
     sm8250_pmic_regs[0][0xc9][0x05] = 0x11;
     sm8250_pmic_regs[4][0xc7][0x05] = 0x11;
     sm8250_pmic_regs[4][0xca][0x05] = 0x11;
+    /*
+     * MAX77705 chg_int on PM8150L gpio11 (periph 0xca):
+     * status +0x08 bit7 valid, bit0 pin level (DDR strap
+     * convention above).  Seed high = IRQ deasserted
+     * (active-low line, no pending charger event); the
+     * unwritten 0x01 left bit7 clear.  Level only: SPMI
+     * arbiter interrupt routing to GIC not modelled, so
+     * no edge is ever delivered -- labelled, not faked.
+     */
+    sm8250_pmic_regs[4][0xca][0x08] = 0x81;
     /* PM8150B identity omitted: run121 A/B pending. */
 }
 /*

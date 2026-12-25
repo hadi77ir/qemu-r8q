@@ -1037,6 +1037,8 @@ static void test_pmic_presets(void)
     g_assert_cmphex(spmi_read(0x05, 1) & 0xff, ==, 0x11);
     spmi_map(4, 0xca); /* PM8150L gpio11 chg_int */
     g_assert_cmphex(spmi_read(0x05, 1) & 0xff, ==, 0x11);
+    /* Status valid + high: MAX77705 IRQ deasserted. */
+    g_assert_cmphex(spmi_read(0x08, 1) & 0xff, ==, 0x81);
     spmi_map(2, 0xc4); /* PM8150B identity omitted (run121) */
     g_assert_cmphex(spmi_read(0x04, 1) & 0xff, !=, 0x10);
     spmi_map(0, 0xb0); /* PM8150 SDAM */
