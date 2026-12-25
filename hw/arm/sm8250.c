@@ -2374,9 +2374,10 @@ static void sm8250_devcfg_counts_install(void)
         /*
          * Stub (assembled, plain counts): prop102
          * SMPS 10/0/8, prop104 LDO 18/0/11, prop107
-         * GPIO 10/0/12, prop148 type9 1, prop152 SDAM 8
+         * GPIO 10/0/11, prop148 type9 1, prop152 SDAM 8
          * (148/152 index0 only; prop107 index2 = PM8150L
-         * GPIO slots 0xc0..0xcb, added stage 111: identity
+         * populated GPIOs (slots 0xc0..0xcb, hole gpio7),
+         * added stage 111: identity
          * preset without the count assert-loops SBL1 PM
          * scan at slave4 periph 0xc0, PC 0x14824264);
          * else original prologue +
@@ -2405,13 +2406,14 @@ static void sm8250_devcfg_counts_install(void)
         /* prop107 index2 handler in free cave gap
          * 0x14876960 (devcfg stub ends 0x148768fc, ADC
          * caves 0x14876900.., ICB stub 0x14876940,
-         * entry 0x14876980): cmp w1,#2; b.eq +2;
-         * b return-0 (0x148768cc); mov w0,#12; ret.
+         * entry 0x14876980): cmp w1,#2; b.eq mov-11
+         * (0x148768ec, shared); b return-0 (0x148768cc).
+         * Count 12 (all slots) boot-loops: 9 guest SoC
+         * resets vs 1 in run113, no kernel entry.
          * Appending it to stub[] instead overlaps the
          * ADC cave at +0x100 and is clobbered. */
         static const uint32_t gpio12_stub[] = {
-            0x7100083f, 0x54000040, 0x17ffffd9,
-            0x52800180, 0xd65f03c0,
+            0x7100083f, 0x54fffc40, 0x17ffffd9,
         };
         uint32_t orig = 0, branch = 0x1401313b;
         sm8250_devcfg_counts_installed = true;
