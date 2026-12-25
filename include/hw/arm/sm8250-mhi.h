@@ -203,6 +203,7 @@ struct Sm8250MhiState {
     uint32_t er_pending[SM8250_MHI_MAX_ER];  /* events not yet acked */
     GByteArray *pending[SM8250_MHI_MAX_CHAN]; /* inbound payload queue */
     uint32_t trace_seen; /* first-touch window trace, not migrated */
+    uint32_t trace_writes; /* bounded write trace, not migrated */
     bool in_xfer;          /* reentrancy guard, not migrated */
     uint32_t proc_depth;   /* ring recursion guard, not migrated */
 };

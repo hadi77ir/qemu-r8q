@@ -139,6 +139,21 @@ static void trace_first(Sm8250MhiState *s, unsigned bit,
                  s->ltssm_en, s->perst_asserted, s->esoc_power);
 }
 
+/* Bounded write trace: config/BAR programming sequence is the
+ * owed evidence when probe stalls (run151 BUG t=112.5, MHI 0 B,
+ * no guest mhi log lines).  Cap keeps output finite. */
+static void trace_write(Sm8250MhiState *s, const char *what,
+                        hwaddr off, uint64_t val)
+{
+    if (s->trace_writes >= 200) {
+        return;
+    }
+    s->trace_writes++;
+    error_report("sm8250-mhi: %s off=0x%" HWADDR_PRIx
+                 " val=0x%" PRIx64 " link=%d ee=%u state=%u",
+                 what, off, val, s->link_up, s->ee, s->mhi_state);
+}
+
 static bool link_up(Sm8250MhiState *s)
 {
     if (s->external_modem) {
@@ -1054,6 +1069,7 @@ static void set64_hi(uint64_t *v, uint32_t val)
 
 static void mhi_write32(Sm8250MhiState *s, hwaddr off, uint32_t val)
 {
+    trace_write(s, "bar write", off, val);
     if (!s->link_up) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sm8250-mhi: BAR write off=0x%" HWADDR_PRIx
@@ -1370,6 +1386,7 @@ static void config_write(void *opaque, hwaddr off, uint64_t val,
     hwaddr reg = off & 0xfff;
 
     trace_first(s, 1, "config write", off, val);
+    trace_write(s, "cfg write", off, val);
     if (!s->link_up || dev || fn || bus > 1) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sm8250-mhi: cfg write off=0x%" HWADDR_PRIx
