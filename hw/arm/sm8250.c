@@ -7659,12 +7659,15 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
             qdev_connect_gpio_out_named(mhi, "mdm2ap-wake", 0,
                 qdev_get_gpio_in_named(tlmm, "pin-in", 87));
             if (quirks_enabled("pdc-gpio-wake")) {
-                /* DT irqdomain-map pin1->PDC84, pin3->PDC82;
-                 * pdc-ranges pin0->GIC480 count94. */
+                /* DT irqdomain-map pin1->PDC84, pin3->PDC82,
+                 * pin87 WAKE#->PDC100; pdc-ranges
+                 * <0 480 94>, <94 609 31>: SPI 564/562/615. */
                 qdev_connect_gpio_out_named(tlmm, "pdc-irq", 0,
                                             s->spi[564]);
                 qdev_connect_gpio_out_named(tlmm, "pdc-irq", 1,
                                             s->spi[562]);
+                qdev_connect_gpio_out_named(tlmm, "pdc-irq", 2,
+                                            s->spi[615]);
             }
         }
     }

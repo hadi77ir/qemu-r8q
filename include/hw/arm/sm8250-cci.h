@@ -106,7 +106,7 @@ struct Sm8250TlmmState {
     MemoryRegion iomem;
     qemu_irq irq;               /* summary */
     qemu_irq *pin_out;          /* named GPIO out, npins lines */
-    qemu_irq pdc_irq[2];        /* mdm2ap errfatal/status via PDC */
+    qemu_irq pdc_irq[3];        /* mdm2ap errfatal/status/WAKE# via PDC */
     bool pdc_gpio_wake;
 
     /* properties */

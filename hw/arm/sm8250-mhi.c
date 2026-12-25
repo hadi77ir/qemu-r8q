@@ -1497,7 +1497,10 @@ static uint64_t dbi_read(void *opaque, hwaddr off, unsigned size)
     } else if (off == DBI_DEBUG0) {
         val = s->link_up ? LTSSM_L0 : 0;
     } else if (off == ELBI_OFF + ELBI_SYS_STTS) {
-        val = s->link_up ? 1 : 0; /* UNVERIFIED bit */
+        /* PCIE20_ELBI_SYS_STTS: XMLH_LINK_UP BIT(10),
+         * LTSSM state bits[17:12], L0 = 0x11 (pci-msm
+         * msm_pcie_link_train poll). */
+        val = s->link_up ? (1u << 10) | (LTSSM_L0 << 12) : 0;
     } else {
         val = s->dbi[(off & ~3ULL) / 4];
         if (off >= ATU_OFF) {

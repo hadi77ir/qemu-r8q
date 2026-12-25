@@ -593,22 +593,27 @@ void sm8250_tlmm_set_input(Sm8250TlmmState *s, unsigned pin, bool level)
     }
     p->in_level = level;
     tlmm_eval_level(s, pin);
-    if (pin == 1 || pin == 3) {
+    if (pin == 1 || pin == 3 || pin == 87) {
         error_report("sm8250-tlmm: pin %u in=%d cfg=0x%x "
                      "status=%d", pin, level, p->intr_cfg,
                      p->intr_status);
         /*
          * Wake-GPIO interrupts do not use TLMM intr_cfg:
-         * stock DT irqdomain-map routes pin1->PDC84 and
-         * pin3->PDC82, qcom,pdc-ranges pin0->GIC480
-         * count94, so GIC SPI 564/562.  PDC enable/type
+         * stock DT irqdomain-map routes pin1->PDC84,
+         * pin3->PDC82 and pin87 (PCIe2 WAKE#) ->PDC100;
+         * qcom,pdc-ranges <0 480 94>, <94 609 31>, so GIC
+         * SPI 564/562/615.  Without the WAKE# line the
+         * stock pci-msm driver never enumerates RC2
+         * (boot-option NO_PROBE_ENUMERATION, enumeration
+         * on WAKE# falling edge only; run142 panic).
+         * PDC enable/type
          * regs live in the apss-pdc ack regfile (kernel
          * writes IRQ_ENABLE_BANK/IRQ_i_CFG there); this
          * line follows the pad, GIC enable/type remain
          * the kernel's.  Quirk-gated, labelled.
          */
         if (s->pdc_gpio_wake) {
-            qemu_set_irq(s->pdc_irq[pin == 3], level);
+            qemu_set_irq(s->pdc_irq[pin == 87 ? 2 : pin == 3], level);
         }
     }
     tlmm_update(s);
@@ -822,7 +827,7 @@ static void tlmm_realize(DeviceState *dev, Error **errp)
     s->num_cam_clk_pins = count;
     s->pin_out = g_new0(qemu_irq, s->npins);
     qdev_init_gpio_out_named(dev, s->pin_out, "pin-out", s->npins);
-    qdev_init_gpio_out_named(dev, s->pdc_irq, "pdc-irq", 2);
+    qdev_init_gpio_out_named(dev, s->pdc_irq, "pdc-irq", 3);
     qdev_init_gpio_in_named(dev, tlmm_gpio_in, "pin-in", s->npins);
 }
 
