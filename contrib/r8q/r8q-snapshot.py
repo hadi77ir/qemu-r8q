@@ -36,7 +36,9 @@ Honest limits, by construction:
     preset resume is SPMI-broken by construction).  A snapshot
     captured before a vmstate change does not load on the new
     binary; recapture.
-  * icount shift: capture 10, resume 8 (the defaults).
+  * icount shift: capture 10, resume 4 (the defaults;
+    stage 104: slowhost32/shift4 composed boot_completed
+    t=187.3 at ~1444 s wall sample, host load ~1).
     Shift=10 resume never flushes sec_log in 1115 s wall
     (stage 64); shift=8 flushes within the first sample.
     Shift=8 capture instead crawls: SBL1 timer delay loops

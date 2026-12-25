@@ -5097,6 +5097,11 @@ struct Sm8250Dwc3State {
     bool vh_connected;
     bool vh_pullup_known; /* peer told current RUN_STOP state */
     bool vh_pullup_sent;
+    /* First-touch write trace (virtual-host only, not migrated):
+     * guest pullup is_on=1 with no DCTL write means the msm
+     * glue defers or writes elsewhere; name every offset once. */
+    uint8_t vh_wr_seen[DWC3_REG_SIZE / 32];
+    uint8_t vh_qs_seen[DWC3_QSCRATCH_SIZE / 32];
     uint8_t vh_attached;
     uint8_t vh_announced; /* mask of device events sent */
     uint8_t vh_speed; /* DSTS CONNECTSPD code */
@@ -5851,6 +5856,25 @@ static void sm8250_dwc3_write(void *opaque, hwaddr offset,
 {
     Sm8250Dwc3State *s = opaque;
     uint32_t v = val;
+
+    if (s->vh_enabled) {
+        uint8_t *seen = NULL;
+        unsigned idx = 0;
+
+        if (offset < DWC3_REG_SIZE) {
+            seen = s->vh_wr_seen;
+            idx = offset / 4;
+        } else if (offset >= DWC3_QSCRATCH_BASE &&
+                   offset < DWC3_QSCRATCH_BASE + DWC3_QSCRATCH_SIZE) {
+            seen = s->vh_qs_seen;
+            idx = (offset - DWC3_QSCRATCH_BASE) / 4;
+        }
+        if (seen && !(seen[idx / 8] & BIT(idx % 8))) {
+            seen[idx / 8] |= BIT(idx % 8);
+            error_report("sm8250-dwc3: first write off=0x%"
+                         HWADDR_PRIx " val=0x%x", offset, v);
+        }
+    }
 
     switch (offset) {
     case DWC3_GSNPSID:

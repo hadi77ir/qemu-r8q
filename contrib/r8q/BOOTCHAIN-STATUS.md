@@ -3623,3 +3623,19 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     present from ABL); ril dummy missing, no QMI.
     Camera provider started t=87.9, no signal death in
     log tail; capture unexercised (no adb).
+105. Run108 composed base32/shift4, host load ~1, cap1744:
+    boot_completed sample 1323 s wall, max_ts 217.3@1444.
+    Pullup state-sync fix + DCTL/MHI tracing live: peer
+    connected, post_load RUN_STOP=0, only DCTL writes ever
+    are CSFTRST 0x40000000 x2; guest dwc3_gadget_pullup
+    is_on=1 t=208.5 with NO RUN_STOP write reaching the
+    model.  So the msm glue defers pullup (VBUS/extcon
+    absent) or writes another offset; first-write-per-offset
+    trace next run distinguishes.  USB/adb/Odin still absent.
+    MHI: post_load link=0 ltssm=0 perst=0 esoc=1, zero
+    first-touch on parf/dbi/config/mem windows all boot:
+    guest never probes PCIe2 (esoc/modem power sequence or
+    DT gate upstream of RC), bridge 0 B, voice absent.
+    Camera provider alive, capture blocked on adb.
+    Resume shift4 already runner default; slowhost32/shift4
+    is the composed config (boot ~1323-1444 s vs 5662 s).
