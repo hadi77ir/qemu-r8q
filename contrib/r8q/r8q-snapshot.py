@@ -1047,7 +1047,7 @@ def cmd_resume(args):
                 init_wall = time.time() - t0
                 print(f"[{init_wall:.0f}s] INIT BOUNDARY {hits[0]}",
                       flush=True)
-            if init_wall is not None and \
+            if init_wall is not None and not args.past_boot and \
                     time.time() - t0 - init_wall >= args.after_init:
                 reason = "init-observed"
                 break
