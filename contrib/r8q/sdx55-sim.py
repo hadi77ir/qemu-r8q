@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""SDX55 as separate simulated hardware (own process).
+
+Boundary: this process is the modem.  QEMU models only the AP
+side (PCIe2 root complex, TLMM/PDC pins, MHI host rings) and
+proxies endpoint state from here; it must not invent modem
+readiness.  If this process is absent or dead, the endpoint is
+absent: mdm2ap-status low, WAKE# high, link down, no QMI.
+
+Wire protocol (same framing as the QEMU modem chardev):
+  u32be length (incl. channel byte) + u8 channel + payload
+  channel 0..127: MHI channel payload, both directions
+  channel 255:    control, UTF-8 JSON object per frame
+
+Control in (AP -> modem): ap2mdm_status, ap2mdm_errfatal,
+perst_asserted, ltssm_en, bhi_image {addr,size,seq},
+mhi_state {state}, tick {virtual_ms}, reset, query_state,
+inject_errfatal.  Control out (modem -> AP): state reports
+{power,boot,link,mhi,ee,mdm2ap_status,mdm2ap_errfatal,
+wake_n,link_ready,bhi_ack,virtual_ms,counters} on every
+transition and on query_state; drop reports for payloads the
+modem truthfully does not answer.
+
+State is three independent axes, as on hardware:
+  power: off | on          (ap2mdm-status / errfatal pins)
+  boot:  off | pbl | sbl | fw_load | amss | rddm | error
+  link:  down | up         (boot>=sbl, PERST# released,
+                            LTSSM enabled by AP)
+  mhi:   reset | ready | m0 | m1 | m2 | m3 (AP-driven,
+                            accepted only with link up)
+mdm2ap-status rises only at amss; WAKE# (active low) asserts
+at sbl, when the endpoint can answer PCIe.  Both timings and
+the boot delays are labelled model parameters (--pbl-ms,
+--sbl-ms, --fw-ms), not measured SDX55 values.  Time is
+virtual: it advances only via tick control frames, so runs
+are deterministic and snapshot-resumable by replaying state.
+
+Firmware: hard boundary (Augustus) -- full simulation only.
+No modem computer is emulated and no stock modem partition
+or firmware is ever executed, read, or shipped.  A BHI
+transfer is a descriptor only (addr/size/seq; image bytes
+are never fetched), acknowledged after --fw-ms as a
+synthetic boot-stage transition.  Without a BHI descriptor
+the modem stays in sbl (or
+--boot-to-amss for a preloaded-image configuration, labelled
+as such in state reports).  QMI (qmi-sim.py Modem, synthetic
+SIM) answers only in amss with link up and MHI M0, on the
+configured channel pair; every other channel (DIAG, SAHARA,
+RMNET, ...) is counted and dropped, never faked.
+
+Usage:
+  sdx55-sim.py --socket /work/modem.sock --qmi-out 14
+  sdx55-sim.py --stdio --qmi-out 14   (tests / parent wiring)
+"""
+import argparse
+import importlib.util
+import json
+import os
+import socket
+import struct
+import sys
+import time
+
+CONTROL_CHAN = 255
+FRAME_MAX = 1 << 20
+EE = {"off": 0, "pbl": 0, "sbl": 1, "fw_load": 1, "amss": 2,
+      "rddm": 3, "error": 3}
+MHI_STATES = ("reset", "ready", "m0", "m1", "m2", "m3")
+
+
+def _load_qmi():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "qmi-sim.py")
+    spec = importlib.util.spec_from_file_location("qmi_sim", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+qmi = _load_qmi()
+
+
+def frame(chan, payload):
+    return struct.pack(">I", len(payload) + 1) + bytes([chan]) + payload
+
+
+def control_frame(obj):
+    return frame(CONTROL_CHAN, json.dumps(obj, sort_keys=True).encode())
+
+
+class Sdx55:
+    """Modem state machine.  feed_* return wire frames to AP."""
+
+    def __init__(self, qmi_out, qmi_in=None, pbl_ms=50, sbl_ms=200,
+                 fw_ms=100, boot_to_amss=False, inject_incoming=None):
+        self.qmi_out = qmi_out
+        self.qmi_in = qmi_out ^ 1 if qmi_in is None else qmi_in
+        self.pbl_ms, self.sbl_ms, self.fw_ms = pbl_ms, sbl_ms, fw_ms
+        self.boot_to_amss = boot_to_amss
+        self.inject_incoming = inject_incoming
+        self.virtual_ms = 0
+        self.counters = {"qmi_rx": 0, "qmi_tx": 0, "dropped": 0,
+                         "power_cycles": 0, "bhi_images": 0}
+        self._reset_state()
+
+    def _reset_state(self):
+        self.power = "off"
+        self.boot = "off"
+        self.mhi = "reset"
+        self.ap2mdm_status = False
+        self.ap2mdm_errfatal = False
+        self.perst_asserted = True
+        self.ltssm_en = False
+        self.errfatal = False
+        self.bhi = None          # {addr,size,seq} while loading
+        self.bhi_ack = None      # last acked seq
+        self.deadline = None     # (virtual_ms, next_boot)
+        self.modem = None        # qmi.Modem, born at amss
+
+    # -- derived outputs -------------------------------------------
+    @property
+    def link(self):
+        if (self.power == "on" and self.boot in
+                ("sbl", "fw_load", "amss") and
+                not self.perst_asserted and self.ltssm_en):
+            return "up"
+        return "down"
+
+    @property
+    def mdm2ap_status(self):
+        return self.boot == "amss" and not self.errfatal
+
+    @property
+    def wake_n(self):
+        # WAKE# active low: asserted (0) once endpoint can
+        # answer PCIe (sbl onward), released when off/error.
+        return 0 if self.boot in ("sbl", "fw_load", "amss") else 1
+
+    def state(self):
+        return {
+            "type": "state", "power": self.power, "boot": self.boot,
+            "link": self.link, "mhi": self.mhi, "ee": EE[self.boot],
+            "mdm2ap_status": self.mdm2ap_status,
+            "mdm2ap_errfatal": self.errfatal,
+            "wake_n": self.wake_n,
+            "link_ready": self.link == "up",
+            "bhi_ack": self.bhi_ack,
+            "boot_to_amss": self.boot_to_amss,
+            "virtual_ms": self.virtual_ms,
+            "counters": dict(self.counters),
+        }
+
+    def _report(self):
+        return [control_frame(self.state())]
+
+    # -- boot sequencing -------------------------------------------
+    def _schedule(self, delay_ms, next_boot, base_ms=None):
+        base = self.virtual_ms if base_ms is None else base_ms
+        self.deadline = (base + delay_ms, next_boot)
+
+    def _power_on(self):
+        self.power = "on"
+        self.boot = "pbl"
+        self.errfatal = False
+        self.counters["power_cycles"] += 1
+        self._schedule(self.pbl_ms, "sbl")
+
+    def _power_off(self):
+        keep = (self.ap2mdm_status, self.ap2mdm_errfatal,
+                self.perst_asserted, self.ltssm_en)
+        self._reset_state()
+        (self.ap2mdm_status, self.ap2mdm_errfatal,
+         self.perst_asserted, self.ltssm_en) = keep
+
+    def _advance(self, next_boot, when_ms):
+        self.boot = next_boot
+        self.deadline = None
+        if next_boot == "sbl" and self.boot_to_amss:
+            self._schedule(self.sbl_ms, "amss", base_ms=when_ms)
+        elif next_boot == "amss":
+            self.modem = qmi.Modem(
+                inject_incoming=self.inject_incoming)
+            if self.mhi == "reset":
+                self.mhi = "ready"
+        elif next_boot == "fw_load":
+            self._schedule(self.fw_ms, "amss")
+            # bhi_ack emitted when fw_load completes, below.
+
+    def _tick(self, virtual_ms):
+        out = []
+        if virtual_ms < self.virtual_ms:
+            return [control_frame({"type": "error",
+                                   "error": "tick backwards"})]
+        self.virtual_ms = virtual_ms
+        while self.deadline and self.deadline[0] <= virtual_ms:
+            when, next_boot = self.deadline
+            if next_boot == "amss" and self.boot == "fw_load":
+                self.bhi_ack = self.bhi["seq"] if self.bhi else None
+                self.bhi = None
+            self._advance(next_boot, when)
+            out += self._report()
+        return out
+
+    # -- control input ----------------------------------------------
+    def feed_control(self, obj):
+        kind = obj.get("type")
+        if kind == "tick":
+            return self._tick(int(obj["virtual_ms"]))
+        if kind == "query_state":
+            return self._report()
+        if kind == "reset":
+            self._power_off()
+            return self._report()
+        if kind == "inject_errfatal":
+            if self.power == "on":
+                self.errfatal = True
+                self.boot = "error"
+                self.modem = None
+            return self._report()
+        if kind == "ap2mdm_status":
+            self.ap2mdm_status = bool(obj["level"])
+        elif kind == "ap2mdm_errfatal":
+            self.ap2mdm_errfatal = bool(obj["level"])
+        elif kind == "perst_asserted":
+            self.perst_asserted = bool(obj["level"])
+            if self.perst_asserted:
+                self.mhi = "reset"
+            return self._report()
+        elif kind == "ltssm_en":
+            self.ltssm_en = bool(obj["level"])
+            return self._report()
+        elif kind == "bhi_image":
+            if self.boot != "sbl":
+                return [control_frame({
+                    "type": "error", "error": "bhi_image outside sbl",
+                    "boot": self.boot})]
+            self.bhi = {"addr": int(obj["addr"]),
+                        "size": int(obj["size"]),
+                        "seq": int(obj.get("seq", 0))}
+            self.counters["bhi_images"] += 1
+            self.boot = "fw_load"
+            self._schedule(self.fw_ms, "amss")
+            return self._report()
+        elif kind == "mhi_state":
+            want = obj["state"]
+            if want not in MHI_STATES:
+                return [control_frame({"type": "error",
+                                       "error": "bad mhi state"})]
+            if want != "reset" and self.link != "up":
+                return [control_frame({
+                    "type": "error",
+                    "error": "mhi_state with link down",
+                    "want": want})]
+            self.mhi = want
+            return self._report()
+        else:
+            return [control_frame({"type": "error",
+                                   "error": "unknown control",
+                                   "kind": kind})]
+        # ap2mdm pins: power sequencing.
+        if self.ap2mdm_status and not self.ap2mdm_errfatal:
+            if self.power == "off":
+                self._power_on()
+        elif self.power == "on":
+            self._power_off()
+        return self._report()
+
+    # -- MHI payload --------------------------------------------------
+    def feed_mhi(self, chan, payload):
+        if chan != self.qmi_out:
+            self.counters["dropped"] += 1
+            return [control_frame({
+                "type": "drop", "chan": chan, "len": len(payload),
+                "reason": "no peer modelled for channel"})]
+        if not (self.boot == "amss" and self.link == "up"
+                and self.mhi == "m0" and self.modem is not None):
+            self.counters["dropped"] += 1
+            return [control_frame({
+                "type": "drop", "chan": chan, "len": len(payload),
+                "reason": "modem not ready", "boot": self.boot,
+                "link": self.link, "mhi": self.mhi})]
+        self.counters["qmi_rx"] += 1
+        out = []
+        for resp in self.modem.handle_frame(payload):
+            self.counters["qmi_tx"] += 1
+            out.append(frame(self.qmi_in, resp))
+        return out
+
+    def feed_frame(self, chan, payload):
+        if chan == CONTROL_CHAN:
+            try:
+                obj = json.loads(payload.decode())
+            except (ValueError, UnicodeDecodeError) as e:
+                return [control_frame({"type": "error",
+                                       "error": "bad control json",
+                                       "detail": str(e)})]
+            return self.feed_control(obj)
+        return self.feed_mhi(chan, payload)
+
+
+class Framer:
+    def __init__(self):
+        self.buf = b""
+
+    def feed(self, data):
+        self.buf += data
+        out = []
+        while len(self.buf) >= 4:
+            (length,) = struct.unpack(">I", self.buf[:4])
+            if not length or length > FRAME_MAX:
+                raise ValueError("bad frame length %d" % length)
+            if len(self.buf) < 4 + length:
+                break
+            payload = self.buf[4:4 + length]
+            self.buf = self.buf[4 + length:]
+            out.append((payload[0], payload[1:]))
+        return out
+
+
+def serve(sim, read, write):
+    framer = Framer()
+    write(control_frame(sim.state()))
+    while True:
+        data = read(65536)
+        if not data:
+            return 0
+        for chan, payload in framer.feed(data):
+            for out in sim.feed_frame(chan, payload):
+                write(out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--socket", help="QEMU modem chardev socket")
+    ap.add_argument("--stdio", action="store_true",
+                    help="frames on stdin/stdout")
+    ap.add_argument("--qmi-out", type=int, required=True,
+                    help="MHI outbound QMI channel id (host->modem)")
+    ap.add_argument("--qmi-in", type=int,
+                    help="MHI inbound QMI channel id (default out^1)")
+    ap.add_argument("--pbl-ms", type=int, default=50)
+    ap.add_argument("--sbl-ms", type=int, default=200)
+    ap.add_argument("--fw-ms", type=int, default=100)
+    ap.add_argument("--boot-to-amss", action="store_true",
+                    help="preloaded firmware: sbl -> amss without "
+                         "BHI (labelled in state reports)")
+    ap.add_argument("--inject-incoming",
+                    help="inject incoming call from NUMBER")
+    args = ap.parse_args()
+    sim = Sdx55(args.qmi_out, args.qmi_in, args.pbl_ms, args.sbl_ms,
+                args.fw_ms, args.boot_to_amss, args.inject_incoming)
+    if args.stdio:
+        return serve(sim, lambda n: os.read(0, n),
+                     lambda b: os.write(1, b))
+    if not args.socket:
+        ap.error("--socket or --stdio required")
+    # Modem may start before QEMU creates the socket; retry
+    # with linear backoff, never block on operator input.
+    deadline = time.time() + 1900.0
+    delay = 0.5
+    while True:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.connect(args.socket)
+            break
+        except (FileNotFoundError, ConnectionRefusedError):
+            sock.close()
+            if time.time() > deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay + 0.5, 30.0)
+    try:
+        return serve(sim, sock.recv, sock.sendall)
+    finally:
+        sock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

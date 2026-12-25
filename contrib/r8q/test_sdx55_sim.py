@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""sdx55-sim separate-hardware state machine tests."""
+import importlib.util
+import json
+import os
+import struct
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load(name, fn):
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(HERE, fn))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sdx = load("sdx55_sim", "sdx55-sim.py")
+qmi = load("qmi_sim", "qmi-sim.py")
+
+
+def states(frames):
+    out = []
+    for f in frames:
+        (ln,) = struct.unpack(">I", f[:4])
+        assert ln == len(f) - 4
+        if f[4] == sdx.CONTROL_CHAN:
+            out.append(json.loads(f[5:]))
+    return out
+
+
+def ctl(sim, obj):
+    return states(sim.feed_control(obj))
+
+
+def boot_to_amss(sim):
+    ctl(sim, {"type": "ap2mdm_status", "level": True})
+    ctl(sim, {"type": "tick", "virtual_ms": 50})     # pbl -> sbl
+    ctl(sim, {"type": "bhi_image", "addr": 0x80000000,
+              "size": 1234, "seq": 7})
+    return ctl(sim, {"type": "tick", "virtual_ms": 150})
+
+
+class TestSdx55(unittest.TestCase):
+    def test_absent_until_powered_and_booted(self):
+        sim = sdx.Sdx55(14)
+        st = sim.state()
+        self.assertEqual((st["power"], st["boot"], st["link"]),
+                         ("off", "off", "down"))
+        self.assertFalse(st["mdm2ap_status"])
+        self.assertEqual(st["wake_n"], 1)
+        # QMI before boot: truthful drop, no fake answer.
+        out = states(sim.feed_mhi(14, b"\x01\x00"))
+        self.assertEqual(out[0]["type"], "drop")
+        self.assertEqual(sim.counters["dropped"], 1)
+
+    def test_boot_stages_status_and_wake(self):
+        sim = sdx.Sdx55(14)
+        ctl(sim, {"type": "ap2mdm_status", "level": True})
+        self.assertEqual(sim.boot, "pbl")
+        self.assertFalse(sim.mdm2ap_status)
+        ctl(sim, {"type": "tick", "virtual_ms": 49})
+        self.assertEqual(sim.boot, "pbl")
+        ctl(sim, {"type": "tick", "virtual_ms": 50})
+        self.assertEqual(sim.boot, "sbl")
+        self.assertEqual(sim.wake_n, 0)      # WAKE# asserted
+        self.assertFalse(sim.mdm2ap_status)  # not yet amss
+        # No BHI: stays sbl forever, QMI absent.
+        ctl(sim, {"type": "tick", "virtual_ms": 100000})
+        self.assertEqual(sim.boot, "sbl")
+        out = boot_to_amss(sdx.Sdx55(14))
+        self.assertEqual(out[-1]["boot"], "amss")
+        self.assertTrue(out[-1]["mdm2ap_status"])
+        self.assertEqual(out[-1]["bhi_ack"], 7)
+        self.assertEqual(out[-1]["ee"], 2)
+
+    def test_link_needs_perst_and_ltssm(self):
+        sim = sdx.Sdx55(14, boot_to_amss=True)
+        ctl(sim, {"type": "ap2mdm_status", "level": True})
+        ctl(sim, {"type": "tick", "virtual_ms": 250})
+        self.assertEqual(sim.boot, "amss")
+        self.assertEqual(sim.link, "down")   # PERST# held
+        ctl(sim, {"type": "perst_asserted", "level": False})
+        self.assertEqual(sim.link, "down")   # LTSSM off
+        ctl(sim, {"type": "ltssm_en", "level": True})
+        self.assertEqual(sim.link, "up")
+        # PERST# re-assert drops link + MHI, boot survives.
+        ctl(sim, {"type": "mhi_state", "state": "m0"})
+        ctl(sim, {"type": "perst_asserted", "level": True})
+        self.assertEqual((sim.link, sim.mhi, sim.boot),
+                         ("down", "reset", "amss"))
+
+    def test_qmi_only_amss_link_m0(self):
+        sim = sdx.Sdx55(14, boot_to_amss=True)
+        ctl(sim, {"type": "ap2mdm_status", "level": True})
+        ctl(sim, {"type": "tick", "virtual_ms": 250})
+        ctl(sim, {"type": "perst_asserted", "level": False})
+        ctl(sim, {"type": "ltssm_en", "level": True})
+        req = qmi.encode_message(qmi.Message(
+            qmi.CTL, 0, qmi.CTL_REQ, 1, 0x21, []))
+        # Link up but MHI not M0: drop.
+        self.assertEqual(states(sim.feed_mhi(14, req))[0]["type"],
+                         "drop")
+        ctl(sim, {"type": "mhi_state", "state": "m0"})
+        out = sim.feed_mhi(14, req)
+        self.assertEqual(out[0][4], 15)      # inbound chan pair
+        resp = qmi.decode_message(out[0][5:])
+        self.assertTrue(resp.is_response)
+        # Unmodelled channel: counted drop, never faked.
+        out = states(sim.feed_mhi(20, b"diag"))
+        self.assertEqual(out[0]["reason"],
+                         "no peer modelled for channel")
+
+    def test_power_cycle_resets_qmi_clients(self):
+        sim = sdx.Sdx55(14, boot_to_amss=True)
+        ctl(sim, {"type": "ap2mdm_status", "level": True})
+        ctl(sim, {"type": "tick", "virtual_ms": 250})
+        first = sim.modem
+        ctl(sim, {"type": "ap2mdm_status", "level": False})
+        self.assertEqual((sim.power, sim.boot), ("off", "off"))
+        self.assertIsNone(sim.modem)
+        ctl(sim, {"type": "ap2mdm_status", "level": True})
+        ctl(sim, {"type": "tick", "virtual_ms": 500})
+        self.assertEqual(sim.boot, "amss")
+        self.assertIsNot(sim.modem, first)
+        self.assertEqual(sim.counters["power_cycles"], 2)
+
+    def test_errfatal_and_bad_control(self):
+        sim = sdx.Sdx55(14, boot_to_amss=True)
+        ctl(sim, {"type": "ap2mdm_status", "level": True})
+        ctl(sim, {"type": "tick", "virtual_ms": 250})
+        out = ctl(sim, {"type": "inject_errfatal"})
+        self.assertTrue(out[-1]["mdm2ap_errfatal"])
+        self.assertFalse(out[-1]["mdm2ap_status"])
+        self.assertEqual(ctl(sim, {"type": "bogus"})[0]["type"],
+                         "error")
+        self.assertEqual(
+            ctl(sim, {"type": "tick", "virtual_ms": 1})[0]["type"],
+            "error")  # virtual time never goes backwards
+
+
+if __name__ == "__main__":
+    unittest.main()
