@@ -1218,6 +1218,8 @@ static uint64_t bar_read(void *opaque, hwaddr off, unsigned size)
     Sm8250MhiState *s = opaque;
     uint64_t val = mhi_read32(s, off & ~3ULL);
 
+    trace_write(s, "bar read", off, val);
+
     if (size == 8) {
         val |= (uint64_t)mhi_read32(s, (off & ~3ULL) + 4) << 32;
     } else if (size < 4) {
