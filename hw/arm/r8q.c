@@ -170,6 +170,11 @@ static const QuirkInfo r8q_quirks[] = {
       "Camera CCI queues + sensor slaves + TLMM GPIO subset "
       "instead of catch-all; opt-in only, in no preset "
       "(W1.5 camera)" },
+    { "max77705-muic-charger", "soc:sm8250", "usb-vbus",
+      "ACK MAX77705 MUIC 0x25 + charger 0x69 stored "
+      "regfiles; ABL capture loops polling MUIC status "
+      "regs 1/2 zero (run117/118), kernel side needs "
+      "them, so capture without, resume with" },
     { "pm8150l-gpio-identity", "soc:sm8250", "spmi-gpio",
       "PM8150L slave4 GPIO identity presets (type/subtype "
       "0x10) so kernel qcom-spmi-gpio populates; ABL "

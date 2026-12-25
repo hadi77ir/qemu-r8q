@@ -49,6 +49,7 @@
 #include "hw/core/irq.h"
 #include "migration/vmstate.h"
 #include "hw/arm/sm8250-geni-i2c.h"
+#include "hw/quirks.h"
 
 /* GENI SE common registers (qcom-geni-se.h) */
 #define GENI_FORCE_DEFAULT_REG   0x020
@@ -397,8 +398,11 @@ static void max77705_regfile_read(uint8_t *regs, uint8_t *ptr,
 
 static bool geni_i2c_slave_known(uint32_t addr)
 {
-    return addr == MAX77705_PMIC_ADDR || addr == MAX77705_FG_ADDR ||
-           addr == MAX77705_MUIC_ADDR || addr == MAX77705_CHG_ADDR;
+    if (addr == MAX77705_PMIC_ADDR || addr == MAX77705_FG_ADDR) {
+        return true;
+    }
+    return quirks_enabled("max77705-muic-charger") &&
+           (addr == MAX77705_MUIC_ADDR || addr == MAX77705_CHG_ADDR);
 }
 
 static void geni_i2c_slave_write(Sm8250GeniI2cState *s, uint32_t addr,

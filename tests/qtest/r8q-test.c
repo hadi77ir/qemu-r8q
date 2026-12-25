@@ -3684,7 +3684,7 @@ static void test_max77705_vbus_extcon(void)
     g_assert_cmphex(readl(GENI_BASE + GENI_HW_PARAM0), ==, 0);
     qtest_end();
 
-    qtest_start("-machine r8q,quirks=max77705-vbus-extcon "
+    qtest_start("-machine r8q,quirks=max77705-vbus-extcon/max77705-muic-charger "
                 "-m 512M -smp 2 -display none");
     /* GENI identity: I2C protocol, FIFO width/depth. */
     g_assert_cmpuint((readl(GENI_BASE + GENI_FW_REV) >> 8) &
