@@ -3700,3 +3700,29 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     MHI rings or eSoC pin wiring.  Next: trace GCC clock
     and qupv3 wrapper windows + TLMM probe, or read guest
     /proc/device-tree + deferred-probe list once adb lands.
+109. Run112/113 probe-gate trace + TLMM tile fix, host
+    load ~1, slowhost32/shift10 capture 96 s, shift4
+    resume boot_completed sample 1443/1444 s wall.
+    First-touch trace (68f9615b62, qtest 45/45): capture
+    GCC 771, QUPV3 wrappers 7 each (0x4/0x118/0x120/
+    0x21c), GENI SE0 411, TLMM 50; resume GCC 453,
+    TLMM 36, QUPV3 0, GENI 0, MHI post_load only,
+    DWC3 15.  Clock and pinctrl drivers probe; QUPV3
+    wrapper/SE and PCIe2 drivers never touch hardware.
+    GCC pcie clkref/phy clocks read-only (0x8c00c,
+    0x6f004/02c/030/034), never enabled.  Gate is
+    dtbo/wrapper status or DMA/esoc supplier deferral,
+    not clock/pinctrl probe.
+    TLMM root cause (73faabf6cf): guest pin regs live in
+    tiles at +0x100000/+0x500000/+0x900000, pin*0x1000
+    within tile; flat decode dropped every pin write.
+    Tile decode +0x10..0x1c store, qtest 45/45.
+    Run113: TLMM resume touches 220, PERST pin85 ctl
+    0x1->0x201 reaches model, but no pin85 out, no
+    pin56/57 eSoC drive, MHI bridge 0 B, ISehRadio
+    missing, usb-peer no pullup, max77705 psy missing,
+    camera capture blocked on adb.  Exact stop: esoc
+    and GENI SE drivers still never probe; next read
+    guest deferred-probe/DT status (needs adb or DTB
+    dtbo apply audit) and SPMI-GPIO block-type failure
+    (pm8150l gpio, gates PMIC IRQ consumers).
