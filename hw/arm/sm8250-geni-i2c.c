@@ -273,6 +273,16 @@ static bool max77705_pmic_w1c(uint8_t reg)
            reg == MAX77705_CHG_INT;
 }
 
+static void max77705_update_int(Sm8250GeniI2cState *s)
+{
+    bool asserted = s->pmic_regs[MAX77705_INTSRC] &
+                    ~s->pmic_regs[MAX77705_INTSRC_MASK];
+
+    if (s->max77705_int_n) {
+        qemu_set_irq(s->max77705_int_n, !asserted);
+    }
+}
+
 static void max77705_muic_seed(Sm8250GeniI2cState *s)
 {
     /* UIC_FW_REV/MINOR = PASS3 embedded header (0x29/0x00):
@@ -328,6 +338,7 @@ static int geni_i2c_post_load(void *opaque, int version_id)
                              M_RX_FIFO_LAST | M_TX_FIFO_WATERMARK);
         geni_i2c_update_irq(s);
     }
+    max77705_update_int(s);
     return 0;
 }
 
@@ -397,6 +408,7 @@ static void max77705_seed(Sm8250GeniI2cState *s)
     memset(s->chg_regs, 0, sizeof(s->chg_regs));
     s->muic_ptr = 0;
     s->chg_ptr = 0;
+    max77705_update_int(s);
 }
 
 static void max77705_pmic_write(Sm8250GeniI2cState *s,
@@ -418,6 +430,7 @@ static void max77705_pmic_write(Sm8250GeniI2cState *s,
         }
         s->pmic_ptr++;
     }
+    max77705_update_int(s);
 }
 
 static void max77705_pmic_read(Sm8250GeniI2cState *s,
@@ -1017,6 +1030,7 @@ static void geni_i2c_reset_hold(Object *obj, ResetType type)
     s->rx_pos = 0;
     /* MAX77705 is battery-powered: regfiles survive SoC reset. */
     geni_i2c_update_irq(s);
+    max77705_update_int(s);
 }
 
 static void geni_i2c_realize(DeviceState *dev, Error **errp)
@@ -1027,7 +1041,7 @@ static void geni_i2c_realize(DeviceState *dev, Error **errp)
     qemu_log_mask(LOG_UNIMP,
                   "sm8250-geni-i2c: MAX77705 at 0x%02x, VBUS %s; "
                   "fuel gauge at 0x%02x (address inferred); "
-                  "MAX77705 INT line not wired\n",
+                  "MAX77705 INT on pm8150l gpio11\n",
                   MAX77705_PMIC_ADDR,
                   s->vbus_present ? "present" : "absent",
                   MAX77705_FG_ADDR);
@@ -1043,6 +1057,8 @@ static void geni_i2c_init(Object *obj)
                           SM8250_GENI_I2C_MMIO_SIZE);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->max77705_int_n,
+                             "max77705-int-n", 1);
 }
 
 static const Property geni_i2c_props[] = {

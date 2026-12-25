@@ -3746,7 +3746,7 @@ static void test_max77705_vbus_extcon(void)
     g_assert_cmphex(readl(GENI_BASE + GENI_HW_PARAM0), ==, 0);
     qtest_end();
 
-    qtest_start("-machine r8q,quirks=max77705-vbus-extcon/max77705-muic-charger "
+    qtest_start("-machine r8q,quirks=max77705-vbus-extcon/max77705-muic-charger/pm8150l-gpio-identity/spmi-arbiter-irq "
                 "-m 512M -smp 2 -display none");
     /* GENI identity: I2C protocol, FIFO width/depth. */
     g_assert_cmpuint((readl(GENI_BASE + GENI_FW_REV) >> 8) &
@@ -3828,8 +3828,27 @@ static void test_max77705_vbus_extcon(void)
     g_assert_cmphex(geni_read_reg(0x25, 0x09, 1) & 0xff, ==, 0x00);
     g_assert_cmphex(geni_read_reg(0x66, 0x22, 1) & 0xff, ==,
                     0x09);
+    /* MAX77705 INT -> PM8150L gpio11 -> SPMI arbiter:
+     * masked at seed (gpio high), unmasking INTSRC pulls
+     * gpio11 low and latches QPNPINT bit0; EN_SET +
+     * ACC_ENABLE surface it in IRQ_STATUS/owner bitmap. */
+    spmi_map(4, 0xca);
+    g_assert_cmphex(spmi_read(0x08, 1) & 0xff, ==, 0x81);
+    geni_write_bytes(0x66, (const uint8_t[]){ 0x23, 0xf6 }, 2);
+    g_assert_cmphex(spmi_read(0x08, 1) & 0xff, ==, 0x80);
+    g_assert_cmphex(spmi_read(0x18, 1) & 0x01, ==, 0x01);
+    spmi_write(0x15, 0x01, 1); /* EN_SET irq0 */
+    writel(SPMI_APID + SPMI_CH * 0x10000 + 0x100, 1);
+    g_assert_cmpuint(readl(SPMI_APID + SPMI_CH * 0x10000 + 0x104),
+                     ==, 0x01);
+    g_assert_cmpuint(readl(SPMI_EE_PIC), ==, 1u << SPMI_CH);
     geni_write_bytes(0x66, (const uint8_t[]){ 0x22, 0x09 }, 2);
     g_assert_cmphex(geni_read_reg(0x66, 0x22, 1) & 0xff, ==, 0);
+    g_assert_cmphex(spmi_read(0x08, 1) & 0xff, ==, 0x81);
+    spmi_write(0x14, 0x01, 1); /* LATCHED_CLR */
+    g_assert_cmpuint(readl(SPMI_APID + SPMI_CH * 0x10000 + 0x104),
+                     ==, 0);
+    g_assert_cmpuint(readl(SPMI_EE_PIC), ==, 0);
 
     /* Config registers store; status registers are read-only. */
     geni_write_bytes(0x66, (const uint8_t[]){ 0xb7, 0x15 }, 2);
@@ -3855,9 +3874,9 @@ static void test_max77705_vbus_extcon(void)
     g_assert_cmphex(geni_read_reg(0x36, 0x06, 2) & 0xffff, ==,
                     0x0064);
 
-    /* MUIC status seed: FW alive, VBUS 5V, SDP, UIADC open. */
+    /* MUIC status seed: FW PASS3, VBUS 5V, SDP, UIADC open. */
     g_assert_cmphex(geni_read_reg(0x25, 0x01, 1) & 0xff, ==,
-                    0x01);
+                    0x29);
     g_assert_cmphex(geni_read_reg(0x25, 0x06, 1) & 0xff, ==,
                     0x27);
     g_assert_cmphex(geni_read_reg(0x25, 0x08, 1) & 0xff, ==,
@@ -4099,23 +4118,26 @@ static void test_sdx55_external_sim(void)
     g_assert_cmpuint(tlmm_io(87) & 1, ==, 0);
     g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
     g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
-    /* Peer amss + link_ready: status high, endpoint present. */
+    /* Peer sbl + link_ready: endpoint present, status still
+     * low, EXECENV is peer-owned SBL (not local AMSS). */
     modem_peer_send_state(sock,
-        "{\"type\":\"state\",\"power\":\"on\",\"boot\":\"amss\","
-        "\"mdm2ap_status\":true,\"mdm2ap_errfatal\":false,"
-        "\"wake_n\":0,\"link_ready\":true,\"ee\":2,"
+        "{\"type\":\"state\",\"power\":\"on\",\"boot\":\"sbl\","
+        "\"mdm2ap_status\":false,\"mdm2ap_errfatal\":false,"
+        "\"wake_n\":0,\"link_ready\":true,\"ee\":1,"
         "\"bhi_ack\":null}");
     for (i = 0; i < 200 && readl(0x64100000) == 0xffffffff; i++) {
         g_usleep(10000);
     }
     g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
-    g_assert_cmpuint(tlmm_io(3) & 1, ==, 1);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
     /* BHI descriptor: pending until peer acks, never instant. */
     writel(0x64100010, 0x64300000);
     writel(0x64100004, 0x6);
+    g_assert_cmphex(readl(0x64300000 + 0x900 + 0x28), ==, 1);
     writel(0x64300000 + 0x900 + 0x10, 0x1234); /* IMGSIZE */
     writel(0x64300000 + 0x900 + 0x18, 7);      /* IMGTXDB seq */
     g_assert_cmphex(readl(0x64300000 + 0x900 + 0x2c), ==, 7);
+    g_assert_cmphex(readl(0x64300000 + 0x900 + 0x28), ==, 1);
     modem_peer_send_state(sock,
         "{\"type\":\"state\",\"power\":\"on\",\"boot\":\"amss\","
         "\"mdm2ap_status\":true,\"mdm2ap_errfatal\":false,"
@@ -4127,7 +4149,16 @@ static void test_sdx55_external_sim(void)
     }
     g_assert_cmphex(readl(0x64300000 + 0x900 + 0x2c),
                     ==, (2u << 30) | 7);
+    g_assert_cmphex(readl(0x64300000 + 0x900 + 0x28), ==, 2);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 1);
+    /* Peer death: absent modem, no stale link/config. */
     close(sock);
+    for (i = 0; i < 200 && readl(0x64100000) != 0xffffffff; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(readl(0x64100000), ==, 0xffffffff);
+    g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
+    g_assert_cmpuint(tlmm_io(87) & 1, ==, 1);
     qtest_end();
 }
 

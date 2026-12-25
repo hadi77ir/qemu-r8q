@@ -2171,9 +2171,8 @@ static void sm8250_pm8150l_gpio_identity(void)
      * status +0x08 bit7 valid, bit0 pin level (DDR strap
      * convention above).  Seed high = IRQ deasserted
      * (active-low line, no pending charger event); the
-     * unwritten 0x01 left bit7 clear.  Level only: SPMI
-     * arbiter interrupt routing to GIC not modelled, so
-     * no edge is ever delivered -- labelled, not faked.
+     * unwritten 0x01 left bit7 clear.  GENI MAX77705
+     * INT drives this level via sm8250_max77705_int_n.
      */
     sm8250_pmic_regs[4][0xca][0x08] = 0x81;
     /* PM8150B identity omitted: run121 A/B pending. */
@@ -2468,6 +2467,43 @@ static void sm8250_spmi_irq_recompute(Sm8250AckState *s, unsigned ch)
     /* Arbiter status accumulates latched & enabled bits. */
     sm8250_spmi_irq_status[ch] = r[0x18] & r[0x15];
     sm8250_spmi_irq_line(s);
+}
+
+static DeviceState *sm8250_spmi_apid_dev;
+
+/*
+ * MAX77705 INT (active-low) on PM8150L gpio11 (slave4
+ * periph 0xca, stock DT irq <0xca 0>): status +0x08
+ * valid|level, QPNPINT RT_STS +0x10 / LATCHED_STS +0x18
+ * bit0.  Latching is level-derived here; edge/type
+ * programming stays in the guest irqchip path, which
+ * enables via EN_SET + ACC_ENABLE before delivery.
+ */
+static void sm8250_max77705_int_n(void *opaque, int n, int level)
+{
+    Sm8250AckState *s = opaque;
+    uint8_t *r = sm8250_pmic_regs[4][0xca];
+    unsigned ch;
+
+    sm8250_pmic_init();
+    r[0x08] = 0x80 | (level ? 1 : 0);
+    if (!level) {
+        r[0x10] |= 1;
+        r[0x18] |= 1;
+    } else {
+        r[0x10] &= ~1;
+    }
+    if (!quirks_enabled("spmi-arbiter-irq")) {
+        return;
+    }
+    for (ch = 0; ch < 512; ch++) {
+        uint32_t map = sm8250_spmi_map[ch];
+
+        if (((map >> 16) & 0xf) == 4 &&
+            ((map >> 8) & 0xff) == 0xca) {
+            sm8250_spmi_irq_recompute(s, ch);
+        }
+    }
 }
 
 /*
@@ -5136,6 +5172,10 @@ static void sm8250_ack_realize(DeviceState *dev, Error **errp)
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[0]);
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[1]);
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[2]);
+    if (s->is_spmi_apid) {
+        qdev_init_gpio_in_named(dev, sm8250_max77705_int_n,
+                                "max77705-int-n", 1);
+    }
 }
 
 /*
@@ -7271,6 +7311,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 "sm8250-spmi-apid", &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0x0c600000);
+        sm8250_spmi_apid_dev = dev;
         /* Arbiter parent IRQ: PDC irq1 -> GIC SPI 481. */
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->spi[481]);
     }
@@ -7550,8 +7591,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * GENI I2C SE + MAX77705 VBUS/extcon surface, only under
      * its quirk.  i2c@980000 qcom,i2c-geni, SPI 0x259 (r8q
      * DT); MAX77705 at 0x66 with VBUS present so dwc3-msm
-     * glue stops deferring gadget pullup.  The MAX77705 INT
-     * line (pm8150l gpio11) is not wired.
+     * glue stops deferring gadget pullup.  MAX77705 INT
+     * drives PM8150L gpio11 through the SPMI arbiter IRQ.
      */
     if (quirks_enabled("max77705-vbus-extcon")) {
         DeviceState *geni = qdev_new(TYPE_SM8250_GENI_I2C);
@@ -7562,6 +7603,12 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                 SM8250_GENI_I2C_BASE, 1);
         sysbus_connect_irq(SYS_BUS_DEVICE(geni), 0,
                            s->spi[SM8250_GENI_I2C_SPI]);
+        if (sm8250_spmi_apid_dev) {
+            qdev_connect_gpio_out_named(
+                geni, "max77705-int-n", 0,
+                qdev_get_gpio_in_named(sm8250_spmi_apid_dev,
+                                       "max77705-int-n", 0));
+        }
     }
 
     /*

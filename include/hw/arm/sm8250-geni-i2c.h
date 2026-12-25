@@ -11,9 +11,9 @@
  *     Window size UNVERIFIED (DT reg size not supplied); 0x4000
  *     covers the summary SE_IRQ_EN at +0xe1c.
  *   MAX77705 PMIC/charger slave at 7-bit 0x66 [r8q DT], VBUS
- *     present.  Its INT line (pm8150l gpio11, SPMI 4,0xca,0,8)
- *     is NOT wired: no SPMI GPIO interrupt injection exists yet,
- *     so attach state is visible by polling INTSRC/status.
+ *     present.  Its active-low INT line (pm8150l gpio11,
+ *     SPMI 4,0xca) is the named GPIO output max77705-int-n,
+ *     asserted while an unmasked INTSRC source is latched.
  *   MAX77705 fuel-gauge slave at 7-bit 0x36: address INFERRED
  *     (mainline simple-mfd-i2c separate client, MAX17042-family
  *     standard address), not confirmed from the r8q DT.
@@ -43,6 +43,7 @@ struct Sm8250GeniI2cState {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
     qemu_irq irq;
+    qemu_irq max77705_int_n;
 
     /* properties */
     bool vbus_present;
