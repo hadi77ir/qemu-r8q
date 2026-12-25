@@ -77,6 +77,24 @@ class TestSdx55(unittest.TestCase):
         self.assertEqual(out[-1]["bhi_ack"], 7)
         self.assertEqual(out[-1]["ee"], 2)
 
+    def test_wake_reedges_per_trial_while_link_down(self):
+        sim = sdx.Sdx55(14, wake_reedge_ms=1000)
+        ctl(sim, {"type": "ap2mdm_status", "level": True})
+        ctl(sim, {"type": "tick", "virtual_ms": 50})   # sbl, edge 1
+        self.assertEqual(sim.wake_n, 0)
+        out = ctl(sim, {"type": "tick", "virtual_ms": 1050})
+        self.assertEqual(sim.wake_n, 1)                # released
+        self.assertEqual(out[-1]["wake_n"], 1)         # reported
+        out = ctl(sim, {"type": "tick", "virtual_ms": 2050})
+        self.assertEqual(sim.wake_n, 0)                # fresh edge
+        self.assertEqual(out[-1]["wake_n"], 0)
+        self.assertEqual(sim.counters["wake_edges"], 2)
+        # Link up: steady asserted, no re-edge.
+        ctl(sim, {"type": "perst_asserted", "level": False})
+        ctl(sim, {"type": "ltssm_en", "level": True})
+        ctl(sim, {"type": "tick", "virtual_ms": 3050})
+        self.assertEqual(sim.wake_n, 0)
+
     def test_link_needs_perst_and_ltssm(self):
         sim = sdx.Sdx55(14, boot_to_amss=True)
         ctl(sim, {"type": "ap2mdm_status", "level": True})

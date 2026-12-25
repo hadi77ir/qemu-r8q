@@ -30,7 +30,12 @@ State is three independent axes, as on hardware:
   mhi:   reset | ready | m0 | m1 | m2 | m3 (AP-driven,
                             accepted only with link up)
 mdm2ap-status rises only at amss; WAKE# (active low) asserts
-at sbl, when the endpoint can answer PCIe.  Both timings and
+at sbl, when the endpoint can answer PCIe.  While the link
+stays down WAKE# re-edges every --wake-reedge-ms (labelled
+model parameter): a single falling edge latched low across
+esoc PON trials is acked once and the host wake handler
+no-ops on later trials (run143/144), so each trial window
+needs a fresh edge after AP2MDM, before IMG_XFER_FAIL.  Both timings and
 the boot delays are labelled model parameters (--pbl-ms,
 --sbl-ms, --fw-ms), not measured SDX55 values.  Time is
 virtual: it advances only via tick control frames, so runs
@@ -93,15 +98,17 @@ class Sdx55:
     """Modem state machine.  feed_* return wire frames to AP."""
 
     def __init__(self, qmi_out, qmi_in=None, pbl_ms=50, sbl_ms=200,
-                 fw_ms=100, boot_to_amss=False, inject_incoming=None):
+                 fw_ms=100, boot_to_amss=False, inject_incoming=None,
+                 wake_reedge_ms=1000):
         self.qmi_out = qmi_out
         self.qmi_in = qmi_out ^ 1 if qmi_in is None else qmi_in
         self.pbl_ms, self.sbl_ms, self.fw_ms = pbl_ms, sbl_ms, fw_ms
         self.boot_to_amss = boot_to_amss
         self.inject_incoming = inject_incoming
+        self.wake_reedge_ms = wake_reedge_ms
         self.virtual_ms = 0
         self.counters = {"qmi_rx": 0, "qmi_tx": 0, "dropped": 0,
-                         "power_cycles": 0, "bhi_images": 0}
+                         "power_cycles": 0, "bhi_images": 0, "wake_edges": 0}
         self._last_reported = None
         self._reset_state()
 
@@ -118,6 +125,7 @@ class Sdx55:
         self.bhi_ack = None      # last acked seq
         self.deadline = None     # (virtual_ms, next_boot)
         self.modem = None        # qmi.Modem, born at amss
+        self.wake_epoch = None   # virtual_ms WAKE# first fell
 
     # -- derived outputs -------------------------------------------
     @property
@@ -136,7 +144,16 @@ class Sdx55:
     def wake_n(self):
         # WAKE# active low: asserted (0) once endpoint can
         # answer PCIe (sbl onward), released when off/error.
-        return 0 if self.boot in ("sbl", "fw_load", "amss") else 1
+        # Link down: re-edge per trial window (asserted and
+        # released halves) so the host handler sees a fresh
+        # falling edge each esoc trial; link up: steady low.
+        if self.boot not in ("sbl", "fw_load", "amss"):
+            return 1
+        if self.link == "up" or not self.wake_reedge_ms:
+            return 0
+        epoch = self.wake_epoch or 0
+        phase = (self.virtual_ms - epoch) // self.wake_reedge_ms
+        return 0 if phase % 2 == 0 else 1
 
     def state(self):
         return {
@@ -185,6 +202,9 @@ class Sdx55:
 
     def _advance(self, next_boot, when_ms):
         self.boot = next_boot
+        if next_boot == "sbl":
+            self.wake_epoch = when_ms
+            self.counters["wake_edges"] += 1
         self.deadline = None
         if next_boot == "sbl" and self.boot_to_amss:
             self._schedule(self.sbl_ms, "amss", base_ms=when_ms)
@@ -210,6 +230,15 @@ class Sdx55:
                 self.bhi = None
             self._advance(next_boot, when)
             out += self._report()
+        if self.wake_n == 0 and self.link == "down" and \
+                self.boot in ("sbl", "fw_load", "amss"):
+            epoch = self.wake_epoch or 0
+            edges = (virtual_ms - epoch) // \
+                (2 * self.wake_reedge_ms) + 1 \
+                if self.wake_reedge_ms else 1
+            self.counters["wake_edges"] = max(
+                self.counters["wake_edges"], edges)
+        out += self._report()
         return out
 
     # -- control input ----------------------------------------------
@@ -352,6 +381,9 @@ def main():
     ap.add_argument("--pbl-ms", type=int, default=50)
     ap.add_argument("--sbl-ms", type=int, default=200)
     ap.add_argument("--fw-ms", type=int, default=100)
+    ap.add_argument("--wake-reedge-ms", type=int, default=1000,
+                    help="WAKE# re-edge period while link down "
+                         "(0 = latched, run143 behaviour)")
     ap.add_argument("--boot-to-amss", action="store_true",
                     help="preloaded firmware: sbl -> amss without "
                          "BHI (labelled in state reports)")
@@ -359,7 +391,8 @@ def main():
                     help="inject incoming call from NUMBER")
     args = ap.parse_args()
     sim = Sdx55(args.qmi_out, args.qmi_in, args.pbl_ms, args.sbl_ms,
-                args.fw_ms, args.boot_to_amss, args.inject_incoming)
+                args.fw_ms, args.boot_to_amss, args.inject_incoming,
+                args.wake_reedge_ms)
     if args.stdio:
         return serve(sim, lambda n: os.read(0, n),
                      lambda b: os.write(1, b))
