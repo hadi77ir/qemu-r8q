@@ -3836,6 +3836,48 @@ static bool sm8250_gpu_translate(uint64_t va, hwaddr *pa)
  */
 bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
 {
+    /*
+     * Stream-specific CB first (run176): scanning all CBs
+     * matched CB5's VA 0x40 mapping for the MSI doorbell
+     * (pa 0x10a38e040, RAM) instead of PCIe2's CB51.
+     * PCIe2 stream IDs 0x1d00/0x1d01 (kona iommu-map;
+     * live SMR71 id 0x1d01 -> S2CR cbndx 51).  SMR:
+     * VALID bit31, MASK bits30:16, ID bits14:0; S2CR
+     * CBNDX bits7:0 (arm-smmu-regs.h).
+     */
+    static const uint32_t sids[] = { 0x1d00, 0x1d01 };
+    bool matched = false;
+    int i, n;
+
+    for (i = 0; i < ARRAY_SIZE(sids); i++) {
+        for (n = 0; n < 128; n++) {
+            uint32_t smr, s2cr, mask, id;
+            hwaddr cb_base;
+
+            physical_memory_read(0x15000800 + n * 4, &smr, 4);
+            if (!(smr & (1u << 31))) {
+                continue;
+            }
+            mask = (smr >> 16) & 0x7fff;
+            id = smr & 0x7fff;
+            if ((sids[i] & ~mask) != id) {
+                continue;
+            }
+            matched = true;
+            physical_memory_read(0x15000c00 + n * 4, &s2cr, 4);
+            cb_base = 0x15080000 + (s2cr & 0xff) * 0x1000;
+            if (sm8250_smmu_cb_translate(cb_base, 1, va, pa) ||
+                (va >= 0x20000000ULL &&
+                 sm8250_smmu_cb_translate(cb_base, 1,
+                                          va - 0x20000000ULL,
+                                          pa))) {
+                return true;
+            }
+        }
+    }
+    if (matched) {
+        return false; /* stream CB is authoritative */
+    }
     if (sm8250_smmu_cb_translate(0x15080000, 96, va, pa)) {
         return true;
     }
