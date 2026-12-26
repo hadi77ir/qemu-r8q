@@ -4117,3 +4117,22 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     interrupt / paging request t~102, modem off.
     Next: die/fault stack, MHI IRQ/ER ctxt mapping;
     then QMI, DWC3 UIC_INT/opcode completion, camera.
+126. Run157-162 MHI mission gate.
+    Run157 alloc 18, powerup/async/fwload sbl1.mbn,
+    BHI EE 0->1, panic Fatal exception in interrupt.
+    Run159 die stack mhi_get_capability_offset:
+    MHIREGLEN=BAR size, cap read unmapped.  BAR 8K
+    (04dbc9592a) insufficient, snapshot caches 4K
+    resource; MHIREGLEN 0xf00 (7104862c5f).
+    Run161 readytrans+M0 EE=SBL, guest waits AMSS,
+    retry powerup rejects SBL, fault
+    mhi_write_reg_field, panic t~129.  Sim advances
+    SBL->AMSS on host ready/M0 (6005771128, tests 7).
+    Run162 AMSS ee=2 status=1 notify 0xb, CASS start,
+    esoc cycles notify9/powerup/readytrans, guest
+    alive t=148.3 past run153 panic, then
+    external_modem panic mdm_subsys+0x574,
+    mdm_helper unable queue event SDX55M.  QMI frames
+    still 0, pullup/runstop never hit.  Next:
+    create-devices/channel-start evidence, EE event
+    delivery, QMI; DWC3 UIC_INT/opcode; camera.
