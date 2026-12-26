@@ -875,7 +875,8 @@ def cmd_resume(args):
                 bp_hits[name] = bp_hits.get(name, 0) + 1
                 print(f"[{time.time()-t0:.0f}s] BREAKPOINT "
                       f"{name} pc={pc:#x} x0={regs[0]:#x} "
-                      f"x1={regs[1]:#x} lr={regs[30]:#x} "
+                      f"x1={regs[1]:#x} x2={regs[2]:#x} "
+                      f"x3={regs[3]:#x} lr={regs[30]:#x} "
                       f"sp={regs[31]:#x} hits={bp_hits}",
                       flush=True)
                 # Stack qwords that look like kernel text:

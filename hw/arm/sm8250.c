@@ -3735,8 +3735,12 @@ static bool sm8250_smmu_walk(uint64_t ttbr, uint32_t tcr,
         ((tcr >> 14) & 3) != 0) { /* 4 KiB granule only */
         return false;
     }
-    shift = t0sz <= 16 ? 39 : t0sz <= 25 ? 30 :
-            t0sz <= 34 ? 21 : 12;
+    /* io-pgtable arm_lpae levels: T0SZ 32 (CB51, run194)
+     * is 3 levels from L1 shift 30, not 2 from shift 21:
+     * desc chain top[0]->L2[0x100]->L3[4] for IOVA
+     * 0x20004000. */
+    shift = t0sz <= 16 ? 39 : t0sz <= 33 ? 30 :
+            t0sz <= 42 ? 21 : 12;
     for (;; shift -= 9) {
         uint64_t desc;
         hwaddr entry = table + (((va >> shift) & 0x1ff) << 3);
@@ -3745,7 +3749,7 @@ static bool sm8250_smmu_walk(uint64_t ttbr, uint32_t tcr,
             return false;
         }
         physical_memory_read(entry, &desc, sizeof(desc));
-        if (getenv("R8Q_SMMU_DEBUG")) {
+        if (getenv("R8Q_SMMU_WALK")) {
             error_report("sm8250-smmu: walk va=0x%" PRIx64
                          " ttbr=0x%" PRIx64 " tcr=0x%x shift=%d"
                          " entry=0x%" HWADDR_PRIx " desc=0x%" PRIx64,
@@ -3838,12 +3842,15 @@ bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
 {
     /*
      * Stream-specific CB first (run176): scanning all CBs
-     * matched CB5's VA 0x40 mapping for the MSI doorbell
-     * (pa 0x10a38e040, RAM) instead of PCIe2's CB51.
-     * PCIe2 stream IDs 0x1d00/0x1d01 (kona iommu-map;
-     * live SMR71 id 0x1d01 -> S2CR cbndx 51).  SMR:
-     * VALID bit31, MASK bits30:16, ID bits14:0; S2CR
-     * CBNDX bits7:0 (arm-smmu-regs.h).
+     * matched CB5's low-VA mapping for the MSI doorbell
+     * instead of PCIe2's CB51.  PCIe2 stream IDs
+     * 0x1d00/0x1d01 (kona iommu-map; live SMR71 id 0x1d01
+     * -> S2CR cbndx 51).  SMR: VALID bit31, MASK
+     * bits30:16, ID bits14:0; S2CR CBNDX bits7:0
+     * (arm-smmu-regs.h).  IOVA is the table VA directly
+     * (run194 desc chain for 0x20004000); the earlier
+     * aperture-offset form was an artefact of the wrong
+     * starting level for T0SZ 32.
      */
     static const uint32_t sids[] = { 0x1d00, 0x1d01 };
     bool matched = false;
@@ -3866,11 +3873,7 @@ bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
             matched = true;
             physical_memory_read(0x15000c00 + n * 4, &s2cr, 4);
             cb_base = 0x15080000 + (s2cr & 0xff) * 0x1000;
-            if (sm8250_smmu_cb_translate(cb_base, 1, va, pa) ||
-                (va >= 0x20000000ULL &&
-                 sm8250_smmu_cb_translate(cb_base, 1,
-                                          va - 0x20000000ULL,
-                                          pa))) {
+            if (sm8250_smmu_cb_translate(cb_base, 1, va, pa)) {
                 return true;
             }
         }
@@ -3878,23 +3881,7 @@ bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
     if (matched) {
         return false; /* stream CB is authoritative */
     }
-    if (sm8250_smmu_cb_translate(0x15080000, 96, va, pa)) {
-        return true;
-    }
-    /*
-     * Downstream msm_iommu aperture offset (run172-175
-     * evidence): device IOVAs sit at 0x20000000+ while the
-     * CB page tables map VA from 0 -- CB51 (SMR71 stream
-     * 0x1d01, PCIe2) top table has entries 0..3 only, so
-     * ECABAP IOVA 0x20004000 is table VA 0x4000 and the
-     * MSI doorbell IOVA 0x20000040 is VA 0x40.  Try the
-     * offset form after the direct form.
-     */
-    if (va >= 0x20000000ULL) {
-        return sm8250_smmu_cb_translate(0x15080000, 96,
-                                        va - 0x20000000ULL, pa);
-    }
-    return false;
+    return sm8250_smmu_cb_translate(0x15080000, 96, va, pa);
 }
 
 static bool sm8250_gpu_read32(uint64_t va, uint32_t *val)

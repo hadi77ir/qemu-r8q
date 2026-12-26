@@ -3666,8 +3666,11 @@ static void test_mhi_apps_smmu_dma(void)
     writel(0x64100004, 0x6);
     g_assert_cmphex(readl(bar), ==, 0xf00);
 
-    /* Page table + CB regs; SCTLR.M still clear. */
-    writeq(table + 0x100 * 8, SCRATCH | 1); /* L2 block, valid */
+    /* Page table + CB regs; SCTLR.M still clear.
+     * T0SZ=32 is 3 levels (run194): L1[0] -> L2 table,
+     * L2[0x100] 2M block IOVA 0x20000000 -> SCRATCH. */
+    writeq(table, (SCRATCH + 0x23000) | 3);
+    writeq(SCRATCH + 0x23000 + 0x100 * 8, SCRATCH | 1);
     writel(cb + 0x20, (uint32_t)table);     /* TTBR0 */
     writel(cb + 0x24, (uint32_t)(table >> 32));
     writel(cb + 0x30, 32);                  /* TCR T0SZ=32, 4K */
@@ -3715,20 +3718,24 @@ static void test_mhi_apps_smmu_dma(void)
     g_assert_cmphex(readl(SCRATCH + 0x40), ==, 0x360);
 
     /*
-     * Aperture-offset form (run175 CB51): tables map VA
-     * from 0, device IOVA = VA + 0x20000000.  CB6 maps
-     * VA 0/2M -> SCRATCH; CB5 disabled so only the offset
-     * walk can post the M0 events and MSI write.
+     * Stream-CB selection (run176/194): SMR71 stream
+     * 0x1d01 -> CB6, CB5 disabled; CB6 table maps the
+     * same block, MSI write must still land.  Clear SMR
+     * and re-enable CB5 for SETSPI below.
      */
     writel(cb + 0x00, 0); /* CB5 SCTLR.M clear */
-    writeq(SCRATCH + 0x22000, SCRATCH | 1);
+    writeq(SCRATCH + 0x22000, (SCRATCH + 0x24000) | 3);
+    writeq(SCRATCH + 0x24000 + 0x100 * 8, SCRATCH | 1);
     writel(cb + 0x1000 + 0x20, (uint32_t)(SCRATCH + 0x22000));
     writel(cb + 0x1000 + 0x24, 0);
     writel(cb + 0x1000 + 0x30, 32);
     writel(cb + 0x1000 + 0x00, 1);
+    writel(0x15000800 + 71 * 4, 0x80001d01); /* SMR71 */
+    writel(0x15000c00 + 71 * 4, 0x306);      /* S2CR CB6 */
     writel(SCRATCH + 0x40, 0);
     writel(bar + 0x38, 2 << 8);
     g_assert_cmphex(readl(SCRATCH + 0x40), ==, 0x360);
+    writel(0x15000800 + 71 * 4, 0);
     writel(cb + 0x1000 + 0x00, 0);
     writel(cb + 0x00, 1); /* CB5 back for SETSPI below */
 
@@ -3737,7 +3744,8 @@ static void test_mhi_apps_smmu_dma(void)
      * L2 table + L3 page; data 864 pends INTID 864
      * (edge-configured, enabled).  GICD_ISPENDR27 bit0.
      */
-    writeq(table + 0x101 * 8, (SCRATCH + 0x21000) | 3);
+    writeq(SCRATCH + 0x23000 + 0x101 * 8,
+           (SCRATCH + 0x21000) | 3);
     writeq(SCRATCH + 0x21000, 0x17a00000 | 0x403);
     writel(0x17a00000, 0x12);        /* GICD_CTLR ARE+Grp1NS */
     writel(0x17a00cd8, 2);           /* ICFGR54: INTID864 edge */
