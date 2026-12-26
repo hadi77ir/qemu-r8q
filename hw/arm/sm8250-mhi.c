@@ -319,14 +319,17 @@ static void post_event(Sm8250MhiState *s, uint32_t er, uint64_t ptr,
                        uint32_t code, uint32_t len, uint32_t chan,
                        uint32_t type)
 {
-    Ctxt c;
+    Ctxt c = { 0 };
     uint8_t tre[TRE_SIZE];
     uint64_t next;
 
     if (er >= s->num_er || !ctxt_read(s, s->ecabap, er, &c) ||
         !ring_ptr_valid(&c, c.wp) || !ring_ptr_valid(&c, c.rp)) {
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "sm8250-mhi: event ring %u not programmed\n", er);
+        error_report("sm8250-mhi: event ring %u not programmed "
+                     "ecabap=0x%" PRIx64 " rbase=0x%" PRIx64
+                     " rlen=0x%" PRIx64 " rp=0x%" PRIx64
+                     " wp=0x%" PRIx64, er, s->ecabap, c.rbase,
+                     c.rlen, c.rp, c.wp);
         return;
     }
     next = ring_next(&c, c.wp);
@@ -349,7 +352,7 @@ static void post_event(Sm8250MhiState *s, uint32_t er, uint64_t ptr,
 
 static uint32_t chan_er(Sm8250MhiState *s, uint32_t chan)
 {
-    Ctxt c;
+    Ctxt c = { 0 };
 
     if (ctxt_read(s, s->ccabap, chan, &c) && c.w2 < s->num_er) {
         return c.w2;
@@ -483,7 +486,7 @@ static int modem_chr_send(Sm8250MhiState *s, uint32_t chan,
 
 static void process_chan(Sm8250MhiState *s, uint32_t chan)
 {
-    Ctxt c;
+    Ctxt c = { 0 };
     int budget = RING_BUDGET;
 
     if (chan >= s->max_chan) {
@@ -610,7 +613,7 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
 
 static void set_chan_state(Sm8250MhiState *s, uint32_t chan, uint8_t st)
 {
-    Ctxt c;
+    Ctxt c = { 0 };
     uint8_t buf[4];
 
     s->chan_state[chan] = st;
@@ -623,7 +626,7 @@ static void set_chan_state(Sm8250MhiState *s, uint32_t chan, uint8_t st)
 
 static void process_cmd(Sm8250MhiState *s)
 {
-    Ctxt c;
+    Ctxt c = { 0 };
     int budget = RING_BUDGET;
 
     if (s->mhi_state != MHI_M0) {
