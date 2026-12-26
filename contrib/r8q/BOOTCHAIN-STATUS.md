@@ -4148,3 +4148,21 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     mhi_pm_st_worker create-devices gated on pm state
     2; next BP mhi_tryset_pm_state.  QMI/adb/camera
     still absent, pullup/runstop never hit.
+128. Run167 mainline event types + cable truth.
+    Mainline common.h mhi_pkt_type: STATE_CHANGE 0x20,
+    CMD_COMPLETION 0x21, TX_EVENT 0x22, EE_EVENT 0x40
+    (model had CC/ST/EE 0x20/0x21/0x22, xfer type 2);
+    channel STOP 4 not 3 (f60092252b, qtest ER0 asserts,
+    stale BAR/MHIREGLEN asserts fixed, 46/46 container).
+    Cable: usb-peer ATTACH first, DWC3 cable-attach drives
+    MAX77705 VBUS/MUIC + latched USBC/CHG INT, detach
+    clears (826b381d3e).  Live run167 cap703: cable
+    attached/VBUS present in qemu log, attach ok, but
+    pullup/runstop never hit, cable_type=0, no adb/Odin.
+    MHI: powerup/readytrans, AMSS ee=2 EXECENV read 2,
+    ERDB doorbells, MHICTRL M0, EE event posted no drop,
+    createdev never hit, esoc cycles powerup x2, MHI
+    bridge 0 B, no QMI.  Camera provider/cameraserver
+    running, capture blocked on adb.  Next: pm_st_worker
+    mission gate past M0+AMSS (BP mhi_tryset_pm_state /
+    mhi_pm_st_worker), UIC_INT/opcode for pullup.
