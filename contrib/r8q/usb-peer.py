@@ -269,15 +269,19 @@ def main():
                     help="attach and hold (cable present), no enumeration")
     args = ap.parse_args()
     peer = Peer(args.socket)
-    print("usb-peer: connected, waiting pullup", flush=True)
-    if not peer.wait_pullup(args.wait_pullup):
-        print("usb-peer: no pullup (truthful absent)", flush=True)
-        return 1
+    # Cable first, as on hardware: ATTACH raises VBUS/CC in
+    # the MAX77705 model; the guest Type-C manager then
+    # enables the gadget and pullup follows.  Waiting for
+    # pullup before attaching deadlocks that sequence.
     st, _ = peer.cmd(ATTACH, 0, 1)  # HS
-    print(f"usb-peer: attach status={STATUS[st]}", flush=True)
+    print(f"usb-peer: attach status={STATUS[st]}, "
+          "waiting pullup", flush=True)
     if args.attach_only:
         while True:
             time.sleep(3600)
+    if not peer.wait_pullup(args.wait_pullup):
+        print("usb-peer: no pullup (truthful absent)", flush=True)
+        return 1
     info = enumerate_gadget(peer)
     print(json.dumps(info, indent=1), flush=True)
     if args.adb_shell:

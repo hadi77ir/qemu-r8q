@@ -283,6 +283,34 @@ static void max77705_update_int(Sm8250GeniI2cState *s)
     }
 }
 
+static void max77705_muic_seed(Sm8250GeniI2cState *s);
+
+static void max77705_cable_attach(void *opaque, int n, int level)
+{
+    Sm8250GeniI2cState *s = opaque;
+    bool attached = level != 0;
+
+    if (attached == s->vbus_present) {
+        return;
+    }
+    /* One cable truth: the usb-peer ATTACH drives VBUS/CC
+     * status and the latched USBC/CHG interrupt sources the
+     * guest Type-C manager reads; no static VBUS claim. */
+    s->vbus_present = attached;
+    max77705_muic_seed(s);
+    s->pmic_regs[MAX77705_INTSRC] |=
+        MAX77705_SRC_IRQ_USBC |
+        (attached ? MAX77705_SRC_IRQ_CHG : 0);
+    if (attached) {
+        s->pmic_regs[MAX77705_CHG_INT] |=
+            (1u << 6) | (1u << 4) | (1u << 2);
+    }
+    error_report("sm8250-geni-i2c: cable %s, VBUS %s",
+                 attached ? "attached" : "detached",
+                 attached ? "present" : "absent");
+    max77705_update_int(s);
+}
+
 static void max77705_muic_seed(Sm8250GeniI2cState *s)
 {
     /* UIC_FW_REV/MINOR = PASS3 embedded header (0x29/0x00):
@@ -1059,6 +1087,8 @@ static void geni_i2c_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq);
     qdev_init_gpio_out_named(DEVICE(obj), &s->max77705_int_n,
                              "max77705-int-n", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), max77705_cable_attach,
+                            "cable-attach", 1);
 }
 
 static const Property geni_i2c_props[] = {

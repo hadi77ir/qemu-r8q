@@ -5461,6 +5461,7 @@ struct Sm8250Dwc3State {
     /* Virtual-host state; vmstate subsection, quirk only. */
     bool vh_enabled;
     bool vh_connected;
+    qemu_irq cable_attach; /* to MAX77705 VBUS/CC model */
     bool vh_pullup_known; /* peer told current RUN_STOP state */
     bool vh_pullup_sent;
     /* First-touch write trace (virtual-host only, not migrated):
@@ -5692,6 +5693,9 @@ static void sm8250_dwc3_vh_detach(Sm8250Dwc3State *s)
     s->vh_attached = 0;
     s->vh_announced = 0;
     sm8250_dwc3_vh_clear_transfers(s);
+    if (s->cable_attach) {
+        qemu_set_irq(s->cable_attach, 0);
+    }
 }
 
 typedef struct {
@@ -5941,6 +5945,9 @@ static void sm8250_dwc3_vh_dispatch(Sm8250Dwc3State *s, uint8_t op,
         }
         sm8250_dwc3_vh_clear_transfers(s);
         s->vh_attached = 1;
+        if (s->cable_attach) {
+            qemu_set_irq(s->cable_attach, 1);
+        }
         s->vh_speed = flags;
         s->vh_announced = 0;
         sm8250_dwc3_vh_maybe_announce(s);
@@ -6504,10 +6511,19 @@ static void sm8250_dwc3_class_init(ObjectClass *oc, const void *data)
     device_class_set_props(dc, sm8250_dwc3_properties);
 }
 
+static void sm8250_dwc3_init(Object *obj)
+{
+    Sm8250Dwc3State *s = SM8250_DWC3(obj);
+
+    qdev_init_gpio_out_named(DEVICE(obj), &s->cable_attach,
+                             "cable-attach", 1);
+}
+
 static const TypeInfo sm8250_dwc3_info = {
     .name = TYPE_SM8250_DWC3,
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(Sm8250Dwc3State),
+    .instance_init = sm8250_dwc3_init,
     .class_init = sm8250_dwc3_class_init,
 };
 
@@ -7594,8 +7610,16 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * glue stops deferring gadget pullup.  MAX77705 INT
      * drives PM8150L gpio11 through the SPMI arbiter IRQ.
      */
+    DeviceState *max77705_geni = NULL;
+
     if (quirks_enabled("max77705-vbus-extcon")) {
         DeviceState *geni = qdev_new(TYPE_SM8250_GENI_I2C);
+
+        max77705_geni = geni;
+        if (quirks_enabled("dwc3-virtual-host")) {
+            /* Cable truth owned by usb-peer ATTACH. */
+            qdev_prop_set_bit(geni, "vbus-present", false);
+        }
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(geni),
                                  &error_fatal);
@@ -7622,6 +7646,14 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         quirks_enabled("dwc3-virtual-host")) {
         DeviceState *dwc3 = qdev_new(TYPE_SM8250_DWC3);
 
+        if (max77705_geni) {
+            /* Cable truth starts detached; usb-peer ATTACH
+             * raises VBUS/CC in the MAX77705 model. */
+            qdev_connect_gpio_out_named(
+                dwc3, "cable-attach", 0,
+                qdev_get_gpio_in_named(max77705_geni,
+                                       "cable-attach", 0));
+        }
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dwc3),
                                  &error_fatal);
         sysbus_mmio_map_overlap(SYS_BUS_DEVICE(dwc3), 0,
