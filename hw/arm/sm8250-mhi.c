@@ -145,7 +145,7 @@ static void trace_first(Sm8250MhiState *s, unsigned bit,
 static void trace_write(Sm8250MhiState *s, const char *what,
                         hwaddr off, uint64_t val)
 {
-    if (s->trace_writes >= 200) {
+    if (s->trace_writes >= 2000) {
         return;
     }
     s->trace_writes++;
