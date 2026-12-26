@@ -4088,3 +4088,32 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     capture unexercised (no adb/shell), CCI zero
     slaves/no IRQ in production wiring, OIS NACK.
     Pushes proxy-blocked, linear backoff.
+125. Run153-157 MHI probe gate: MSI vectors + EE.
+    Run153 cap1200: mhiprobe+mhiarch, zero BAR traffic,
+    notifyesoc 7/5/9, panic t=144, usb no pullup, MHI
+    sim 0 B.  Run154 expanded BPs: msmnotify x3 early,
+    muicdetect+ccstat once, subsysget/pilboot/reqfw are
+    internal subsystems, mdmpower, mhiprobe, mhiret via
+    cleanup deinit; powerup/async/fwload never hit;
+    pullup/runstop/vbussess/qcomset/vbusevent/otgstart/
+    managerusb/extconget/muicirq/vbusconn/gadgetconn
+    never hit.  DWC3 gate is guest VBUS-session: pullup
+    WaitPullup until dwc3_gadget_vbus_session(1) via
+    Samsung Type-C manager qcom_set_peripheral; MUIC
+    detect reads zero, opcode 0x56 queue No ISR/response
+    0xff, INTSRC 0x09 mask 0xfe, UIC_INT 0.  Configfs
+    -19 is earlier UDC bind, separate.
+    Run155 return BPs: assign/enable/request/ioremap 0,
+    alloc_irq_vectors min=max=18 returns -ENOSPC.
+    Endpoint MSI MMC=4 offered 16.  Fix MMC=5/32
+    (b81c5ff50b) + EE PBL first (async rejects SBL
+    -EIO; sim EE PBL->SBL->AMSS on BHI descriptor acks,
+    descriptor only).  Run156 still MMC=4 from snapshot
+    ep_cfg; post_load cap refresh (62272d94e2).
+    Run157: allocret 18, powerup, async, fwload,
+    reqfw sdx55m/sbl1.mbn, powerret 0, MSI enable
+    cap 0xdb6005, BHI addr/size/TXDB, EE 0->1, BAR
+    dev-ctxt writes, then panic Fatal exception in
+    interrupt / paging request t~102, modem off.
+    Next: die/fault stack, MHI IRQ/ER ctxt mapping;
+    then QMI, DWC3 UIC_INT/opcode completion, camera.
