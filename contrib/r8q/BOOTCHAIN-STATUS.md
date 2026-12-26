@@ -4166,3 +4166,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     running, capture blocked on adb.  Next: pm_st_worker
     mission gate past M0+AMSS (BP mhi_tryset_pm_state /
     mhi_pm_st_worker), UIC_INT/opcode for pullup.
+129. Run168 event-ring RP/WP + run169 nested USBC ints.
+    MHI root cause: device must write TREs at ctxt_rp and
+    advance rp; ctxt_wp is host recycle pointer, read only.
+    Model advanced wp, guest saw no M0/EE events, mission
+    never queued.  Fixed f36728ebaf (ERDB pending wp->rp,
+    READY event dropped, M1/M3 events, msivec verbatim,
+    EE replay on M0, EE after link update), qtest 46/46.
+    MAX77705: latch UIC 0x22/CC 0x0d/PD 0x20 nested ints,
+    CC_STATUS0 0x51 cc_SINK, read-clear sub-ints with
+    INTSRC.USBC draining, AP opcode END echo+APCmdResI,
+    charger alias 0x69 (e732d01193, qtest 46/46).
+    Live run168 cap703: ccstat/ccicnotify, powerup,
+    pmworker, readytrans, tryset x1=2, notify 0xb; no
+    ctrlev/createdev/pullup, MHI bridge 0 B.
+    Live run169 cap1102: apcmd x29 (opcode queue drains),
+    ccicnotify x4, qcomset + vbussess hit (VBUS path
+    works), powerup x3/pmworker x5/readytrans x3/tryset
+    x7, notifyesoc x5; ctrlev/m0trans/createdev/pullup/
+    runstop still never hit, configfs-gadget -19 t=97.2,
+    no adb/Odin/QMI/boot_completed, camera capture still
+    blocked.  Next exact: MSI delivery/ER0 ctxt trace
+    (event posted at rp but ctrl ring not processed),
+    configfs UDC bind -19.  Unverified: CC pin/current,
+    detach DataRole, opcode payloads, ee_table identity,
+    ER16 (MAX_ER 16 vs DT 17, vmstate size).
