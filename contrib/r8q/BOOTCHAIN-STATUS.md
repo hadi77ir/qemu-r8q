@@ -4191,3 +4191,51 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     configfs UDC bind -19.  Unverified: CC pin/current,
     detach DataRole, opcode payloads, ee_table identity,
     ER16 (MAX_ER 16 vs DT 17, vmstate size).
+130. Run170 configfs UDC bind -19 exact source: ffs.
+    No model change.  Run170 cap653 (USB BPs only, same
+    peers/quirks, taskset 10,11): qcomset + vbussess(1)
+    wall149 (guest ~76, before bind), then wall405
+    cfgstore -> udcbind -> compbind -> addfunc x1 ->
+    ffsbind x1 -> configfs-gadget -19 guest t=97.1.
+    Never hit: ffsdesc (ffs_ep0_write), autocfg
+    (usb_ep_autoconfig), acmbind, connbind, ssbind,
+    gstart (dwc3_gadget_start), pullup, runstop.
+    So -19 is ffs_func_bind returning -ENODEV on the
+    first linked function, before endpoint autoconfig,
+    acm/conn_gadget/ss_mon bind, and DWC3 gadget_start
+    (udc_bind_to_driver binds composite before
+    udc_start).  DWC3 regs are not the cause: qemu log
+    first writes are probe-only (GCTL 0x3001, DCTL
+    CSFTRST x3 RUN_STOP 0->0, PHY/QSCRATCH), no event
+    ring/DEVTEN/DALEPENA/DCFG/RUN_STOP.  GCTL/GSTS/
+    GHWPARAMS/DSTS model values were already sufficient
+    at run108 retry t=208.5: same functions bound,
+    conn_gadget ep5in/ep3out + ss_monitor bind +
+    pullup is_on=1, no -19.  Cause is userspace FFS
+    readiness: no daemon had written descriptors/
+    strings to ep0 by t=97.1 (ffsdesc never hit;
+    sys.usb.config=mtp,conn_gadget, no adbd/mtpd
+    start in log), matching upstream ffs.adb-before-
+    adbd -19 signature.  First-attempt -19 is the
+    expected transient; framework retry after
+    boot_completed (run108: config none -> mtp,
+    conn_gadget t=208.4) is the real bind.  Run167-169
+    caps ended guest t=111-134, before that retry.
+    BP addrs (kallsyms + slide 0x170000, verified vs
+    vbussess/pullup/runstop): cfgstore 911b2fc,
+    udcbind 911f9bc, compbind 911c94c, addfunc
+    91167dc, ffsbind 913431c, ffsdesc 913182c,
+    autocfg 9116404, acmbind 912192c, connbind
+    9152774, ssbind 91534d4, gstart 90af7b4 (all
+    ffffff8009xxxxxx).  Next gate: one run past
+    boot_completed + retry (guest >~215, cap ~2100,
+    past-boot 400) with ffsdesc/ffsbind/connbind/
+    ssbind/gstart/pullup/runstop BPs and usb-peer
+    attached from start; VBUS session already 1
+    pre-bind, so expect pullup -> runstop -> DCTL
+    RUN_STOP -> peer pullup frame -> enumeration
+    (mtp/conn_gadget; adb only if config gains adb,
+    Odin is download-mode, not this gadget).  If
+    pullup hits without runstop, vbussess-before-bind
+    state is the next exact stop.  Camera capture
+    still blocked on adb/shell surface.
