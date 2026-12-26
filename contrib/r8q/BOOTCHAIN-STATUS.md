@@ -4291,3 +4291,24 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     unexercised (cameraserver alive).  Next: QMI chan
     from DT/source (IP_CTRL 18/19 vs IPCR 20/21),
     modem power-cycle cause, then rerun long.
+133. Run200 netdev fix verified container, modem cycles.
+    Container returned 2026-12-27 01:44 Tehran after
+    proxy broken-pipe stages.  No run200 existed;
+    run199 was netdevcb probe.  Applied 07534c7475
+    (CC->ER0, chtype3 inbound) to container tree,
+    build + qtest 47/47 container.  Run200 cap2100
+    past-boot400 composed150 snapshot-mode CPUs10-11:
+    mission/createdev x6, powerup x3, ctrlev x66,
+    channels START 4/5/8/9/18/19/20/21/26/27/32/33/
+    100/101/104/109/110 code1 x3 cycles, NO netdevcb,
+    NO QMI frames (mhi log 0B, qmi-out 14 unconfirmed),
+    ISehRadio/slot1 missing, notifyesoc 9 primary
+    crash, panic guest t=148.1 wall1972
+    mdm_subsys_powerup lr.  No boot_completed
+    (retry ~208 never reached), pullup never hit,
+    vbussess 1 then 0 at usb-peer wait-pullup expiry,
+    camera capture blocked.  Next: why modem cycles
+    after createdev (QRTR/QMI channel ids, ril SSR),
+    then boot_completed/pullup/adb/camera.  GSI W2:
+    disk Dec24 image, new enforcing image transfer +
+    super-repack vbmeta flags=3 + fresh capture owed.
