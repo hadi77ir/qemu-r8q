@@ -1798,6 +1798,14 @@ static int sm8250_mhi_post_load(void *opaque, int version_id)
             g_byte_array_set_size(s->pending[i], 0);
         }
     }
+    /*
+     * Snapshot ep_cfg predates the MMC=5 cap (run156 still
+     * presented MMC=4, alloc 18 -ENOSPC).  Cap identity is
+     * silicon, not guest state: refresh MMC/64-bit bits,
+     * preserve enable/MME and BAR/command programming.
+     */
+    s->ep_cfg[0x40 / 4] = (s->ep_cfg[0x40 / 4] & (0x71u << 16)) |
+        (0x008au << 16) | (0x60u << 8) | 0x05;
     s->link_up = link_up(s);
     qemu_set_irq(s->link_irq, s->link_up);
     esoc_drive_outputs(s);
