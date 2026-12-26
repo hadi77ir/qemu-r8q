@@ -3484,11 +3484,11 @@ static void test_pcie2_sdx55_mhi(void)
     g_assert_cmphex(readl(0x64108000), ==, 0xffffffff); /* fn1 */
     /* BAR0 sizing + assign in MEM window + enable. */
     writel(0x64100010, 0xffffffff);
-    g_assert_cmphex(readl(0x64100010), ==, 0xfffff004);
+    g_assert_cmphex(readl(0x64100010), ==, 0xffffe004); /* 8K BAR */
     writel(0x64100010, 0x64300000);
     g_assert_cmphex(readl(0x64300000), ==, 0xffffffff);
     writel(0x64100004, 0x6); /* MEM + bus master */
-    g_assert_cmphex(readl(0x64300000), ==, 0x1000); /* MHIREGLEN */
+    g_assert_cmphex(readl(0x64300000), ==, 0xf00); /* MHIREGLEN */
     g_assert_cmphex(readl(0x64300018), ==, 0x400);  /* CHDBOFF */
     /* M0 before context bases: refused + SYSERR (bit2). */
     writel(0x64300038, 2 << 8);
@@ -3561,7 +3561,7 @@ static void test_mhi_modem_chardev(void)
     writel(0x01c10000 + 0x1b0, BIT(8)); /* LTSSM_EN */
     writel(0x64100010, (uint32_t)bar);
     writel(0x64100004, 0x6);
-    g_assert_cmphex(readl(bar), ==, 0x1000);
+    g_assert_cmphex(readl(bar), ==, 0xf00); /* MHIREGLEN */
 
     mhi_ctxt(ecabap, 0, 0, ering);
     mhi_ctxt(crcbap, 0, 0, cring);
@@ -3575,6 +3575,11 @@ static void test_mhi_modem_chardev(void)
     writel(bar + 0x6c, (uint32_t)(crcbap >> 32));
     writel(bar + 0x38, 2 << 8); /* MHICTRL -> M0 */
     g_assert_cmpuint((readl(bar + 0x48) >> 8) & 0xff, ==, 2);
+    /* ER0[0]: STATE_CHANGE (0x20), code = M0 state (2).
+     * Mainline common.h mhi_pkt_type; EE is 0x40, TX 0x22,
+     * CMD_COMPLETION 0x21 (run163-166 gate was 0x22 EE). */
+    g_assert_cmphex((readl(ering + 12) >> 16) & 0xff, ==, 0x20);
+    g_assert_cmphex(readl(ering + 8) >> 24, ==, 2);
 
     /* START chan 12 + 13 (cmd 18) via command ring. */
     mhi_tre(cring, 0, 0, (12u << 24) | (18u << 16));
@@ -3606,6 +3611,16 @@ static void test_mhi_modem_chardev(void)
     }
     g_assert_cmphex(readl(ibuf), ==, 0x78756d71U);
     g_assert_cmpuint(readb(ibuf + 7), ==, '!');
+    /* ER0: [1,2] CMD_COMPLETION 0x21 chan 12/13,
+     * [3,4] TX_EVENT 0x22 chan 12/13. */
+    g_assert_cmphex((readl(ering + 16 + 12) >> 16) & 0xff, ==, 0x21);
+    g_assert_cmphex(readl(ering + 16 + 12) >> 24, ==, 12);
+    g_assert_cmphex((readl(ering + 32 + 12) >> 16) & 0xff, ==, 0x21);
+    g_assert_cmphex(readl(ering + 32 + 12) >> 24, ==, 13);
+    g_assert_cmphex((readl(ering + 48 + 12) >> 16) & 0xff, ==, 0x22);
+    g_assert_cmphex(readl(ering + 48 + 12) >> 24, ==, 12);
+    g_assert_cmphex((readl(ering + 64 + 12) >> 16) & 0xff, ==, 0x22);
+    g_assert_cmphex(readl(ering + 64 + 12) >> 24, ==, 13);
     close(sock);
     qtest_end();
 }
@@ -4033,7 +4048,7 @@ static void test_esoc_sdx55_handshake(void)
     /* Guest probe path: BAR0 + MEM enable reaches MHI regs. */
     writel(0x64100010, 0x64300000);
     writel(0x64100004, 0x6);
-    g_assert_cmphex(readl(0x64300000), ==, 0x1000);
+    g_assert_cmphex(readl(0x64300000), ==, 0xf00); /* MHIREGLEN */
     /* PERST# assert drops the link, deassert restores it;
      * modem stays powered throughout. */
     tlmm_drive(85, false);

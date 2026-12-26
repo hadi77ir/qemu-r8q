@@ -8,7 +8,11 @@
  * NOP/RESET/STOP/START = 1/16/17/18, transfer/event element
  * dword layouts, states RESET/READY/M0/M1/M2/M3 = 0..5, EE
  * PBL/SBL/AMSS/RDDM = 0..3, completion codes SUCCESS/EOT/
- * OVERFLOW/EOB = 1/2/3/4 (drivers/bus/mhi); SDX55 17cb:0306
+ * OVERFLOW/EOB = 1/2/3/4, event types STATE_CHANGE/
+ * CMD_COMPLETION/TX/EE = 0x20/0x21/0x22/0x40, channel
+ * states DISABLED/ENABLED/RUNNING/SUSPENDED/STOP/ERROR
+ * = 0..5 (drivers/bus/mhi/common.h enum mhi_pkt_type /
+ * mhi_ev_ccs / mhi_ch_state); SDX55 17cb:0306
  * subsystem 17cb:010c, BAR0 4 KiB, class ff0000 (pci_generic,
  * lspci).  Context stride 44 follows the host packed structs
  * {u32,u32,u32,u64 rbase,rlen,rp,wp}.
@@ -17,9 +21,8 @@
  * PCIe2 reg/ranges stride from pcie0; DT "mhi" reg aliasing
  * the endpoint BAR; doorbell/BHI offsets inside BAR0
  * (CHDB 0x400, ERDB 0x800, BHI 0x900, BHIE 0xa00, DEBUG
- * 0xf00); MHICFG count fields as count-1; event types
- * CC/ST_TRANSITION/EE = 0x20/0x21/0x22; channel-state low
- * byte of chcfg; LTSSM L0 encoding 0x11 in PARF_LTSSM/DBI
+ * 0xf00); MHICFG count fields as count-1; channel-state
+ * low byte of chcfg; LTSSM L0 encoding 0x11 in PARF_LTSSM/DBI
  * debug0 low bits; root-port device id; MSI vector count.
  * No firmware executes: BHI transfers are acknowledged only,
  * payloads loop back or go to the parent handler.  That is
@@ -110,9 +113,10 @@
 
 enum { MHI_RESET = 0, MHI_READY = 1, MHI_M0 = 2, MHI_M1 = 3,
        MHI_M2 = 4, MHI_M3 = 5, MHI_BHI_ST = 7, MHI_SYS_ERR = 0xff };
-enum { CH_DISABLED = 0, CH_ENABLED = 1, CH_RUNNING = 2, CH_STOP = 3 };
+enum { CH_DISABLED = 0, CH_ENABLED = 1, CH_RUNNING = 2,
+       CH_SUSPENDED = 3, CH_STOP = 4, CH_ERROR = 5 };
 enum { CMD_NOP = 1, CMD_RESET = 16, CMD_STOP = 17, CMD_START = 18 };
-enum { EVT_XFER = 0x02, EVT_CC = 0x20, EVT_ST = 0x21, EVT_EE = 0x22 };
+enum { EVT_ST = 0x20, EVT_CC = 0x21, EVT_TX = 0x22, EVT_EE = 0x40 };
 enum { CC_SUCCESS = 1, CC_EOT = 2, CC_OVERFLOW = 3, CC_EOB = 4,
        CC_UNDEFINED = 0x10 };
 enum { CH_OUTBOUND = 1, CH_INBOUND = 2 }; /* DMA_TO/FROM_DEVICE */
@@ -554,7 +558,7 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
             if (!chain) {
                 post_event(s, chan_er(s, chan), ptr,
                            ieot || !ieob ? CC_EOT : CC_EOB, n, chan,
-                           EVT_XFER);
+                           EVT_TX);
             }
         } else { /* outbound (default for unknown chtype) */
             g_autofree uint8_t *buf = g_malloc(len ? len : 1);
@@ -590,7 +594,7 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
                                                      : CC_UNDEFINED)
                            : ieot ? CC_EOT : ieob ? CC_EOB : CC_SUCCESS;
                 post_event(s, chan_er(s, chan), ptr, code, len, chan,
-                           EVT_XFER);
+                           EVT_TX);
             }
             /* Loopback/handler answer may complete the pair now. */
             if ((chan ^ 1) < s->max_chan && s->proc_depth < 4 &&
