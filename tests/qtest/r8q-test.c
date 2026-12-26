@@ -3715,6 +3715,24 @@ static void test_mhi_apps_smmu_dma(void)
     g_assert_cmphex(readl(SCRATCH + 0x40), ==, 0x360);
 
     /*
+     * Aperture-offset form (run175 CB51): tables map VA
+     * from 0, device IOVA = VA + 0x20000000.  CB6 maps
+     * VA 0/2M -> SCRATCH; CB5 disabled so only the offset
+     * walk can post the M0 events and MSI write.
+     */
+    writel(cb + 0x00, 0); /* CB5 SCTLR.M clear */
+    writeq(SCRATCH + 0x22000, SCRATCH | 1);
+    writel(cb + 0x1000 + 0x20, (uint32_t)(SCRATCH + 0x22000));
+    writel(cb + 0x1000 + 0x24, 0);
+    writel(cb + 0x1000 + 0x30, 32);
+    writel(cb + 0x1000 + 0x00, 1);
+    writel(SCRATCH + 0x40, 0);
+    writel(bar + 0x38, 2 << 8);
+    g_assert_cmphex(readl(SCRATCH + 0x40), ==, 0x360);
+    writel(cb + 0x1000 + 0x00, 0);
+    writel(cb + 0x00, 1); /* CB5 back for SETSPI below */
+
+    /*
      * SETSPI doorbell: IOVA 0x20200040 -> GICD+0x40 via
      * L2 table + L3 page; data 864 pends INTID 864
      * (edge-configured, enabled).  GICD_ISPENDR27 bit0.

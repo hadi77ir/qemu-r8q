@@ -3745,6 +3745,12 @@ static bool sm8250_smmu_walk(uint64_t ttbr, uint32_t tcr,
             return false;
         }
         physical_memory_read(entry, &desc, sizeof(desc));
+        if (getenv("R8Q_SMMU_DEBUG")) {
+            error_report("sm8250-smmu: walk va=0x%" PRIx64
+                         " ttbr=0x%" PRIx64 " tcr=0x%x shift=%d"
+                         " entry=0x%" HWADDR_PRIx " desc=0x%" PRIx64,
+                         va, ttbr, tcr, shift, entry, desc);
+        }
         if (!(desc & 1)) {
             return false;
         }
@@ -3830,7 +3836,23 @@ static bool sm8250_gpu_translate(uint64_t va, hwaddr *pa)
  */
 bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
 {
-    return sm8250_smmu_cb_translate(0x15080000, 96, va, pa);
+    if (sm8250_smmu_cb_translate(0x15080000, 96, va, pa)) {
+        return true;
+    }
+    /*
+     * Downstream msm_iommu aperture offset (run172-175
+     * evidence): device IOVAs sit at 0x20000000+ while the
+     * CB page tables map VA from 0 -- CB51 (SMR71 stream
+     * 0x1d01, PCIe2) top table has entries 0..3 only, so
+     * ECABAP IOVA 0x20004000 is table VA 0x4000 and the
+     * MSI doorbell IOVA 0x20000040 is VA 0x40.  Try the
+     * offset form after the direct form.
+     */
+    if (va >= 0x20000000ULL) {
+        return sm8250_smmu_cb_translate(0x15080000, 96,
+                                        va - 0x20000000ULL, pa);
+    }
+    return false;
 }
 
 static bool sm8250_gpu_read32(uint64_t va, uint32_t *val)
