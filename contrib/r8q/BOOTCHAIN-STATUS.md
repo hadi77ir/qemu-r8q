@@ -4136,3 +4136,15 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     still 0, pullup/runstop never hit.  Next:
     create-devices/channel-start evidence, EE event
     delivery, QMI; DWC3 UIC_INT/opcode; camera.
+127. Run163-166 EE event gate.
+    AMSS ee=2 status=1 notify 0xb each run, createdev
+    never hit, no CHDB writes, esoc cycles to
+    external_modem panic.  EE IRQ alone (40a7ceab7b)
+    and EE event TRE on ER0 (c6d6c73803) both
+    insufficient; event-ring drop report (7e7ac6aceb)
+    shows post_event succeeds, ctxt DMA reachable.
+    Event type/code encoding unverified (EVT_EE 0x22
+    guess) or mission state set elsewhere.
+    mhi_pm_st_worker create-devices gated on pm state
+    2; next BP mhi_tryset_pm_state.  QMI/adb/camera
+    still absent, pullup/runstop never hit.
