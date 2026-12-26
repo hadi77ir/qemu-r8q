@@ -3642,6 +3642,94 @@ static void test_mhi_modem_chardev(void)
     qtest_end();
 }
 
+/*
+ * Apps-SMMU IOVA DMA (run171): ECABAP/ring addresses are
+ * IOVAs in the 0x20000000 aperture; the walk must use the
+ * guest-programmed CB page tables.  CB5 (arbitrary index:
+ * discovery is content-driven), T0SZ=32, one L2 block
+ * descriptor mapping IOVA 0x20000000/2M -> SCRATCH.
+ */
+static void test_mhi_apps_smmu_dma(void)
+{
+    const uint64_t bar = 0x64300000;
+    const uint64_t cb = 0x15080000 + 5 * 0x1000;
+    const uint64_t table = SCRATCH + 0x20000;
+    const uint64_t ecabap_pa = SCRATCH + 0x4000;
+    const uint64_t ering_pa = SCRATCH + 0x10000;
+    const uint64_t ecabap_iova = 0x20004000;
+    const uint64_t ering_iova = 0x20010000;
+
+    qtest_start("-machine r8q,quirks=pcie2-sdx55-mhi/apps-smmu-mhi-dma "
+                "-m 512M -smp 2 -display none");
+    writel(0x01c10000 + 0x1b0, BIT(8)); /* LTSSM_EN */
+    writel(0x64100010, (uint32_t)bar);
+    writel(0x64100004, 0x6);
+    g_assert_cmphex(readl(bar), ==, 0xf00);
+
+    /* Page table + CB regs; SCTLR.M still clear. */
+    writeq(table + 0x100 * 8, SCRATCH | 1); /* L2 block, valid */
+    writel(cb + 0x20, (uint32_t)table);     /* TTBR0 */
+    writel(cb + 0x24, (uint32_t)(table >> 32));
+    writel(cb + 0x30, 32);                  /* TCR T0SZ=32, 4K */
+
+    mhi_ctxt(ecabap_pa, 0, 0, ering_iova);
+    writel(ecabap_pa + 36, (uint32_t)(ering_iova + 0xff0));
+    writel(ecabap_pa + 40, 0);
+    writel(bar + 0x58, 0x20000000); /* CCABAP IOVA (unused here) */
+    writel(bar + 0x5c, 0);
+    writel(bar + 0x60, (uint32_t)ecabap_iova);
+    writel(bar + 0x64, 0);
+    writel(bar + 0x68, 0x20008000); /* CRCBAP IOVA */
+    writel(bar + 0x6c, 0);
+
+    /* Negative: no enabled CB maps the IOVA, no event. */
+    writel(bar + 0x38, 2 << 8); /* M0 */
+    g_assert_cmphex(readl(ering_pa + 12), ==, 0);
+    g_assert_cmphex(readl(ecabap_pa + 28), ==,
+                    (uint32_t)ering_iova);
+
+    /* Enable CB5: M0 state + EE events land at the PA ring,
+     * ctxt_rp advances in IOVA space, wp untouched. */
+    writel(cb + 0x00, 1); /* SCTLR.M */
+    writel(bar + 0x38, 2 << 8);
+    g_assert_cmphex((readl(ering_pa + 12) >> 16) & 0xff, ==, 0x20);
+    g_assert_cmphex(readl(ering_pa + 8) >> 24, ==, 2);
+    g_assert_cmphex((readl(ering_pa + 16 + 12) >> 16) & 0xff,
+                    ==, 0x40);
+    g_assert_cmphex(readl(ecabap_pa + 28), ==,
+                    (uint32_t)(ering_iova + 32));
+    g_assert_cmphex(readl(ecabap_pa + 36), ==,
+                    (uint32_t)(ering_iova + 0xff0));
+
+    /*
+     * MSI doorbell IOVA 0x20000040 maps (same block) to
+     * SCRATCH+0x40: the M0 event MSI (msivec 0) writes
+     * data 0x360 there.  Program MSI cap then re-enter M0.
+     */
+    writel(ecabap_pa + 8, 0); /* msivec */
+    writel(0x64100044, 0x20000040);
+    writel(0x64100048, 0);
+    writel(0x6410004c, 0x360);
+    writel(0x64100040, 0xdb6005);
+    writel(bar + 0x38, 2 << 8);
+    g_assert_cmphex(readl(SCRATCH + 0x40), ==, 0x360);
+
+    /*
+     * SETSPI doorbell: IOVA 0x20200040 -> GICD+0x40 via
+     * L2 table + L3 page; data 864 pends INTID 864
+     * (edge-configured, enabled).  GICD_ISPENDR27 bit0.
+     */
+    writeq(table + 0x101 * 8, (SCRATCH + 0x21000) | 3);
+    writeq(SCRATCH + 0x21000, 0x17a00000 | 0x403);
+    writel(0x17a00000, 0x12);        /* GICD_CTLR ARE+Grp1NS */
+    writel(0x17a00cd8, 2);           /* ICFGR54: INTID864 edge */
+    writel(0x17a0016c, 1);           /* ISENABLER27 bit0 */
+    writel(0x64100044, 0x20200040);
+    writel(bar + 0x38, 2 << 8);
+    g_assert_cmpuint(readl(0x17a0026c) & 1, ==, 1);
+    qtest_end();
+}
+
 /* GENI I2C SE 0x980000 + MAX77705 VBUS/extcon surface. */
 #define GENI_BASE        0x00980000ULL
 #define GENI_STATUS      0x040
@@ -4265,6 +4353,7 @@ int main(int argc, char **argv)
                    test_dwc3_virtual_host);
     qtest_add_func("/r8q/pcie2-sdx55-mhi", test_pcie2_sdx55_mhi);
     qtest_add_func("/r8q/mhi-modem-chardev", test_mhi_modem_chardev);
+    qtest_add_func("/r8q/mhi-apps-smmu-dma", test_mhi_apps_smmu_dma);
     qtest_add_func("/r8q/cam-cci-tlmm", test_cam_cci_tlmm);
     qtest_add_func("/r8q/esoc-sdx55-handshake",
                    test_esoc_sdx55_handshake);

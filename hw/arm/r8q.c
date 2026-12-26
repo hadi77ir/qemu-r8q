@@ -203,6 +203,13 @@ static const QuirkInfo r8q_quirks[] = {
       "state) behind PCIe/MHI/QMI; QEMU AP-side only, "
       "absent peer = absent modem; full simulation only, "
       "no stock modem firmware execution; opt-in, no preset" },
+    { "apps-smmu-mhi-dma", "soc:sm8250", "pcie-mhi",
+      "PCIe2/MHI DMA and MSI addresses are IOVAs behind "
+      "the apps SMMU (0x15000000): walk guest-programmed "
+      "CB page tables (aperture 0x15080000) per page and "
+      "deliver MSI doorbell writes to the MBI SPI alias "
+      "range; run171 ECABAP/MSI IOVAs faulted unmapped "
+      "without it; opt-in only, in no preset" },
     { "pdc-gpio-wake", "soc:sm8250", "pdc",
       "Wake-GPIO IRQ delivery for mdm2ap errfatal/status: "
       "DT irqdomain-map pin1->PDC84, pin3->PDC82, "

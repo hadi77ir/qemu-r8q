@@ -33,6 +33,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/arm/sm8250-mhi.h"
+#include "hw/arm/sm8250.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
@@ -42,6 +43,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qjson.h"
 #include "qobject/qobject.h"
+#include "qemu/error-report.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "system/address-spaces.h"
@@ -201,6 +203,9 @@ static void update_irq(Sm8250MhiState *s)
     qemu_set_irq(s->irq, pending);
 }
 
+static bool mhi_translate(Sm8250MhiState *s, uint64_t addr,
+                          hwaddr *pa);
+
 static void msi_send(Sm8250MhiState *s, uint32_t vector)
 {
     uint32_t ctrl = s->ep_cfg[0x40 / 4] >> 16; /* MSI cap at 0x40 */
@@ -210,6 +215,7 @@ static void msi_send(Sm8250MhiState *s, uint32_t vector)
     uint32_t out = (data & ~0x1fu) | (vector & 0x1fu);
     MemTxResult res = MEMTX_ERROR;
     const char *why = "sent";
+    hwaddr pa = addr;
 
     if (!(ctrl & 1)) { /* MSI enable */
         why = "disabled";
@@ -217,9 +223,33 @@ static void msi_send(Sm8250MhiState *s, uint32_t vector)
         why = "link-down";
     } else if (!addr) {
         why = "addr0";
+    } else if (!mhi_translate(s, addr, &pa)) {
+        why = "untranslated";
+    } else if (s->smmu_translate &&
+               pa == SM8250_GIC_DIST_BASE + 0x40) {
+        /*
+         * GICD_SETSPI_NSR (distributor +0x40): the stock
+         * guest programs MSI addr IOVA 0x20000040, data
+         * 0x360 (run171) -- the MBI doorbell page mapped
+         * into the endpoint domain, data = INTID.  QEMU's
+         * GICv3 has MBIS=0 and drops SETSPI writes, so
+         * pend the SPI line directly (edge pulse; the
+         * guest configures these INTIDs edge-triggered).
+         * INTIDs 864..895 wire to mbi-spi[0..31].
+         */
+        uint32_t intid = out & 0x1fff;
+
+        if (intid >= 864 && intid < 896 && s->mbi_irq[intid - 864]) {
+            qemu_set_irq(s->mbi_irq[intid - 864], 1);
+            qemu_set_irq(s->mbi_irq[intid - 864], 0);
+            res = MEMTX_OK;
+            why = "setspi";
+        } else {
+            why = "setspi-range";
+        }
     } else {
         /* Multiple-message: low data bits carry the vector. */
-        address_space_stl_le(&address_space_memory, addr, out,
+        address_space_stl_le(&address_space_memory, pa, out,
                              MEMTXATTRS_UNSPECIFIED, &res);
         if (res != MEMTX_OK) {
             why = "write-error";
@@ -227,8 +257,9 @@ static void msi_send(Sm8250MhiState *s, uint32_t vector)
     }
     if (trace_event_budget(s)) {
         error_report("sm8250-mhi: msi %s ctrl=0x%x addr=0x%" PRIx64
-                     " data=0x%x out=0x%x vec=%u link=%d res=%d",
-                     why, ctrl, addr, data, out, vector,
+                     " pa=0x%" HWADDR_PRIx " data=0x%x out=0x%x"
+                     " vec=%u link=%d res=%d",
+                     why, ctrl, addr, pa, data, out, vector,
                      s->link_up, res);
     }
 }
@@ -241,6 +272,68 @@ static void raise_event_irq(Sm8250MhiState *s, uint32_t er, uint32_t vec)
 
 /* ---- guest RAM helpers ---- */
 
+/*
+ * With smmu-translate the guest DMA addresses are IOVAs
+ * behind the apps SMMU (run171: ECABAP 0x20004000, MSI
+ * 0x20000040; the unmapped aperture faulted every context
+ * read and MSI write).  Translate per 4 KiB page through
+ * the guest-programmed CB page tables; an address already
+ * in DRAM that no CB maps is used identity (bypass/qtest
+ * shape, as the GPU CP walk).  Untranslatable IOVAs fail
+ * truthfully, never guessed.
+ */
+static bool mhi_translate(Sm8250MhiState *s, uint64_t addr,
+                          hwaddr *pa)
+{
+    if (!s->smmu_translate) {
+        *pa = addr;
+        return true;
+    }
+    if (sm8250_apps_smmu_translate(addr, pa)) {
+        return true;
+    }
+    if (addr >= SM8250_DRAM_BASE &&
+        addr < SM8250_DRAM_BASE + SM8250_DRAM_SIZE_MAX) {
+        *pa = addr;
+        return true;
+    }
+    return false;
+}
+
+static bool mhi_dma_rw(Sm8250MhiState *s, uint64_t addr, void *buf,
+                       uint32_t len, bool write)
+{
+    uint8_t *p = buf;
+
+    while (len) {
+        hwaddr pa;
+        uint32_t chunk = MIN(len, 0x1000 - (uint32_t)(addr & 0xfff));
+        MemTxResult res;
+
+        if (!mhi_translate(s, addr, &pa)) {
+            if (trace_event_budget(s)) {
+                error_report("sm8250-mhi: dma %s iova=0x%" PRIx64
+                             " untranslated", write ? "wr" : "rd",
+                             addr);
+            }
+            return false;
+        }
+        res = write ? address_space_write(&address_space_memory, pa,
+                                          MEMTXATTRS_UNSPECIFIED,
+                                          p, chunk)
+                    : address_space_read(&address_space_memory, pa,
+                                         MEMTXATTRS_UNSPECIFIED,
+                                         p, chunk);
+        if (res != MEMTX_OK) {
+            return false;
+        }
+        addr += chunk;
+        p += chunk;
+        len -= chunk;
+    }
+    return true;
+}
+
 static bool dma_read(Sm8250MhiState *s, uint64_t addr, void *buf,
                      uint32_t len)
 {
@@ -252,8 +345,7 @@ static bool dma_read(Sm8250MhiState *s, uint64_t addr, void *buf,
                       "MHICTRLBASE/LIMIT\n", addr, len);
         return false;
     }
-    return address_space_read(&address_space_memory, addr,
-                              MEMTXATTRS_UNSPECIFIED, buf, len) == MEMTX_OK;
+    return mhi_dma_rw(s, addr, buf, len, false);
 }
 
 static bool dma_write(Sm8250MhiState *s, uint64_t addr, const void *buf,
@@ -267,20 +359,19 @@ static bool dma_write(Sm8250MhiState *s, uint64_t addr, const void *buf,
                       "MHICTRLBASE/LIMIT\n", addr, len);
         return false;
     }
-    return address_space_write(&address_space_memory, addr,
-                               MEMTXATTRS_UNSPECIFIED, buf, len) == MEMTX_OK;
+    return mhi_dma_rw(s, addr, (void *)buf, len, true);
 }
 
-static bool data_read(uint64_t addr, void *buf, uint32_t len)
+static bool data_read(Sm8250MhiState *s, uint64_t addr, void *buf,
+                      uint32_t len)
 {
-    return address_space_read(&address_space_memory, addr,
-                              MEMTXATTRS_UNSPECIFIED, buf, len) == MEMTX_OK;
+    return mhi_dma_rw(s, addr, buf, len, false);
 }
 
-static bool data_write(uint64_t addr, const void *buf, uint32_t len)
+static bool data_write(Sm8250MhiState *s, uint64_t addr,
+                       const void *buf, uint32_t len)
 {
-    return address_space_write(&address_space_memory, addr,
-                               MEMTXATTRS_UNSPECIFIED, buf, len) == MEMTX_OK;
+    return mhi_dma_rw(s, addr, (void *)buf, len, true);
 }
 
 typedef struct {
@@ -581,7 +672,7 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
                 break; /* no payload yet: leave TRE posted */
             }
             n = MIN(len, q->len);
-            if (!data_write(ptr, q->data, n)) {
+            if (!data_write(s, ptr, q->data, n)) {
                 break;
             }
             g_byte_array_remove_range(q, 0, n);
@@ -597,7 +688,7 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
             int ret = 0;
             uint32_t code;
 
-            if (len && !data_read(ptr, buf, len)) {
+            if (len && !data_read(s, ptr, buf, len)) {
                 break;
             }
             s->in_xfer = true;
@@ -1809,6 +1900,7 @@ static void sm8250_mhi_realize(DeviceState *dev, Error **errp)
                              "mdm2ap-errfatal", 1);
     qdev_init_gpio_out_named(dev, &s->mdm2ap_wake_irq,
                              "mdm2ap-wake", 1);
+    qdev_init_gpio_out_named(dev, s->mbi_irq, "mbi-spi", 32);
     s->esoc_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
                                  esoc_timer_cb, s);
     s->modem_wake_n = true;
@@ -1972,6 +2064,8 @@ static const Property sm8250_mhi_properties[] = {
                      esoc_handshake, false),
     DEFINE_PROP_BOOL("external-modem", Sm8250MhiState,
                      external_modem, false),
+    DEFINE_PROP_BOOL("smmu-translate", Sm8250MhiState,
+                     smmu_translate, false),
     DEFINE_PROP_BOOL("auto-link", Sm8250MhiState, auto_link, false),
     DEFINE_PROP_BOOL("loopback", Sm8250MhiState, loopback, true),
     DEFINE_PROP_UINT32("exec-env", Sm8250MhiState, exec_env,

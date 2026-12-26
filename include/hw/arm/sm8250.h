@@ -148,4 +148,14 @@ struct Sm8250State {
 bool sm8250_warm_reset_pending(void);
 void sm8250_restore_retained(void);
 
+/*
+ * Apps SMMU (0x15000000, SMMUv2) stage-1 translation for a
+ * device DMA address: walk the page tables the guest
+ * programmed into whichever enabled context bank
+ * (aperture 0x15080000, 96 CBs) maps @va.  Returns the
+ * physical address (DRAM or MMIO doorbell) or false when no
+ * CB maps it; never guesses an identity mapping.
+ */
+bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa);
+
 #endif /* HW_ARM_SM8250_H */

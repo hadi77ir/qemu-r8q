@@ -132,10 +132,12 @@ struct Sm8250MhiState {
     qemu_irq mdm2ap_status_irq;   /* gpio out "mdm2ap-status" */
     qemu_irq mdm2ap_errfatal_irq; /* gpio out "mdm2ap-errfatal" */
     qemu_irq mdm2ap_wake_irq;     /* gpio out "mdm2ap-wake" */
+    qemu_irq mbi_irq[32];         /* gpio out "mbi-spi" */
 
     /* Properties. */
     bool esoc_handshake;   /* ap2mdm/mdm2ap GPIO power sequence */
     bool external_modem;   /* SDX55 state owned by peer process */
+    bool smmu_translate;   /* DMA/MSI addrs are apps-SMMU IOVAs */
     bool auto_link;        /* preset LTSSM_EN at reset */
     bool loopback;         /* no handler: chan -> chan^1 queue */
     uint32_t exec_env;     /* initial BHI EXECENV */

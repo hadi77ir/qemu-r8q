@@ -3724,8 +3724,8 @@ static void sm8250_gmu_hfi_process(Sm8250AckState *s)
 #define SM8250_GPU_INT_MASK     0x00e0
 #define SM8250_GPU_INT_STATUS   0x0804
 
-static bool sm8250_gpu_walk(uint64_t ttbr, uint32_t tcr,
-                            uint64_t va, hwaddr *pa)
+static bool sm8250_smmu_walk(uint64_t ttbr, uint32_t tcr,
+                             uint64_t va, hwaddr *pa)
 {
     int t0sz = tcr & 0x3f;
     int shift;
@@ -3755,8 +3755,8 @@ static bool sm8250_gpu_walk(uint64_t ttbr, uint32_t tcr,
             *pa = (desc & 0x0000fffffffff000ULL) | (va & 0xfff);
             return true;
         }
-        if (!(desc & 2)) { /* block descriptor */
-            uint64_t mask = (1ULL << (shift + 9)) - 1;
+        if (!(desc & 2)) { /* block descriptor: 2^shift bytes */
+            uint64_t mask = (1ULL << shift) - 1;
 
             *pa = (desc & 0x0000fffffffff000ULL & ~mask) |
                   (va & mask);
@@ -3766,29 +3766,51 @@ static bool sm8250_gpu_walk(uint64_t ttbr, uint32_t tcr,
     }
 }
 
+/*
+ * Scan the enabled context banks at @cb_base (SMMUv2 CB
+ * layout, arm-smmu-regs.h: SCTLR +0x00, TTBR0 +0x20,
+ * TCR/TTBCR +0x30) for one whose guest-programmed page
+ * tables map @va.  Content-driven: the stream-to-CB
+ * assignment is the guest's (SMR/S2CR), so no CB index is
+ * assumed.  Translation only: descriptor valid/type bits
+ * are honoured, permissions/AF are not enforced and no
+ * fault is raised (labelled; the ack SMMU has no fault
+ * IRQ wiring yet).
+ */
+static bool sm8250_smmu_cb_translate(hwaddr cb_base, int num_cb,
+                                     uint64_t va, hwaddr *pa)
+{
+    int cb;
+
+    for (cb = 0; cb < num_cb; cb++) {
+        hwaddr base = cb_base + cb * 0x1000;
+        uint32_t lo, hi, tcr, sctlr;
+        uint64_t ttbr;
+
+        physical_memory_read(base, &sctlr, 4);
+        if (!(sctlr & 1)) { /* CB SCTLR.M */
+            continue;
+        }
+        physical_memory_read(base + 0x20, &lo, 4);
+        physical_memory_read(base + 0x24, &hi, 4);
+        physical_memory_read(base + 0x30, &tcr, 4);
+        ttbr = lo | ((uint64_t)hi << 32);
+        if (sm8250_smmu_walk(ttbr, tcr, va, pa)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool sm8250_gpu_translate(uint64_t va, hwaddr *pa)
 {
     static const hwaddr cb_bases[] = { 0x03da8000, 0x03da4000 };
-    int i, cb;
+    int i;
 
     for (i = 0; i < ARRAY_SIZE(cb_bases); i++) {
-        for (cb = 0; cb < 8; cb++) {
-            hwaddr base = cb_bases[i] + cb * 0x1000;
-            uint32_t lo, hi, tcr, sctlr;
-            uint64_t ttbr;
-
-            physical_memory_read(base, &sctlr, 4);
-            if (!(sctlr & 1)) { /* CB SCTLR.M */
-                continue;
-            }
-            physical_memory_read(base + 0x20, &lo, 4);
-            physical_memory_read(base + 0x24, &hi, 4);
-            physical_memory_read(base + 0x30, &tcr, 4);
-            ttbr = lo | ((uint64_t)hi << 32);
-            if (sm8250_gpu_walk(ttbr, tcr, va, pa) &&
-                *pa >= 0x80000000ULL && *pa < 0x280000000ULL) {
-                return true;
-            }
+        if (sm8250_smmu_cb_translate(cb_bases[i], 8, va, pa) &&
+            *pa >= 0x80000000ULL && *pa < 0x280000000ULL) {
+            return true;
         }
     }
     if (va >= 0x80000000ULL && va < 0x280000000ULL) {
@@ -3796,6 +3818,19 @@ static bool sm8250_gpu_translate(uint64_t va, hwaddr *pa)
         return true;
     }
     return false;
+}
+
+/*
+ * Apps SMMU CB aperture: base 0x15000000 + reg_size/2
+ * (arm-smmu.c cb_base, IDR1 NUMPAGENDXB 6), 96 CBs.
+ * Run171: PCIe2/MHI DMA and MSI addresses are IOVAs in
+ * the 0x20000000 aperture, so without this walk every
+ * context read and MSI write faulted unmapped and the
+ * guest never consumed M0/EE events.
+ */
+bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
+{
+    return sm8250_smmu_cb_translate(0x15080000, 96, va, pa);
 }
 
 static bool sm8250_gpu_read32(uint64_t va, uint32_t *val)
@@ -7684,6 +7719,8 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
             qdev_prop_set_bit(mhi, "esoc-handshake", esoc);
             qdev_prop_set_bit(mhi, "external-modem",
                               quirks_enabled("sdx55-external-sim"));
+            qdev_prop_set_bit(mhi, "smmu-translate",
+                              quirks_enabled("apps-smmu-mhi-dma"));
             sysbus_realize_and_unref(SYS_BUS_DEVICE(mhi),
                                      &error_fatal);
             sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
@@ -7694,6 +7731,15 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                 SM8250_MHI_MMIO_CONFIG, SM8250_PCIE2_CONFIG_BASE, 1);
             sysbus_mmio_map_overlap(SYS_BUS_DEVICE(mhi),
                 SM8250_MHI_MMIO_MEM, SM8250_PCIE2_MEM_BASE, 1);
+            /* MBI SETSPI INTIDs 864-895 = SPIs 832-863. */
+            {
+                int j;
+
+                for (j = 0; j < 32; j++) {
+                    qdev_connect_gpio_out_named(mhi, "mbi-spi", j,
+                                                s->spi[832 + j]);
+                }
+            }
         }
         if (quirks_enabled("cam-cci-tlmm")) {
             DeviceState *cci0 = qdev_new(TYPE_SM8250_CCI);
