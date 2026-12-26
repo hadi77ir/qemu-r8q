@@ -4131,6 +4131,9 @@ static void test_sdx55_external_sim(void)
         g_usleep(10000);
     }
     g_assert_cmphex(readl(0x64100000), ==, 0x030617cb);
+    /* MSI cap MMC=5: stock probe allocs 18 vectors
+     * (run155 -ENOSPC at MMC=4/16). */
+    g_assert_cmphex(readl(0x64100040), ==, 0x008a6005);
     g_assert_cmpuint(tlmm_io(3) & 1, ==, 0);
     /* BHI descriptor: pending until peer acks, never instant. */
     writel(0x64100010, 0x64300000);

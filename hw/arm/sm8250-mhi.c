@@ -200,7 +200,7 @@ static void msi_send(Sm8250MhiState *s, uint32_t vector)
         return;
     }
     /* Multiple-message: low data bits carry the vector. */
-    data = (data & ~0xfu) | (vector & 0xfu);
+    data = (data & ~0x1fu) | (vector & 0x1fu);
     address_space_stl_le(&address_space_memory, addr, data,
                          MEMTXATTRS_UNSPECIFIED, NULL);
 }
@@ -1278,8 +1278,13 @@ static void ep_cfg_reset(Sm8250MhiState *s)
     s->ep_cfg[0x34 / 4] = 0x40;              /* cap pointer */
     s->ep_cfg[0x3c / 4] = 1u << 8;           /* interrupt pin INTA */
     /* MSI cap 0x40 -> PM 0x60 -> PCIe 0x70. */
-    s->ep_cfg[0x40 / 4] = (0x0088u << 16) | (0x60u << 8) | 0x05;
-    /* ctrl: 64-bit capable, MMC=4 (16 vectors, UNVERIFIED) */
+    s->ep_cfg[0x40 / 4] = (0x008au << 16) | (0x60u << 8) | 0x05;
+    /*
+     * ctrl: 64-bit capable, MMC=5 (32 vectors).  Run155:
+     * stock mhi_pci_probe alloc_irq_vectors min=max=18
+     * returned -ENOSPC with MMC=4 (16), probe cleanup
+     * before power_up; real endpoint must offer >=18.
+     */
     s->ep_cfg[0x60 / 4] = (0x70u << 8) | 0x01; /* PM cap */
     s->ep_cfg[0x70 / 4] = (0x10u) | (0u << 8) | (1u << 16);
     s->ep_cfg[0x74 / 4] = 0;                 /* PCIe cap: endpoint */

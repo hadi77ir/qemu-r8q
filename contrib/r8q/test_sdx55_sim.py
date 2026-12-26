@@ -40,8 +40,12 @@ def boot_to_amss(sim):
     ctl(sim, {"type": "ap2mdm_status", "level": True})
     ctl(sim, {"type": "tick", "virtual_ms": 50})     # pbl -> sbl
     ctl(sim, {"type": "bhi_image", "addr": 0x80000000,
+              "size": 1234, "seq": 6})
+    out = ctl(sim, {"type": "tick", "virtual_ms": 150})
+    assert out[-1]["ee"] == 1  # SBL after first descriptor
+    ctl(sim, {"type": "bhi_image", "addr": 0x80000000,
               "size": 1234, "seq": 7})
-    return ctl(sim, {"type": "tick", "virtual_ms": 150})
+    return ctl(sim, {"type": "tick", "virtual_ms": 250})
 
 
 class TestSdx55(unittest.TestCase):

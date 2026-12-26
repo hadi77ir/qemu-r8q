@@ -69,7 +69,12 @@ import time
 
 CONTROL_CHAN = 255
 FRAME_MAX = 1 << 20
-EE = {"off": 0, "pbl": 0, "sbl": 1, "fw_load": 1, "amss": 2,
+# EE presented to host: endpoint-up awaiting firmware is
+# PBL (0); stock mhi_async_power_up rejects EE=SBL (1)
+# with -EIO (run154/155 disassembly), accepting
+# PBL/AMSS/PASS-THRU/EDL.  First BHI descriptor ack
+# advances EE to SBL, second to AMSS.
+EE = {"off": 0, "pbl": 0, "sbl": 0, "fw_load": 1, "amss": 2,
       "rddm": 3, "error": 3}
 MHI_STATES = ("reset", "ready", "m0", "m1", "m2", "m3")
 
@@ -123,6 +128,7 @@ class Sdx55:
         self.errfatal = False
         self.bhi = None          # {addr,size,seq} while loading
         self.bhi_ack = None      # last acked seq
+        self.ee_stage = 0        # 0 PBL, 1 SBL, 2 AMSS
         self.deadline = None     # (virtual_ms, next_boot)
         self.modem = None        # qmi.Modem, born at amss
         self.wake_epoch = None   # virtual_ms WAKE# first fell
@@ -158,7 +164,9 @@ class Sdx55:
     def state(self):
         return {
             "type": "state", "power": self.power, "boot": self.boot,
-            "link": self.link, "mhi": self.mhi, "ee": EE[self.boot],
+            "link": self.link, "mhi": self.mhi,
+            "ee": self.ee_stage if self.boot in
+            ("sbl", "fw_load", "amss") else EE[self.boot],
             "mdm2ap_status": self.mdm2ap_status,
             "mdm2ap_errfatal": self.errfatal,
             "wake_n": self.wake_n,
@@ -209,12 +217,14 @@ class Sdx55:
         if next_boot == "sbl" and self.boot_to_amss:
             self._schedule(self.sbl_ms, "amss", base_ms=when_ms)
         elif next_boot == "amss":
+            self.ee_stage = 2
             self.modem = qmi.Modem(
                 inject_incoming=self.inject_incoming)
             if self.mhi == "reset":
                 self.mhi = "ready"
         elif next_boot == "fw_load":
-            self._schedule(self.fw_ms, "amss")
+            self._schedule(self.fw_ms,
+                           "amss" if self.ee_stage else "sbl")
             # bhi_ack emitted when fw_load completes, below.
 
     def _tick(self, virtual_ms):
@@ -225,9 +235,10 @@ class Sdx55:
         self.virtual_ms = virtual_ms
         while self.deadline and self.deadline[0] <= virtual_ms:
             when, next_boot = self.deadline
-            if next_boot == "amss" and self.boot == "fw_load":
+            if self.boot == "fw_load" and next_boot in ("sbl", "amss"):
                 self.bhi_ack = self.bhi["seq"] if self.bhi else None
                 self.bhi = None
+                self.ee_stage = 2 if next_boot == "amss" else 1
             self._advance(next_boot, when)
             out += self._report()
         if self.wake_n == 0 and self.link == "down" and \
@@ -279,7 +290,8 @@ class Sdx55:
                         "seq": int(obj.get("seq", 0))}
             self.counters["bhi_images"] += 1
             self.boot = "fw_load"
-            self._schedule(self.fw_ms, "amss")
+            self._schedule(self.fw_ms,
+                           "amss" if self.ee_stage else "sbl")
             return self._report()
         elif kind == "mhi_state":
             want = obj["state"]
