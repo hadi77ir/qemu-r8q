@@ -4275,3 +4275,19 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     unreachable banner timeout; retry 5/10/15/30.
     Next on return: sync, container qtest, long run
     past boot_completed pullup/QMI/camera (run200).
+133. Run200 long run with stage132 fix, container back.
+    Power returned by 2026-12-27 02:01 Tehran probe
+    (retries 5/10/15/30 then 30-min stages from 13:23).
+    Run200 cap2100 past-boot400, CPUs 10,11, load ~13
+    (ternarization sharing): netdevcb 0 hits, no
+    null+0x80 panic; START chans 4/5/18/8/19/20/9/21/
+    26/27/100/101/104/109/110 all CC on ER0, mission
+    x6 createdev x6.  Then external-modem panic guest
+    t~148 notify 9, modem boot=off, cap end guest
+    t=148.1: no boot_completed (retry ~208 unreached),
+    pullup/runstop 0, usb-peer no pullup truthful,
+    QMI frames 0 (sim qmi-out 14 never STARTed; QMI
+    chan identity still unproven), camera capture
+    unexercised (cameraserver alive).  Next: QMI chan
+    from DT/source (IP_CTRL 18/19 vs IPCR 20/21),
+    modem power-cycle cause, then rerun long.
