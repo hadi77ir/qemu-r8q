@@ -3577,7 +3577,15 @@ static void test_mhi_modem_chardev(void)
     writel(bar + 0x64, (uint32_t)(ecabap >> 32));
     writel(bar + 0x68, (uint32_t)crcbap);
     writel(bar + 0x6c, (uint32_t)(crcbap >> 32));
+    /* MSI cap: ER0 msivec=3, addr in RAM, data 0x360,
+     * ctrl enable+MME=5 (run169 guest: 0xdb/0x20000040/0x360). */
+    writel(ecabap + 8, 3); /* w2 = msivec */
+    writel(0x64100044, (uint32_t)(SCRATCH + 0x16000));
+    writel(0x64100048, (uint32_t)((SCRATCH + 0x16000) >> 32));
+    writel(0x6410004c, 0x360);
+    writel(0x64100040, 0xdb6005);
     writel(bar + 0x38, 2 << 8); /* MHICTRL -> M0 */
+    g_assert_cmphex(readl(SCRATCH + 0x16000), ==, 0x363);
     g_assert_cmpuint((readl(bar + 0x48) >> 8) & 0xff, ==, 2);
     /* ER0[0]: STATE_CHANGE (0x20), code = M0 state (2).
      * Mainline common.h mhi_pkt_type; EE is 0x40, TX 0x22,

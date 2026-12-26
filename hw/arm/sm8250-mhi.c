@@ -158,6 +158,18 @@ static void trace_write(Sm8250MhiState *s, const char *what,
                  what, off, val, s->link_up, s->ee, s->mhi_state);
 }
 
+/* Bounded MSI/event trace (run170): ctrlev never hit after
+ * M0+AMSS, and both post gates skip silently when the ER0
+ * ctxt DMA read fails.  Shares the write-trace budget. */
+static bool trace_event_budget(Sm8250MhiState *s)
+{
+    if (s->trace_writes >= 2000) {
+        return false;
+    }
+    s->trace_writes++;
+    return true;
+}
+
 static bool link_up(Sm8250MhiState *s)
 {
     if (s->external_modem) {
@@ -192,21 +204,33 @@ static void update_irq(Sm8250MhiState *s)
 static void msi_send(Sm8250MhiState *s, uint32_t vector)
 {
     uint32_t ctrl = s->ep_cfg[0x40 / 4] >> 16; /* MSI cap at 0x40 */
-    uint64_t addr;
-    uint32_t data;
+    uint64_t addr = ((uint64_t)s->ep_cfg[0x48 / 4] << 32) |
+                    s->ep_cfg[0x44 / 4];
+    uint32_t data = s->ep_cfg[0x4c / 4];
+    uint32_t out = (data & ~0x1fu) | (vector & 0x1fu);
+    MemTxResult res = MEMTX_ERROR;
+    const char *why = "sent";
 
-    if (!(ctrl & 1) || !s->link_up) { /* MSI enable */
-        return;
+    if (!(ctrl & 1)) { /* MSI enable */
+        why = "disabled";
+    } else if (!s->link_up) {
+        why = "link-down";
+    } else if (!addr) {
+        why = "addr0";
+    } else {
+        /* Multiple-message: low data bits carry the vector. */
+        address_space_stl_le(&address_space_memory, addr, out,
+                             MEMTXATTRS_UNSPECIFIED, &res);
+        if (res != MEMTX_OK) {
+            why = "write-error";
+        }
     }
-    addr = ((uint64_t)s->ep_cfg[0x48 / 4] << 32) | s->ep_cfg[0x44 / 4];
-    data = s->ep_cfg[0x4c / 4];
-    if (!addr) {
-        return;
+    if (trace_event_budget(s)) {
+        error_report("sm8250-mhi: msi %s ctrl=0x%x addr=0x%" PRIx64
+                     " data=0x%x out=0x%x vec=%u link=%d res=%d",
+                     why, ctrl, addr, data, out, vector,
+                     s->link_up, res);
     }
-    /* Multiple-message: low data bits carry the vector. */
-    data = (data & ~0x1fu) | (vector & 0x1fu);
-    address_space_stl_le(&address_space_memory, addr, data,
-                         MEMTXATTRS_UNSPECIFIED, NULL);
 }
 
 static void raise_event_irq(Sm8250MhiState *s, uint32_t er, uint32_t vec)
@@ -320,11 +344,12 @@ static void post_event(Sm8250MhiState *s, uint32_t er, uint64_t ptr,
 
     if (er >= s->num_er || !ctxt_read(s, s->ecabap, er, &c) ||
         !ring_ptr_valid(&c, c.wp) || !ring_ptr_valid(&c, c.rp)) {
-        error_report("sm8250-mhi: event ring %u not programmed "
-                     "ecabap=0x%" PRIx64 " rbase=0x%" PRIx64
+        error_report("sm8250-mhi: post er=%u type=0x%x code=%u "
+                     "result=bad-ctxt ecabap=0x%" PRIx64
+                     " w0=0x%x w1=0x%x w2=0x%x rbase=0x%" PRIx64
                      " rlen=0x%" PRIx64 " rp=0x%" PRIx64
-                     " wp=0x%" PRIx64, er, s->ecabap, c.rbase,
-                     c.rlen, c.rp, c.wp);
+                     " wp=0x%" PRIx64, er, type, code, s->ecabap,
+                     c.w0, c.w1, c.w2, c.rbase, c.rlen, c.rp, c.wp);
         return;
     }
     /* Device is event producer: write at ctxt_rp, advance
@@ -342,10 +367,22 @@ static void post_event(Sm8250MhiState *s, uint32_t er, uint64_t ptr,
     stl_le_p(tre + 8, (code << 24) | (len & 0xffff));
     stl_le_p(tre + 12, (chan << 24) | (type << 16));
     if (!dma_write(s, c.rp, tre, TRE_SIZE)) {
+        error_report("sm8250-mhi: post er=%u type=0x%x code=%u "
+                     "result=dma-write-fail rp=0x%" PRIx64,
+                     er, type, code, c.rp);
         return;
     }
     ctxt_write_rp(s, s->ecabap, er, next);
     s->er_pending[er]++;
+    if (trace_event_budget(s)) {
+        error_report("sm8250-mhi: post er=%u type=0x%x code=%u "
+                     "result=posted ecabap=0x%" PRIx64
+                     " w0=0x%x w1=0x%x w2=0x%x rbase=0x%" PRIx64
+                     " rlen=0x%" PRIx64 " rp=0x%" PRIx64
+                     "->0x%" PRIx64 " wp=0x%" PRIx64,
+                     er, type, code, s->ecabap, c.w0, c.w1, c.w2,
+                     c.rbase, c.rlen, c.rp, next, c.wp);
+    }
     raise_event_irq(s, er, c.w2 /* msivec */);
 }
 
@@ -937,9 +974,22 @@ static void modem_control_apply(Sm8250MhiState *s,
                  * event (run164: IRQ alone, createdev
                  * never hit, esoc cycle). */
                 {
-                    Ctxt c;
+                    Ctxt c = { 0 };
+                    bool ok = ctxt_read(s, s->ecabap, 0, &c);
 
-                    if (ctxt_read(s, s->ecabap, 0, &c) && c.rbase) {
+                    if (trace_event_budget(s)) {
+                        error_report("sm8250-mhi: ee-gate ee=%u "
+                                     "ecabap=0x%" PRIx64 " ctxt_ok=%d"
+                                     " w0=0x%x w1=0x%x w2=0x%x"
+                                     " rbase=0x%" PRIx64
+                                     " rlen=0x%" PRIx64
+                                     " rp=0x%" PRIx64
+                                     " wp=0x%" PRIx64,
+                                     ee, s->ecabap, ok, c.w0, c.w1,
+                                     c.w2, c.rbase, c.rlen, c.rp,
+                                     c.wp);
+                    }
+                    if (ok && c.rbase) {
                         post_event(s, 0, 0, ee, 0, 0, EVT_EE);
                     } else {
                         raise_event_irq(s, 0, s->bhi_intvec);
@@ -1000,9 +1050,19 @@ static void mhi_set_state(Sm8250MhiState *s, uint32_t want)
          * READY is invalid there.  On M0, replay EE: an EE
          * change delivered before ER0/M0 was invisible and
          * mission mode is queued only from the EE event. */
-        Ctxt c;
+        Ctxt c = { 0 };
+        bool ok = ctxt_read(s, s->ecabap, 0, &c);
 
-        if (ctxt_read(s, s->ecabap, 0, &c) && c.rbase) {
+        if (trace_event_budget(s)) {
+            error_report("sm8250-mhi: state-gate want=%u ee=%u "
+                         "ecabap=0x%" PRIx64 " ctxt_ok=%d"
+                         " w0=0x%x w1=0x%x w2=0x%x"
+                         " rbase=0x%" PRIx64 " rlen=0x%" PRIx64
+                         " rp=0x%" PRIx64 " wp=0x%" PRIx64,
+                         want, s->ee, s->ecabap, ok, c.w0, c.w1,
+                         c.w2, c.rbase, c.rlen, c.rp, c.wp);
+        }
+        if (ok && c.rbase) {
             post_event(s, 0, 0, want, 0, 0, EVT_ST);
             if (want == MHI_M0 && s->ee == SM8250_MHI_EE_AMSS) {
                 post_event(s, 0, 0, s->ee, 0, 0, EVT_EE);
