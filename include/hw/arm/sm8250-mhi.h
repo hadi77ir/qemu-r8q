@@ -97,7 +97,7 @@ enum {
 
 #define SM8250_MHI_MAX_CHAN   128
 #define SM8250_MHI_MAX_ER     16
-#define SM8250_MHI_BAR_SIZE   0x1000ULL
+#define SM8250_MHI_BAR_SIZE   0x2000ULL
 
 /* MHI execution environments (enum mhi_ee_type order). */
 enum {
