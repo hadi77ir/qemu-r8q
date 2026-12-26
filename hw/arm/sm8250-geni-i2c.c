@@ -283,6 +283,20 @@ static void max77705_update_int(Sm8250GeniI2cState *s)
     }
 }
 
+/* INTSRC.USBC tracks pending nested UIC/CC/PD/VDM ints
+ * (Samsung guest never W1C-acks INTSRC; sub-ints are
+ * read-clear, so the source must drain with them). */
+static void max77705_sync_intsrc(Sm8250GeniI2cState *s)
+{
+    if (s->muic_regs[0x02] || s->muic_regs[0x03] ||
+        s->muic_regs[0x04] || s->muic_regs[0x05]) {
+        s->pmic_regs[MAX77705_INTSRC] |= MAX77705_SRC_IRQ_USBC;
+    } else {
+        s->pmic_regs[MAX77705_INTSRC] &= ~MAX77705_SRC_IRQ_USBC;
+    }
+    max77705_update_int(s);
+}
+
 static void max77705_muic_seed(Sm8250GeniI2cState *s);
 
 static void max77705_cable_attach(void *opaque, int n, int level)
@@ -298,17 +312,25 @@ static void max77705_cable_attach(void *opaque, int n, int level)
      * guest Type-C manager reads; no static VBUS claim. */
     s->vbus_present = attached;
     max77705_muic_seed(s);
-    s->pmic_regs[MAX77705_INTSRC] |=
-        MAX77705_SRC_IRQ_USBC |
-        (attached ? MAX77705_SRC_IRQ_CHG : 0);
+    /* Nested ints (Samsung max77705.h): UIC VBUSDetI|
+     * CHGTypI, CC CCPinStatI|CCIStatI|CCStatI, PD
+     * DataRole (attach only; detach DataRole unverified).
+     * Without these the irq thread bulk-reads zeros and
+     * ATTACH_UFP never fires (run167 cable_type=0). */
+    s->muic_regs[0x02] |= 0x22;
+    s->muic_regs[0x03] |= 0x0d;
     if (attached) {
-        s->pmic_regs[MAX77705_CHG_INT] |=
+        s->muic_regs[0x04] |= 0x20;
+        s->pmic_regs[MAX77705_INTSRC] |= MAX77705_SRC_IRQ_CHG;
+        s->chg_regs[MAX77705_CHG_INT] |=
             (1u << 6) | (1u << 4) | (1u << 2);
+        s->pmic_regs[MAX77705_CHG_INT] =
+            s->chg_regs[MAX77705_CHG_INT];
     }
     error_report("sm8250-geni-i2c: cable %s, VBUS %s",
                  attached ? "attached" : "detached",
                  attached ? "present" : "absent");
-    max77705_update_int(s);
+    max77705_sync_intsrc(s);
 }
 
 static void max77705_muic_seed(Sm8250GeniI2cState *s)
@@ -320,10 +342,15 @@ static void max77705_muic_seed(Sm8250GeniI2cState *s)
     s->muic_regs[0x01] = 0x29;
     s->muic_regs[0x09] = 0x00;
     s->muic_regs[0x06] = s->vbus_present ? 0x27 : 0x07;
+    s->muic_regs[0x07] = 0x00; /* SYSMsg none */
     s->muic_regs[0x08] = s->vbus_present ? 0x81 : 0x00;
-    s->muic_regs[0x0e] = 0x04;
-    s->muic_regs[0x0f] = 0x20;
-    s->muic_regs[0x11] = 0xf0;
+    /* CC_STATUS0: CC1|CCI_500mA|cc_SINK attached (pin/
+     * current peer-dependent, labelled), no-conn detached.
+     * ccstat + datarole handlers gate on cc_SINK. */
+    s->muic_regs[0x0a] = s->vbus_present ? 0x51 : 0x00;
+    s->muic_regs[0x0b] = 0x00;
+    s->muic_regs[0x0c] = 0x00;
+    s->muic_regs[0x0d] = 0x00; /* PD DataRole=UFP */
 }
 
 static int geni_i2c_post_load(void *opaque, int version_id)
@@ -385,6 +412,7 @@ static void max77705_seed(Sm8250GeniI2cState *s)
     unsigned i;
 
     memset(s->pmic_regs, 0, sizeof(s->pmic_regs));
+    memset(s->chg_regs, 0, sizeof(s->chg_regs));
     s->pmic_regs[MAX77705_PMICID1] = 0x05;
     s->pmic_regs[MAX77705_PMICREV] = MAX77705_PASS3;
     s->pmic_regs[MAX77705_INTSRC_MASK] = 0xff;
@@ -401,9 +429,13 @@ static void max77705_seed(Sm8250GeniI2cState *s)
             (1u << 6) | (1u << 4) | (1u << 2);
         for (i = 0; i < ARRAY_SIZE(chg_seed); i++) {
             s->pmic_regs[MAX77705_CHG_INT_MASK + i] = chg_seed[i];
+            s->chg_regs[MAX77705_CHG_INT_MASK + i] = chg_seed[i];
         }
+        s->chg_regs[MAX77705_CHG_INT] =
+            s->pmic_regs[MAX77705_CHG_INT];
     } else {
         s->pmic_regs[MAX77705_CHG_INT_MASK] = 0xff;
+        s->chg_regs[MAX77705_CHG_INT_MASK] = 0xff;
     }
     s->pmic_ptr = 0;
 
@@ -433,7 +465,17 @@ static void max77705_seed(Sm8250GeniI2cState *s)
      * timing unverified: present steady state only.
      */
     max77705_muic_seed(s);
-    memset(s->chg_regs, 0, sizeof(s->chg_regs));
+    /* INT mask INIT (Samsung): UIC/CC/PD/VDM.  Guest
+     * rewrites these; cable/post-load seed must not. */
+    s->muic_regs[0x0e] = 0x04;
+    s->muic_regs[0x0f] = 0x20;
+    s->muic_regs[0x10] = 0x00;
+    s->muic_regs[0x11] = 0xf0;
+    if (s->vbus_present) {
+        s->muic_regs[0x02] |= 0x22;
+        s->muic_regs[0x03] |= 0x0d;
+        s->muic_regs[0x04] |= 0x20;
+    }
     s->muic_ptr = 0;
     s->chg_ptr = 0;
     max77705_update_int(s);
@@ -536,6 +578,47 @@ static void max77705_regfile_read(uint8_t *regs, uint8_t *ptr,
     }
 }
 
+static void max77705_muic_write(Sm8250GeniI2cState *s,
+                                const uint8_t *buf, uint32_t len)
+{
+    uint32_t i;
+
+    if (!len) {
+        return;
+    }
+    s->muic_ptr = buf[0];
+    for (i = 1; i < len; i++) {
+        uint8_t reg = s->muic_ptr++;
+
+        s->muic_regs[reg] = buf[i];
+        if (reg == 0x41) {
+            /* AP opcode END: FW completes, response echoes
+             * opcode at AP_DATAIN0 (0x51), APCmdResI +
+             * INTSRC.USBC latch.  Payload beyond echo is
+             * per-opcode unverified, left as stored/zero. */
+            s->muic_regs[0x51] = s->muic_regs[0x21];
+            s->muic_regs[0x02] |= 0x80;
+        }
+    }
+    max77705_sync_intsrc(s);
+}
+
+static void max77705_muic_read(Sm8250GeniI2cState *s,
+                               uint8_t *buf, uint32_t len)
+{
+    uint32_t i;
+
+    for (i = 0; i < len; i++) {
+        uint8_t reg = s->muic_ptr++;
+
+        buf[i] = s->muic_regs[reg];
+        if (reg >= 0x02 && reg <= 0x05) {
+            s->muic_regs[reg] = 0; /* nested ints read-clear */
+        }
+    }
+    max77705_sync_intsrc(s);
+}
+
 static bool geni_i2c_slave_known(uint32_t addr)
 {
     if (addr == MAX77705_PMIC_ADDR || addr == MAX77705_FG_ADDR) {
@@ -553,7 +636,7 @@ static void geni_i2c_slave_write(Sm8250GeniI2cState *s, uint32_t addr,
     } else if (addr == MAX77705_FG_ADDR) {
         max77705_fg_write(s, buf, len);
     } else if (addr == MAX77705_MUIC_ADDR) {
-        max77705_regfile_write(s->muic_regs, &s->muic_ptr, buf, len);
+        max77705_muic_write(s, buf, len);
     } else if (addr == MAX77705_CHG_ADDR) {
         max77705_regfile_write(s->chg_regs, &s->chg_ptr, buf, len);
     }
@@ -568,7 +651,7 @@ static void geni_i2c_slave_read(Sm8250GeniI2cState *s, uint32_t addr,
     } else if (addr == MAX77705_FG_ADDR) {
         max77705_fg_read(s, buf, len);
     } else if (addr == MAX77705_MUIC_ADDR) {
-        max77705_regfile_read(s->muic_regs, &s->muic_ptr, buf, len);
+        max77705_muic_read(s, buf, len);
     } else if (addr == MAX77705_CHG_ADDR) {
         max77705_regfile_read(s->chg_regs, &s->chg_ptr, buf, len);
     } else {

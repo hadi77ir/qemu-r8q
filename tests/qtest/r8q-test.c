@@ -3907,11 +3907,20 @@ static void test_max77705_vbus_extcon(void)
                     0x27);
     g_assert_cmphex(geni_read_reg(0x25, 0x08, 1) & 0xff, ==,
                     0x81);
+    g_assert_cmphex(geni_read_reg(0x25, 0x0a, 1) & 0xff, ==,
+                    0x51); /* CC1|CCI_500mA|cc_SINK */
     /* MUIC 0x25 + charger 0x69 stored regfiles (run115). */
     geni_write_bytes(0x25, (const uint8_t[]){ 0x10, 0xa5 }, 2);
     g_assert_cmphex(geni_read_reg(0x25, 0x10, 1) & 0xff, ==,
                     0xa5);
     geni_write_bytes(0x69, (const uint8_t[]){ 0xb7, 0x14 }, 2);
+    /* Opcode 0x56: AP_DATAOUT write + END completes with
+     * echo at AP_DATAIN0 and APCmdResI latched (read-clear). */
+    geni_write_bytes(0x25, (const uint8_t[]){ 0x21, 0x56, 0x07 }, 3);
+    geni_write_bytes(0x25, (const uint8_t[]){ 0x41, 0x00 }, 2);
+    g_assert_cmphex(geni_read_reg(0x25, 0x51, 1) & 0xff, ==, 0x56);
+    g_assert_cmphex(geni_read_reg(0x25, 0x02, 1) & 0xff, ==, 0xa2);
+    g_assert_cmphex(geni_read_reg(0x25, 0x02, 1) & 0xff, ==, 0x00);
     g_assert_cmphex(geni_read_reg(0x69, 0xb7, 1) & 0xff, ==,
                     0x14);
 
