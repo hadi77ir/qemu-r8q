@@ -73,7 +73,9 @@ FRAME_MAX = 1 << 20
 # PBL (0); stock mhi_async_power_up rejects EE=SBL (1)
 # with -EIO (run154/155 disassembly), accepting
 # PBL/AMSS/PASS-THRU/EDL.  First BHI descriptor ack
-# advances EE to SBL, second to AMSS.
+# advances EE to SBL; host ready/M0 then advances to
+# AMSS (run161: no second BHI, BHIE numseg=0, guest
+# waits AMSS and retry power_up rejects EE=SBL).
 EE = {"off": 0, "pbl": 0, "sbl": 0, "fw_load": 1, "amss": 2,
       "rddm": 3, "error": 3}
 MHI_STATES = ("reset", "ready", "m0", "m1", "m2", "m3")
@@ -304,6 +306,9 @@ class Sdx55:
                     "error": "mhi_state with link down",
                     "want": want})]
             self.mhi = want
+            if want in ("ready", "m0") and self.boot == "sbl" \
+                    and self.ee_stage == 1:
+                self._advance("amss", self.virtual_ms)
             return self._report()
         else:
             return [control_frame({"type": "error",

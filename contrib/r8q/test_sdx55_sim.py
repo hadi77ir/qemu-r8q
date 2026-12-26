@@ -43,9 +43,9 @@ def boot_to_amss(sim):
               "size": 1234, "seq": 6})
     out = ctl(sim, {"type": "tick", "virtual_ms": 150})
     assert out[-1]["ee"] == 1  # SBL after first descriptor
-    ctl(sim, {"type": "bhi_image", "addr": 0x80000000,
-              "size": 1234, "seq": 7})
-    return ctl(sim, {"type": "tick", "virtual_ms": 250})
+    ctl(sim, {"type": "perst_asserted", "level": False})
+    ctl(sim, {"type": "ltssm_en", "level": True})
+    return ctl(sim, {"type": "mhi_state", "state": "m0"})
 
 
 class TestSdx55(unittest.TestCase):
@@ -78,7 +78,7 @@ class TestSdx55(unittest.TestCase):
         out = boot_to_amss(sdx.Sdx55(14))
         self.assertEqual(out[-1]["boot"], "amss")
         self.assertTrue(out[-1]["mdm2ap_status"])
-        self.assertEqual(out[-1]["bhi_ack"], 7)
+        self.assertEqual(out[-1]["bhi_ack"], 6)
         self.assertEqual(out[-1]["ee"], 2)
 
     def test_wake_reedges_per_trial_while_link_down(self):
