@@ -3541,6 +3541,8 @@ static void test_mhi_modem_chardev(void)
     const uint64_t iring = SCRATCH + 0x13000;
     const uint64_t obuf = SCRATCH + 0x14000;
     const uint64_t ibuf = SCRATCH + 0x15000;
+    const uint64_t ering1 = SCRATCH + 0x18000;
+    const uint64_t rring = SCRATCH + 0x19000;
 
     g_assert_no_error(err);
     path = g_strdup_printf("%s/modem.sock", dir);
@@ -3569,8 +3571,20 @@ static void test_mhi_modem_chardev(void)
     writel(ecabap + 36, (uint32_t)(ering + 0xff0));
     writel(ecabap + 40, (uint32_t)((ering + 0xff0) >> 32));
     mhi_ctxt(crcbap, 0, 0, cring);
+    mhi_ctxt(ecabap, 1, 0, ering1); /* chan data ER */
+    writel(ecabap + 44 + 36, (uint32_t)(ering1 + 0xff0));
+    writel(ecabap + 44 + 40, (uint32_t)((ering1 + 0xff0) >> 32));
+    writel(ecabap + 44 + 8, 4); /* ER1 msivec */
     mhi_ctxt(ccabap, 12, 1, oring); /* outbound */
     mhi_ctxt(ccabap, 13, 2, iring); /* inbound */
+    mhi_ctxt(ccabap, 14, 3, rring); /* inbound-coalesced (RSC) */
+    writel(ccabap + 12 * 44 + 8, 1); /* erindex 1 */
+    writel(ccabap + 13 * 44 + 8, 1);
+    writel(ccabap + 14 * 44 + 8, 1);
+    /* Posted RSC buffer: START must not drain/complete it. */
+    mhi_tre(rring, ibuf, 64, (2u << 16) | BIT(9));
+    writel(ccabap + 14 * 44 + 36, (uint32_t)(rring + 16));
+    writel(ccabap + 14 * 44 + 40, (uint32_t)((rring + 16) >> 32));
     writel(bar + 0x58, (uint32_t)ccabap);
     writel(bar + 0x5c, (uint32_t)(ccabap >> 32));
     writel(bar + 0x60, (uint32_t)ecabap);
@@ -3598,10 +3612,11 @@ static void test_mhi_modem_chardev(void)
     g_assert_cmphex(readl(ecabap + 28), ==, (uint32_t)(ering + 32));
     g_assert_cmphex(readl(ecabap + 36), ==, (uint32_t)(ering + 0xff0));
 
-    /* START chan 12 + 13 (cmd 18) via command ring. */
+    /* START chan 12 + 13 + 14 (cmd 18) via command ring. */
     mhi_tre(cring, 0, 0, (12u << 24) | (18u << 16));
     mhi_tre(cring + 16, 0, 0, (13u << 24) | (18u << 16));
-    writeq(bar + 0x70, cring + 32); /* CRDB */
+    mhi_tre(cring + 32, 0, 0, (14u << 24) | (18u << 16));
+    writeq(bar + 0x70, cring + 48); /* CRDB */
 
     /* Outbound payload reaches the peer framed with its chan. */
     memcpy(frame, "qmux-out", 8);
@@ -3628,16 +3643,21 @@ static void test_mhi_modem_chardev(void)
     }
     g_assert_cmphex(readl(ibuf), ==, 0x78756d71U);
     g_assert_cmpuint(readb(ibuf + 7), ==, '!');
-    /* ER0: [2,3] CMD_COMPLETION 0x21 chan 12/13,
-     * [4,5] TX_EVENT 0x22 chan 12/13. */
+    /* ER0: [2,3,4] CMD_COMPLETION 0x21 chan 12/13/14
+     * (never chan data ER1, run198); ER1: [0,1]
+     * TX_EVENT 0x22 chan 12/13; RSC chan 14 ring
+     * untouched (rp still at posted TRE). */
     g_assert_cmphex((readl(ering + 32 + 12) >> 16) & 0xff, ==, 0x21);
     g_assert_cmphex(readl(ering + 32 + 12) >> 24, ==, 12);
     g_assert_cmphex((readl(ering + 48 + 12) >> 16) & 0xff, ==, 0x21);
     g_assert_cmphex(readl(ering + 48 + 12) >> 24, ==, 13);
-    g_assert_cmphex((readl(ering + 64 + 12) >> 16) & 0xff, ==, 0x22);
-    g_assert_cmphex(readl(ering + 64 + 12) >> 24, ==, 12);
-    g_assert_cmphex((readl(ering + 80 + 12) >> 16) & 0xff, ==, 0x22);
-    g_assert_cmphex(readl(ering + 80 + 12) >> 24, ==, 13);
+    g_assert_cmphex((readl(ering + 64 + 12) >> 16) & 0xff, ==, 0x21);
+    g_assert_cmphex(readl(ering + 64 + 12) >> 24, ==, 14);
+    g_assert_cmphex((readl(ering1 + 12) >> 16) & 0xff, ==, 0x22);
+    g_assert_cmphex(readl(ering1 + 12) >> 24, ==, 12);
+    g_assert_cmphex((readl(ering1 + 16 + 12) >> 16) & 0xff, ==, 0x22);
+    g_assert_cmphex(readl(ering1 + 16 + 12) >> 24, ==, 13);
+    g_assert_cmphex(readl(ccabap + 14 * 44 + 28), ==, (uint32_t)rring);
     close(sock);
     qtest_end();
 }

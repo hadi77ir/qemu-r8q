@@ -4259,3 +4259,19 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next: netdevcb BP args + channel 100/104 config;
     QMI not yet evidenced (no QMI frames), long run
     past boot_completed still owed after fault fix.
+132. Run198 netdevcb null+0x80 root cause + fix, outage.
+    Chan 100 IP_HW0 UL (ER7 hw-ev) / 104 IP_HW0_RSC DL
+    (ER8 hw-ev client-manage, chtype 3 inbound-coalesced)
+    per kona-mhi.dtsi.  Model posted CMD_COMPLETION to
+    chan data ER (ER7/8): client-managed ring misroutes
+    it as pending data into mhi_netdev_status_cb before
+    netdev/NAPI linkage, null+0x80 panic.  Mainline EP
+    sends CC to primary ER0.  Model also drained chtype
+    3 as outbound, inventing RSC completions.  Fix:
+    CC always ER0, chtype 3 inbound, unknown/offload
+    not drained.  Qtest: CC ER0 with chan ER1 set, TX
+    ER1, RSC ring untouched; local build qtest 47/47.
+    Power out 2026-12-26 13:07 Tehran, container
+    unreachable banner timeout; retry 5/10/15/30.
+    Next on return: sync, container qtest, long run
+    past boot_completed pullup/QMI/camera (run200).

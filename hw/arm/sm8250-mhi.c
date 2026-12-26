@@ -121,7 +121,8 @@ enum { CMD_NOP = 1, CMD_RESET = 16, CMD_STOP = 17, CMD_START = 18 };
 enum { EVT_ST = 0x20, EVT_CC = 0x21, EVT_TX = 0x22, EVT_EE = 0x40 };
 enum { CC_SUCCESS = 1, CC_EOT = 2, CC_OVERFLOW = 3, CC_EOB = 4,
        CC_UNDEFINED = 0x10 };
-enum { CH_OUTBOUND = 1, CH_INBOUND = 2 }; /* DMA_TO/FROM_DEVICE */
+enum { CH_OUTBOUND = 1, CH_INBOUND = 2,
+       CH_INBOUND_COALESCED = 3 }; /* mainline mhi.h chtype */
 
 #define CTXT_SIZE   44
 #define TRE_SIZE    16
@@ -667,7 +668,7 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
             break;
         }
 
-        if (c.w1 == CH_INBOUND) {
+        if (c.w1 == CH_INBOUND || c.w1 == CH_INBOUND_COALESCED) {
             GByteArray *q = s->pending[chan];
             uint32_t n;
 
@@ -686,7 +687,15 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
                            ieot || !ieob ? CC_EOT : CC_EOB, n, chan,
                            EVT_TX);
             }
-        } else { /* outbound (default for unknown chtype) */
+        } else if (c.w1 != CH_OUTBOUND) {
+            /* Offload/unknown chtype is not outbound: draining
+             * it invents completions for buffers the peer
+             * never filled (run198 RSC chan 104, chtype 3). */
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sm8250-mhi: chan %u chtype %u not "
+                          "drained\n", chan, c.w1);
+            break;
+        } else { /* outbound */
             g_autofree uint8_t *buf = g_malloc(len ? len : 1);
             int ret = 0;
             uint32_t code;
@@ -818,13 +827,16 @@ static void process_cmd(Sm8250MhiState *s)
             }
         }
         if (trace_event_budget(s)) {
-            error_report("sm8250-mhi: cmd %u chan %u er %u "
-                         "code %u", cmd, chan,
-                         chan < s->max_chan ? chan_er(s, chan) : 0,
-                         code);
+            error_report("sm8250-mhi: cmd %u chan %u er 0 "
+                         "code %u", cmd, chan, code);
         }
-        post_event(s, chan < s->max_chan ? chan_er(s, chan) : 0,
-                   elem, code, 0, chan, EVT_CC);
+        /* CMD_COMPLETION goes to primary ER0, never the
+         * channel data ER: HW channels 100/104 use client-
+         * managed ER7/8, where a CC event is misrouted as
+         * pending data into mhi_netdev_status_cb before
+         * netdev linkage exists (run198 null+0x80 panic).
+         * Mainline EP: mhi_ep_send_cmd_comp_event -> ER0. */
+        post_event(s, 0, elem, code, 0, chan, EVT_CC);
         if (cmd == CMD_START && chan < s->max_chan) {
             process_chan(s, chan); /* drain anything already posted */
         }
