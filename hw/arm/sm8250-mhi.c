@@ -817,6 +817,12 @@ static void process_cmd(Sm8250MhiState *s)
                 break;
             }
         }
+        if (trace_event_budget(s)) {
+            error_report("sm8250-mhi: cmd %u chan %u er %u "
+                         "code %u", cmd, chan,
+                         chan < s->max_chan ? chan_er(s, chan) : 0,
+                         code);
+        }
         post_event(s, chan < s->max_chan ? chan_er(s, chan) : 0,
                    elem, code, 0, chan, EVT_CC);
         if (cmd == CMD_START && chan < s->max_chan) {
