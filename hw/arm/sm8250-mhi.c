@@ -1018,7 +1018,7 @@ static uint32_t mhi_read32(Sm8250MhiState *s, hwaddr off)
         }
     }
     switch (off) {
-    case MHI_MHIREGLEN: return 0x1000; /* caps follow, zeroed */
+    case MHI_MHIREGLEN: return 0xf00; /* caps follow, zeroed */
     case MHI_MHIVER: return 0x01000000; /* 1.0, UNVERIFIED encoding */
     case MHI_MHICFG:
         /* NHWER|NER|NHWCH|NCH, count-1 (UNVERIFIED). */
