@@ -929,9 +929,18 @@ static void modem_control_apply(Sm8250MhiState *s,
 
             if (ee != s->ee) {
                 s->ee = ee;
-                /* Guest fw-load waits AMSS on EE-change IRQ
-                 * (run163: createdev never hit, esoc cycle). */
-                raise_event_irq(s, 0, s->bhi_intvec);
+                /* Guest fw-load waits AMSS on EE-change
+                 * event (run164: IRQ alone, createdev
+                 * never hit, esoc cycle). */
+                {
+                    Ctxt c;
+
+                    if (ctxt_read(s, s->ecabap, 0, &c) && c.rbase) {
+                        post_event(s, 0, 0, ee, 0, 0, EVT_EE);
+                    } else {
+                        raise_event_irq(s, 0, s->bhi_intvec);
+                    }
+                }
             }
         }
         if (s->bhi_pending && ack == s->bhi_pending_seq) {
