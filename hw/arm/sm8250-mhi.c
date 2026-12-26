@@ -924,7 +924,16 @@ static void modem_control_apply(Sm8250MhiState *s,
         s->modem_wake_n = qdict_get_try_int(d, "wake_n", 1) != 0;
         s->modem_link_ready = qdict_get_try_bool(d, "link_ready",
                                                  false);
-        s->ee = qdict_get_try_int(d, "ee", s->ee);
+        {
+            uint32_t ee = qdict_get_try_int(d, "ee", s->ee);
+
+            if (ee != s->ee) {
+                s->ee = ee;
+                /* Guest fw-load waits AMSS on EE-change IRQ
+                 * (run163: createdev never hit, esoc cycle). */
+                raise_event_irq(s, 0, s->bhi_intvec);
+            }
+        }
         if (s->bhi_pending && ack == s->bhi_pending_seq) {
             s->bhi_pending = false;
             s->bhi_status = (2u << 30) | s->bhi_pending_seq;
