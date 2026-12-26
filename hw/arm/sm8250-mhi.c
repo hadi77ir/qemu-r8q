@@ -226,15 +226,18 @@ static void msi_send(Sm8250MhiState *s, uint32_t vector)
     } else if (!mhi_translate(s, addr, &pa)) {
         why = "untranslated";
     } else if (s->smmu_translate &&
-               pa == SM8250_GIC_DIST_BASE + 0x40) {
+               (pa == SM8250_GIC_DIST_BASE + 0x40 ||
+                pa == SM8250_GIC_DIST_BASE + 0x10040)) {
         /*
-         * GICD_SETSPI_NSR (distributor +0x40): the stock
-         * guest programs MSI addr IOVA 0x20000040, data
-         * 0x360 (run171) -- the MBI doorbell page mapped
-         * into the endpoint domain, data = INTID.  QEMU's
-         * GICv3 has MBIS=0 and drops SETSPI writes, so
-         * pend the SPI line directly (edge pulse; the
-         * guest configures these INTIDs edge-triggered).
+         * MBI doorbell: stock guest MSI addr IOVA
+         * 0x20000040 data 0x360 (run171) translates via
+         * CB51 to PA 0x17a10040 (run195; guest
+         * iommu_map 0x20000000 -> 0x17a10000), the
+         * SETSPI_NSR offset in the MBI frame at
+         * dist+0x10000, data = INTID.  QEMU's GICv3 has
+         * MBIS=0 and drops SETSPI writes, so pend the
+         * SPI line directly (edge pulse; guest
+         * configures these INTIDs edge-triggered).
          * INTIDs 864..895 wire to mbi-spi[0..31].
          */
         uint32_t intid = out & 0x1fff;
