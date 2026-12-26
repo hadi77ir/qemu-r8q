@@ -4239,3 +4239,23 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     pullup hits without runstop, vbussess-before-bind
     state is the next exact stop.  Camera capture
     still blocked on adb/shell surface.
+131. Run172-198 apps-SMMU MHI DMA + MBI doorbell exact.
+    Quirk apps-smmu-mhi-dma: MHI DMA/MSI translate via
+    apps SMMU CB selected by SMR/S2CR for PCIe2 stream
+    0x1d01 -> CB51 (SMR71).  Root cause of zero ctxt:
+    T0SZ=32 io-pgtable is 3 levels from shift 30, walk
+    started at shift 21; descriptor chain top[0] ->
+    L2[0x100] -> L3[4] for ECABAP IOVA 0x20004000,
+    IOVA is table VA directly (no aperture offset).
+    MSI IOVA 0x20000040 -> PA 0x17a10040, MBI frame
+    SETSPI_NSR at dist+0x10000, data 0x360 = INTID
+    864; pulse mbi-spi (QEMU GIC MBIS=0).  Run197:
+    ctxt rbase 0x20005000 rlen 0x200, STATE/EE events
+    posted, ctrlev x3, mission, createdev, START chans
+    4/18/8/20/26/100/32/104 (run198), then guest page
+    fault die/panic in mhi_netdev_status_cb+0x1c via
+    mhi_msi_handlr at guest t~111.6, before
+    boot_completed retry/pullup.  Qtest 47/47.
+    Next: netdevcb BP args + channel 100/104 config;
+    QMI not yet evidenced (no QMI frames), long run
+    past boot_completed still owed after fault fix.
