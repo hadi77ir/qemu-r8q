@@ -3564,6 +3564,10 @@ static void test_mhi_modem_chardev(void)
     g_assert_cmphex(readl(bar), ==, 0xf00); /* MHIREGLEN */
 
     mhi_ctxt(ecabap, 0, 0, ering);
+    /* Event ring: host ctxt_wp = last slot (recycle ptr);
+     * device writes at ctxt_rp and advances rp only. */
+    writel(ecabap + 36, (uint32_t)(ering + 0xff0));
+    writel(ecabap + 40, (uint32_t)((ering + 0xff0) >> 32));
     mhi_ctxt(crcbap, 0, 0, cring);
     mhi_ctxt(ccabap, 12, 1, oring); /* outbound */
     mhi_ctxt(ccabap, 13, 2, iring); /* inbound */
@@ -3580,6 +3584,11 @@ static void test_mhi_modem_chardev(void)
      * CMD_COMPLETION 0x21 (run163-166 gate was 0x22 EE). */
     g_assert_cmphex((readl(ering + 12) >> 16) & 0xff, ==, 0x20);
     g_assert_cmphex(readl(ering + 8) >> 24, ==, 2);
+    /* EE replay on M0 (ee defaults AMSS): ER0[1] EE 0x40. */
+    g_assert_cmphex((readl(ering + 16 + 12) >> 16) & 0xff, ==, 0x40);
+    g_assert_cmphex(readl(ering + 16 + 8) >> 24, ==, 2);
+    g_assert_cmphex(readl(ecabap + 28), ==, (uint32_t)(ering + 32));
+    g_assert_cmphex(readl(ecabap + 36), ==, (uint32_t)(ering + 0xff0));
 
     /* START chan 12 + 13 (cmd 18) via command ring. */
     mhi_tre(cring, 0, 0, (12u << 24) | (18u << 16));
@@ -3611,16 +3620,16 @@ static void test_mhi_modem_chardev(void)
     }
     g_assert_cmphex(readl(ibuf), ==, 0x78756d71U);
     g_assert_cmpuint(readb(ibuf + 7), ==, '!');
-    /* ER0: [1,2] CMD_COMPLETION 0x21 chan 12/13,
-     * [3,4] TX_EVENT 0x22 chan 12/13. */
-    g_assert_cmphex((readl(ering + 16 + 12) >> 16) & 0xff, ==, 0x21);
-    g_assert_cmphex(readl(ering + 16 + 12) >> 24, ==, 12);
+    /* ER0: [2,3] CMD_COMPLETION 0x21 chan 12/13,
+     * [4,5] TX_EVENT 0x22 chan 12/13. */
     g_assert_cmphex((readl(ering + 32 + 12) >> 16) & 0xff, ==, 0x21);
-    g_assert_cmphex(readl(ering + 32 + 12) >> 24, ==, 13);
-    g_assert_cmphex((readl(ering + 48 + 12) >> 16) & 0xff, ==, 0x22);
-    g_assert_cmphex(readl(ering + 48 + 12) >> 24, ==, 12);
+    g_assert_cmphex(readl(ering + 32 + 12) >> 24, ==, 12);
+    g_assert_cmphex((readl(ering + 48 + 12) >> 16) & 0xff, ==, 0x21);
+    g_assert_cmphex(readl(ering + 48 + 12) >> 24, ==, 13);
     g_assert_cmphex((readl(ering + 64 + 12) >> 16) & 0xff, ==, 0x22);
-    g_assert_cmphex(readl(ering + 64 + 12) >> 24, ==, 13);
+    g_assert_cmphex(readl(ering + 64 + 12) >> 24, ==, 12);
+    g_assert_cmphex((readl(ering + 80 + 12) >> 16) & 0xff, ==, 0x22);
+    g_assert_cmphex(readl(ering + 80 + 12) >> 24, ==, 13);
     close(sock);
     qtest_end();
 }

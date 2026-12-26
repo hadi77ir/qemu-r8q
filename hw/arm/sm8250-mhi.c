@@ -212,7 +212,7 @@ static void msi_send(Sm8250MhiState *s, uint32_t vector)
 static void raise_event_irq(Sm8250MhiState *s, uint32_t er, uint32_t vec)
 {
     update_irq(s);
-    msi_send(s, vec ? vec : er);
+    msi_send(s, vec); /* msivec 0 is a real vector */
 }
 
 /* ---- guest RAM helpers ---- */
@@ -292,15 +292,6 @@ static void ctxt_write_rp(Sm8250MhiState *s, uint64_t base, uint32_t idx,
     dma_write(s, base + (uint64_t)idx * CTXT_SIZE + 28, buf, 8);
 }
 
-static void ctxt_write_wp(Sm8250MhiState *s, uint64_t base, uint32_t idx,
-                          uint64_t wp)
-{
-    uint8_t buf[8];
-
-    stq_le_p(buf, wp);
-    dma_write(s, base + (uint64_t)idx * CTXT_SIZE + 36, buf, 8);
-}
-
 static uint64_t ring_next(const Ctxt *c, uint64_t p)
 {
     p += TRE_SIZE;
@@ -336,8 +327,12 @@ static void post_event(Sm8250MhiState *s, uint32_t er, uint64_t ptr,
                      c.rlen, c.rp, c.wp);
         return;
     }
-    next = ring_next(&c, c.wp);
-    if (next == c.rp) { /* full: one slot stays empty */
+    /* Device is event producer: write at ctxt_rp, advance
+     * ctxt_rp; ctxt_wp is host-owned recycle pointer, read
+     * only (MHI spec; run167 guest saw no events because
+     * wp was advanced instead).  Full when next rp == wp. */
+    next = ring_next(&c, c.rp);
+    if (next == c.wp) { /* full: one slot stays empty */
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sm8250-mhi: event ring %u full, event dropped\n", er);
         s->syserr = true;
@@ -346,10 +341,10 @@ static void post_event(Sm8250MhiState *s, uint32_t er, uint64_t ptr,
     stq_le_p(tre, ptr);
     stl_le_p(tre + 8, (code << 24) | (len & 0xffff));
     stl_le_p(tre + 12, (chan << 24) | (type << 16));
-    if (!dma_write(s, c.wp, tre, TRE_SIZE)) {
+    if (!dma_write(s, c.rp, tre, TRE_SIZE)) {
         return;
     }
-    ctxt_write_wp(s, s->ecabap, er, next);
+    ctxt_write_rp(s, s->ecabap, er, next);
     s->er_pending[er]++;
     raise_event_irq(s, er, c.w2 /* msivec */);
 }
@@ -931,6 +926,8 @@ static void modem_control_apply(Sm8250MhiState *s,
         s->modem_wake_n = qdict_get_try_int(d, "wake_n", 1) != 0;
         s->modem_link_ready = qdict_get_try_bool(d, "link_ready",
                                                  false);
+        esoc_drive_outputs(s);
+        link_update(s);
         {
             uint32_t ee = qdict_get_try_int(d, "ee", s->ee);
 
@@ -960,8 +957,6 @@ static void modem_control_apply(Sm8250MhiState *s,
                      qdict_get_try_str(d, "boot") ?: "?",
                      s->modem_status, s->modem_wake_n,
                      s->modem_link_ready, s->ee);
-        esoc_drive_outputs(s);
-        link_update(s);
     } else {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sm8250-mhi: modem control %s\n", json);
@@ -1000,12 +995,18 @@ static void mhi_set_state(Sm8250MhiState *s, uint32_t want)
         return;
     }
     s->mhi_state = want;
-    if (want == MHI_M0 || want == MHI_READY) {
-        /* State-transition event on ER0 if it is programmed. */
+    if (want == MHI_M0 || want == MHI_M1 || want == MHI_M3) {
+        /* Ctrl handler accepts M0/M1/M3 state events only;
+         * READY is invalid there.  On M0, replay EE: an EE
+         * change delivered before ER0/M0 was invisible and
+         * mission mode is queued only from the EE event. */
         Ctxt c;
 
         if (ctxt_read(s, s->ecabap, 0, &c) && c.rbase) {
             post_event(s, 0, 0, want, 0, 0, EVT_ST);
+            if (want == MHI_M0 && s->ee == SM8250_MHI_EE_AMSS) {
+                post_event(s, 0, 0, s->ee, 0, 0, EVT_EE);
+            }
         }
     }
 }
@@ -1121,14 +1122,15 @@ static void mhi_write32(Sm8250MhiState *s, hwaddr off, uint32_t val)
         } else {
             set64_lo(&s->er_db[er], val);
         }
-        /* Host acked up to its RP: recompute pending from ctxt. */
+        /* Doorbell carries host ctxt_wp (recycled slots);
+         * pending is wp -> device ctxt_rp distance. */
         if (ctxt_read(s, s->ecabap, er, &c) && c.rlen) {
-            uint64_t wp = c.wp, rp = s->er_db[er];
+            uint64_t wp = s->er_db[er], rp = c.rp;
             uint32_t n = 0;
 
             if (ring_ptr_valid(&c, wp) && ring_ptr_valid(&c, rp)) {
-                n = wp >= rp ? (wp - rp) / TRE_SIZE
-                             : (c.rlen - (rp - wp)) / TRE_SIZE;
+                n = rp >= wp ? (rp - wp) / TRE_SIZE
+                             : (c.rlen - (wp - rp)) / TRE_SIZE;
             }
             s->er_pending[er] = n;
             update_irq(s);
