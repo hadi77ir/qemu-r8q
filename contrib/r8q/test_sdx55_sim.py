@@ -47,8 +47,19 @@ def boot_to_amss(sim):
     ctl(sim, {"type": "ltssm_en", "level": True})
     frames = sim.feed_control({"type": "mhi_state",
                                "state": "m0"})
-    # AMSS on M0 (own-flash boot) + EFS HELLO on chan11.
+    # Dwell in SBL: Sahara HELLO on chan3, AMSS only
+    # after DONE (esoc req=1 IMG transfer, run217).
+    assert sim.boot == "sbl"
+    assert any(f[4] == sdx.SAHARA_DL for f in frames)
+    sim.feed_mhi(sdx.SAHARA_UL, struct.pack(
+        "<12I", sdx.SAHARA_HELLO_RESP, 48, 2, 1, 0, 0,
+        0, 0, 0, 0, 0, 0))
+    sim.feed_mhi(sdx.SAHARA_UL, bytes(sdx.SAHARA_READ_LEN))
+    done = sim.feed_mhi(sdx.SAHARA_UL, struct.pack(
+        "<2I", sdx.SAHARA_DONE, 8))
     assert sim.boot == "amss"
+    frames = sim.feed_control({"type": "mhi_state",
+                               "state": "m0"})
     assert any(f[4] == sdx.EFS_DL for f in frames)
     sim.feed_mhi(sdx.EFS_UL, struct.pack(
         "<12I", sdx.SAHARA_HELLO_RESP, 48, 2, 1, 0, 2,
@@ -62,7 +73,7 @@ def boot_to_amss(sim):
     sim.feed_mhi(sdx.EFS_UL, struct.pack(
         "<2I", sdx.SAHARA_RESET, 8))
     assert sim.sahara_stage == "efs-done"
-    return states(frames)
+    return states(done)
 
 
 class TestSdx55(unittest.TestCase):

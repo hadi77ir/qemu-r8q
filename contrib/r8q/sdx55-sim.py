@@ -404,18 +404,27 @@ class Sdx55:
                     "error": "mhi_state with link down",
                     "want": want})]
             self.mhi = want
-            if want in ("ready", "m0") and self.boot == "sbl" \
-                    and self.ee_stage == 1:
-                # r8q modem boots from own flash after BHI
-                # sbl1: guest creates no SBL Sahara devices
-                # (run212/213 dwell: createdev never hit,
-                # mdm_helper still IMG_XFER_FAIL), so AMSS
-                # on M0 stands.  mdm_helper's transfer is
-                # the EFS sync on chan10/11 after AMSS.
-                self._advance("amss", self.virtual_ms)
             out = self._report()
-            if want == "m0" and self.boot == "amss" \
+            if want in ("ready", "m0") and self.boot == "sbl" \
+                    and self.ee_stage == 1 \
                     and self.sahara_stage == "idle":
+                # Dwell in SBL: esoc queues req=1 (IMG) at
+                # first power-on (run217 queuereq x0=1,
+                # caller mdm4x_do_first_power_on+0x100) and
+                # mdm_helper/ks serves it over Sahara
+                # chan2/3 (EE BIT(1)); jumping to AMSS on
+                # M0 removes those devices and mdm_helper
+                # notifies IMG_XFER_FAIL ~15 guest-s later.
+                # HELLO queues in the model pending ring
+                # until the guest STARTs chan3.
+                self.sahara_stage = "hello"
+                out.append(frame(SAHARA_DL, struct.pack(
+                    "<12I", SAHARA_HELLO, 48, 2, 1, 0x400, 0,
+                    0, 0, 0, 0, 0, 0)))
+                print("sdx55-sim: sahara HELLO mode=0",
+                      file=sys.stderr, flush=True)
+            if want == "m0" and self.boot == "amss" \
+                    and self.sahara_stage in ("idle", "done"):
                 self.sahara_stage = "efs-hello"
                 out.append(frame(EFS_DL, struct.pack(
                     "<12I", SAHARA_HELLO, 48, 2, 1, 0x400, 2,
