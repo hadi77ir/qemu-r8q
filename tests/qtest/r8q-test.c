@@ -3217,8 +3217,8 @@ static void vh_start(uint64_t trb, unsigned phys_ep)
 {
     uint64_t dep = DWC3_BASE + 0xc800 + phys_ep * 0x10;
 
-    writel(dep + 4, (uint32_t)(trb >> 32)); /* PAR1 */
-    writel(dep + 8, (uint32_t)trb); /* PAR0 */
+    writel(dep + 4, (uint32_t)trb); /* PAR1 = TRB addr low */
+    writel(dep + 8, (uint32_t)(trb >> 32)); /* PAR0 = high */
     writel(dep + 0xc, 6); /* START_TRANSFER */
 }
 

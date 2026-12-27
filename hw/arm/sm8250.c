@@ -5908,6 +5908,17 @@ static bool sm8250_dwc3_vh_trb_load(Sm8250Dwc3State *s,
             return false;
         }
         sm8250_dwc3_dma_rw(e->trb_addr, raw, sizeof(raw), false);
+        {
+            static int dbg;
+
+            if (dbg < 40) {
+                dbg++;
+                error_report("sm8250-dwc3: trb ep%u addr=0x%" PRIx64
+                             " buf=0x%x%08x size=0x%x ctrl=0x%x",
+                             ep, e->trb_addr, raw[1], raw[0],
+                             raw[2], raw[3]);
+            }
+        }
         trb->buf = le32_to_cpu(raw[0]) |
                    ((uint64_t)le32_to_cpu(raw[1]) << 32);
         trb->size = le32_to_cpu(raw[2]) & 0xffffffU;
@@ -6377,9 +6388,12 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
     uint32_t param = (val >> 16) & 0x7f;
 
     if (s->vh_enabled && ep < 2) {
-        error_report("sm8250-dwc3: ep%u cmd %u pend=%u active=%d",
+        error_report("sm8250-dwc3: ep%u cmd %u pend=%u active=%d"
+                     " par0=0x%x par1=0x%x par2=0x%x val=0x%x",
                      ep, cmd, s->vh_ep[ep].pend_len,
-                     s->vh_ep[ep].active);
+                     s->vh_ep[ep].active,
+                     s->ep_par[ep * 3 + 2], s->ep_par[ep * 3 + 1],
+                     s->ep_par[ep * 3], val);
     }
 
     switch (cmd) {
@@ -6410,10 +6424,18 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
         break;
     case DWC3_DEPCMD_STARTTRANSFER:
         if (s->vh_enabled) {
-            /* PAR0/PAR1 carry the TRB DMA address. */
+            /*
+             * PAR0/PAR1 carry the TRB DMA address, high in
+             * PAR0, low in PAR1 (dwc3_ep0_start_trans:
+             * params[0]=upper, params[1]=lower; run233
+             * par0=0 par1=0xefffa000, swapped composition
+             * read TRB at 0xefffa00000000000, HWO clear,
+             * SETUP queued forever).  ep_par index is
+             * reg/4: DEPPAR2=0, DEPPAR1=1, DEPPAR0=2.
+             */
             sm8250_dwc3_vh_start(s, ep,
-                s->ep_par[ep * 3 + 2] |
-                ((uint64_t)s->ep_par[ep * 3 + 1] << 32));
+                s->ep_par[ep * 3 + 1] |
+                ((uint64_t)s->ep_par[ep * 3 + 2] << 32));
         } else {
             /* No host peer: the transfer stays active. */
             s->ep_active |= BIT(ep);
@@ -6432,8 +6454,8 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
     case 7: /* UPDATETRANSFER */
         if (s->vh_enabled && !s->vh_ep[ep].active) {
             sm8250_dwc3_vh_start(s, ep,
-                s->ep_par[ep * 3 + 2] |
-                ((uint64_t)s->ep_par[ep * 3 + 1] << 32));
+                s->ep_par[ep * 3 + 1] |
+                ((uint64_t)s->ep_par[ep * 3 + 2] << 32));
         }
         break;
     case 1: /* SETEPCONFIG */
