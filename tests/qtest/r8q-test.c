@@ -3662,6 +3662,10 @@ static void test_mhi_modem_chardev(void)
     g_assert_cmphex(readl(ering1 + 12) >> 24, ==, 12);
     g_assert_cmphex((readl(ering1 + 16 + 12) >> 16) & 0xff, ==, 0x22);
     g_assert_cmphex(readl(ering1 + 16 + 12) >> 24, ==, 13);
+    /* Event ptr is the TRE address, not the buffer (guest
+     * ring validation drops buffer-address events, run208). */
+    g_assert_cmphex(readq(ering1), ==, oring);
+    g_assert_cmphex(readq(ering1 + 16), ==, iring);
     g_assert_cmphex(readl(ccabap + 14 * 44 + 28), ==, (uint32_t)rring);
     /* Packet-true inbound: two queued frames fill two TREs,
      * never coalesce into one (QRTR parser length). */

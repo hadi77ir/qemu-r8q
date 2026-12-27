@@ -472,11 +472,13 @@ static void post_event(Sm8250MhiState *s, uint32_t er, uint64_t ptr,
     s->er_pending[er]++;
     if (trace_event_budget(s)) {
         error_report("sm8250-mhi: post er=%u chan=%u type=0x%x code=%u "
+                     "len=%u ptr=0x%" PRIx64 " "
                      "result=posted ecabap=0x%" PRIx64
                      " w0=0x%x w1=0x%x w2=0x%x rbase=0x%" PRIx64
                      " rlen=0x%" PRIx64 " rp=0x%" PRIx64
                      "->0x%" PRIx64 " wp=0x%" PRIx64,
-                     er, chan, type, code, s->ecabap, c.w0, c.w1, c.w2,
+                     er, chan, type, code, len, ptr, s->ecabap,
+                     c.w0, c.w1, c.w2,
                      c.rbase, c.rlen, c.rp, next, c.wp);
     }
     raise_event_irq(s, er, c.w2 /* msivec */);
@@ -674,13 +676,14 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
 
     while (c.rp != c.wp && budget-- > 0) {
         uint8_t tre[TRE_SIZE];
-        uint64_t ptr;
+        uint64_t ptr, tre_ptr = c.rp;
         uint32_t len, dword1, type;
         bool chain, ieob, ieot;
 
         if (!dma_read(s, c.rp, tre, TRE_SIZE)) {
             break;
         }
+        tre_ptr = c.rp;
         ptr = ldq_le_p(tre);
         len = ldl_le_p(tre + 8) & MAX_TRE_LEN;
         dword1 = ldl_le_p(tre + 12);
@@ -716,7 +719,10 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
             c.rp = ring_next(&c, c.rp);
             ctxt_write_rp(s, s->ccabap, chan, c.rp);
             if (!chain) {
-                post_event(s, chan_er(s, chan), ptr,
+                /* Event ptr is the TRE address, not the buffer:
+                 * guest validates it against the ring DMA base
+                 * and drops buffer-address events (run208). */
+                post_event(s, chan_er(s, chan), tre_ptr,
                            ieot || !ieob ? CC_EOT : CC_EOB, n, chan,
                            EVT_TX);
             }
@@ -758,7 +764,7 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
                 code = ret ? (ret < 0 && ret >= -255 ? -ret
                                                      : CC_UNDEFINED)
                            : ieot ? CC_EOT : ieob ? CC_EOB : CC_SUCCESS;
-                post_event(s, chan_er(s, chan), ptr, code, len, chan,
+                post_event(s, chan_er(s, chan), tre_ptr, code, len, chan,
                            EVT_TX);
             }
             /* Loopback/handler answer may complete the pair now. */
