@@ -898,6 +898,25 @@ def cmd_resume(args):
                 except Exception as e:
                     print(f"bp stack dump failed: {e!r}",
                           flush=True)
+                # R8Q_BP_DUMP_ARG=name: dump 16 B at x2 and
+                # at the previous hit's x2 (stage 141: read
+                # WAIT_FOR_REQ result at the next esoc ioctl,
+                # same task, stack slot still live).
+                if name == os.environ.get("R8Q_BP_DUMP_ARG"):
+                    for label, ptr in (
+                            ("arg", regs[2]),
+                            ("prev-arg",
+                             getattr(watch, "prev_arg", 0))):
+                        if ptr:
+                            try:
+                                print(f"    bp-{label} @{ptr:#x}: "
+                                      + gdb.send(
+                                          f"m{ptr:x},10"),
+                                      flush=True)
+                            except Exception as e:
+                                print(f"bp {label} dump failed:"
+                                      f" {e!r}", flush=True)
+                    watch.prev_arg = regs[2]
                 if name == "hyp_deadloop":
                     print("hyp regs " + " ".join(
                         f"x{i}={regs[i]:#x}" for i in range(31)) +
