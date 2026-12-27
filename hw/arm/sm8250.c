@@ -5558,6 +5558,13 @@ struct Sm8250Dwc3State {
     uint8_t vh_attached;
     uint8_t vh_announced; /* mask of device events sent */
     uint8_t vh_speed; /* DSTS CONNECTSPD code */
+    /* Live cable state saved across snapshot load (not
+     * migrated): a peer that ATTACHes before the load
+     * completes must not be clobbered by the snapshot's
+     * vh_attached (run226: attach, post_load, attached=0,
+     * SETUP not-attached forever). */
+    uint8_t vh_live_attached;
+    uint8_t vh_live_speed;
     Sm8250Dwc3VhEp vh_ep[DWC3_NUM_EPS];
     uint8_t vh_rx[16 + DWC3_VH_MAX_PAYLOAD];
     uint32_t vh_rx_len;
@@ -6508,9 +6515,28 @@ static void sm8250_dwc3_reset(DeviceState *dev)
     sm8250_dwc3_update_irq(s);
 }
 
+static int sm8250_dwc3_vh_pre_load(void *opaque)
+{
+    Sm8250Dwc3State *s = opaque;
+
+    s->vh_live_attached = s->vh_attached;
+    s->vh_live_speed = s->vh_speed;
+    return 0;
+}
+
 static int sm8250_dwc3_post_load(void *opaque, int version_id)
 {
     Sm8250Dwc3State *s = opaque;
+
+    if (s->vh_enabled && s->vh_connected &&
+        s->vh_live_attached) {
+        s->vh_attached = 1;
+        s->vh_speed = s->vh_live_speed;
+        s->vh_announced = 0;
+        if (s->cable_attach) {
+            qemu_set_irq(s->cable_attach, 1);
+        }
+    }
 
     sm8250_dwc3_update_irq(s);
     if (s->vh_enabled) {
@@ -6557,6 +6583,7 @@ static const VMStateDescription vmstate_sm8250_dwc3_vh = {
     .version_id = 1,
     .minimum_version_id = 1,
     .needed = sm8250_dwc3_vh_needed,
+    .pre_load = sm8250_dwc3_vh_pre_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(vh_attached, Sm8250Dwc3State),
         VMSTATE_UINT8(vh_announced, Sm8250Dwc3State),
@@ -6572,6 +6599,7 @@ static const VMStateDescription vmstate_sm8250_dwc3 = {
     .name = TYPE_SM8250_DWC3,
     .version_id = 1,
     .minimum_version_id = 1,
+    .pre_load = sm8250_dwc3_vh_pre_load,
     .post_load = sm8250_dwc3_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(regs, Sm8250Dwc3State,
