@@ -5832,7 +5832,7 @@ static void sm8250_dwc3_vh_push_dev_event(Sm8250Dwc3State *s,
     if (s->regs[DWC3_DEVTEN / 4] & BIT(devt)) {
         error_report("sm8250-dwc3: dev event %u DEVTEN=0x%x",
                      devt, s->regs[DWC3_DEVTEN / 4]);
-        sm8250_dwc3_push_event(s, devt << 8);
+        sm8250_dwc3_push_event(s, 1U | (devt << 8));
     }
 }
 
@@ -5840,7 +5840,7 @@ static void sm8250_dwc3_vh_push_ep_event(Sm8250Dwc3State *s,
                                          unsigned ep, unsigned ev,
                                          unsigned status)
 {
-    sm8250_dwc3_push_event(s, 1U | (ep << 1) | (ev << 6) |
+    sm8250_dwc3_push_event(s, (ep << 1) | (ev << 6) |
                            (status << 12) | ((ep + 1) << 16));
 }
 
@@ -5868,7 +5868,7 @@ static void sm8250_dwc3_vh_maybe_announce(Sm8250Dwc3State *s)
                          "DEVTEN=0x%x GEVNTADR=0x%x",
                          evts[i], s->regs[DWC3_DEVTEN / 4],
                          s->regs[DWC3_GEVNTADRLO / 4]);
-            sm8250_dwc3_push_event(s, evts[i] << 8);
+            sm8250_dwc3_push_event(s, 1U | (evts[i] << 8));
             s->vh_announced |= BIT(evts[i]);
         }
     }
@@ -6468,7 +6468,7 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
     s->ep_cmd[ep] = cmd | (status << 12) | (param << 16);
     if (val & DWC3_CMDIOC) {
         /* EPCmdCmplt (7), parameter carries the command. */
-        sm8250_dwc3_push_event(s, 1U | (ep << 1) | (7U << 6) |
+        sm8250_dwc3_push_event(s, (ep << 1) | (7U << 6) |
                                (cmd << 24));
     }
 }
@@ -6568,7 +6568,7 @@ static void sm8250_dwc3_write(void *opaque, hwaddr offset,
         if ((v & DWC3_CMDIOC) &&
             (s->regs[DWC3_DEVTEN / 4] & DWC3_DEVTEN_CMDCMPLTEN)) {
             /* Device event CmdCmplt (10). */
-            sm8250_dwc3_push_event(s, 10U << 8);
+            sm8250_dwc3_push_event(s, 1U | (10U << 8));
         }
         return;
     default:

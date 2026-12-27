@@ -3286,8 +3286,8 @@ static void test_dwc3_virtual_host(void)
     /* Attach at HS: USBRESET then CONNDONE, DSTS HS/U0. */
     status = vh_cmd(1, 0, 1, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
-    g_assert_cmphex(vh_expect_event(), ==, 1U << 8);
-    g_assert_cmphex(vh_expect_event(), ==, 2U << 8);
+    g_assert_cmphex(vh_expect_event(), ==, 1U | (1U << 8));
+    g_assert_cmphex(vh_expect_event(), ==, 1U | (2U << 8));
     ev = readl(DWC3_BASE + 0xc70c);
     g_assert_cmpuint(ev & 0x7, ==, 1); /* CONNECTSPD HS */
     g_assert_cmpuint((ev >> 18) & 0xf, ==, 0); /* U0 */
@@ -3298,7 +3298,7 @@ static void test_dwc3_virtual_host(void)
     status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
     g_assert_cmpuint(status, ==, 0);
     ev = vh_expect_event();
-    g_assert_cmpuint(ev & 1, ==, 1);
+    g_assert_cmpuint(ev & 1, ==, 0); /* endpoint event */
     g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
     g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
     for (i = 0; i < 8; i++) {
@@ -3449,7 +3449,7 @@ static void test_dwc3_virtual_host(void)
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
-    g_assert_cmphex(vh_expect_event(), ==, 0);
+    g_assert_cmphex(vh_expect_event(), ==, 1U); /* DISCONNECT */
     g_assert_cmpuint((readl(DWC3_BASE + 0xc70c) >> 18) & 0xf, ==, 4);
     close(vh_sock);
     qtest_end();
