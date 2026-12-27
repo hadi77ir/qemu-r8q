@@ -224,6 +224,12 @@ class TestSdx55(unittest.TestCase):
         out = sim.feed_mhi(sdx.IPCR_UL, data)
         resp = qmi.decode_bare(sdx.SSCTL, 0, out[0][5 + 32:])
         self.assertEqual(qmi.result_error(resp.tlvs), 0)
+        # READY indication under same id follows the response;
+        # vendor sysmon waits for it (run224 panic without).
+        ind = qmi.decode_bare(sdx.SSCTL, 0, out[1][5 + 32:])
+        self.assertTrue(ind.is_indication)
+        self.assertEqual(ind.msg_id, 0x23)
+        self.assertEqual(ind.tlvs, [])
 
     def test_qrtr_ap_service_announcements_recorded(self):
         sim = sdx.Sdx55(14)

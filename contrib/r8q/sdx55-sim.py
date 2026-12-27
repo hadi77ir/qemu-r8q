@@ -482,7 +482,17 @@ class Sdx55:
     def _ssctl(self, payload):
         """SSCTL bare QMI: restart/shutdown/subsys-event get a
         success result; failure-reason reports none.  Anything
-        else is a truthful invalid-command error."""
+        else is a truthful invalid-command error.
+
+        Shutdown (0x21) and subsys-event (0x23) also get the
+        READY indication under the same message id
+        (QMI_SSCTL_*_READY_IND_V02): vendor sysmon-qmi waits
+        for that ack after the response, and without it the
+        SSR notifier times out and panics (run224: cvpss
+        event=3 AFTER_SHUTDOWN, panic wall1672).  The
+        indication carries no TLVs, as in mainline
+        qcom_sysmon ssctl_shutdown_ind_ei (decoded_size 0).
+        """
         try:
             msg = qmi.decode_bare(SSCTL, 0, payload)
         except ValueError:
@@ -509,7 +519,12 @@ class Sdx55:
                 SSCTL, 0, qmi.RESP, msg.txn, msg.msg_id,
                 [qmi.result_tlv(qmi.ERR_INVALID_QMI_CMD)],
                 from_modem=True)
-        return [qmi.encode_bare(resp)]
+        out = [qmi.encode_bare(resp)]
+        if msg.msg_id in (0x21, 0x23):
+            ind = qmi.Message(SSCTL, 0, qmi.IND, 0,
+                              msg.msg_id, [], from_modem=True)
+            out.append(qmi.encode_bare(ind))
+        return out
 
     def _feed_qrtr(self, payload):
         if len(payload) < 32:
