@@ -197,6 +197,7 @@ class Sdx55:
         self.qrtr_ap_node = None  # learned from guest HELLO
         self.qrtr_last_announce = None
         self.qrtr_data_seen = False
+        self.ssctl_seen = False
         # AP-side services announced to the modem node
         # (run209: NEW_SERVER x102, previously dropped as
         # unmodelled): (service, instance) -> (node, port).
@@ -336,13 +337,16 @@ class Sdx55:
             self.counters["wake_edges"] = max(
                 self.counters["wake_edges"], edges)
         out += self._report()
-        # Re-announce QRTR services until a client talks:
+        # Re-announce QRTR services until SSCTL talks:
+        # DMS data alone does not prove sysmon lookup saw
+        # the table (run225: DMS answered, no SSCTL packet,
+        # notif-timeout panic wall1447).
         # announcements racing qrtr-ns/sysmon lookup
         # registration are lost (run202/203: delivered, no
         # DATA), real AMSS service registration is not a
         # single instant either.
         if (self.qrtr_ap_node is not None
-                and not self.qrtr_data_seen
+                and not self.ssctl_seen
                 and self.boot == "amss" and self.link == "up"
                 and self.mhi == "m0"
                 and (self.qrtr_last_announce is None
@@ -504,6 +508,7 @@ class Sdx55:
                  [(hex(t.type), t.value.hex())
                   for t in msg.tlvs]),
               file=sys.stderr, flush=True)
+        self.ssctl_seen = True
         if msg.msg_id in (0x20, 0x21, 0x23):
             resp = qmi.Message(SSCTL, 0, qmi.RESP, msg.txn,
                                msg.msg_id, [qmi.result_tlv()],
