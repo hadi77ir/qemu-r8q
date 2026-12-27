@@ -4502,3 +4502,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (DEVTEN/USBRESET/CONNDONE, XFERNOTREADY), then
     enumeration; adb config or shell surface for camera;
     VOICE QMI client still absent (ril/ssgqmigd missing).
+143. Run222 EP0 deadlock root cause, fixes, sysmon panic.
+    Run221 usb log truth: SETUP not-attached after peer
+    bus RESET, not only DATA_IN NAK.  Two races: (1) peer
+    RESET after pullup announce (already USBRESET+CONNDONE)
+    races guest ep0 re-queue / drops pullup; (2) SETUP held
+    with no ep0 TRB was cleared by guest DEPSTARTCFG on
+    USBRESET/CONNDONE config restart, so guest waited for
+    SETUP already arrived, peer NAKed DATA_IN.  Fixes
+    92161f8b12 DEPSTARTCFG kills TRB state only, held host
+    packets survive/drain on START_TRANSFER, bounded ep0/
+    dev-event trace; 3456149c3d peer no bus-reset default
+    (--bus-reset opt-in), control retries 1200 dilated.
+    Container build clean, qtest dwc3-virtual-host PASS
+    (held SETUP survives DEPSTARTCFG asserted).  DEVTEN
+    live 0x1e57 (USBRESET/CONNDONE enabled), announce path
+    gated on DEVTEN+RUN_STOP+attached, XferNotReady ep0
+    status CONTROL_DATA=0 as modelled.
+    Run222 lean BPs pullup/panic, CPUs10-11 snapshot-mode:
+    Sahara/AMSS/DMS QMI as run221, then sysmon notif
+    timeout panic again wall1219 guest t=161.8 lr
+    notif_timeout_handler (run219 shape, timing/host-load
+    sensitive; run221 passed), no pullup/enumeration.
+    Killed panicked guest.  Run223 relaunched 12:46 Tehran
+    same lean script, crosses 13:00 outage window;
+    snapshot-mode disk, pristine untouched, logs
+    /work/run223{,-usb,-mhi,-driver}.log on container.
+    Next: if run223 survives outage, enumeration JSON
+    (descriptors/interfaces) then adb truth (mtp,conn_gadget
+    has no adb iface; shell/camera need adb config or other
+    surface); if outage/sysmon kills it, rerun lean post-
+    outage.  Push proxy-reset, ahead 22+.
