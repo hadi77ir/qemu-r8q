@@ -4533,3 +4533,32 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     has no adb iface; shell/camera need adb config or other
     surface); if outage/sysmon kills it, rerun lean post-
     outage.  Push proxy-reset, ahead 22+.
+144. Runs224-232 SSCTL/cable/DMA fixes, EP0 still queued.
+    Run224 sysmon panic wall1672 t~157, SSCTL 0x23 cvpss
+    AFTER_SHUTDOWN reached sim, DMS answered.  Fix
+    92892b3ec8 READY indication after shutdown/event resp.
+    Run225 panic wall1447 t153.7, no SSCTL packet: QRTR
+    re-announce had stopped at first DATA.  Fix 29215cfe11
+    re-announce until SSCTL talks.  Run226 boot_completed
+    t215.8 pullup wall1498, SETUPs not-attached: peer
+    ATTACH before snapshot post_load, vmstate restored
+    vh_attached=0.  Fix a76f3d8497 live cable survives
+    snapshot load.  Run227 pullup wall1583, announce
+    USBRESET/CONNDONE DEVTEN 0x1e57 GEVNTADR 0xeffff000,
+    SETUP queued, guest never queued EP0, config=none.
+    Fix 42f89f7dde DMA IOVA translation via apps SMMU.
+    Run228 boot_completed t194.2 pullup wall1693, same
+    EP0 stop.  Fix 0d726906c0 stream-0 CB (sm8250.dtsi
+    usb_1 iommus 0x0).  Run229 same stop.  Run230 sysmon
+    panic wall1468.  Run231 instrumented: dma wr
+    iova=0xeffff000 pa=0xeffff000 identity shortcut inside
+    DRAM range, IRQ level=1, guest acked GEVNTCOUNT=12,
+    no EP0.  Fix 9ad2e536ab SMMU before identity.
+    Run232 dma wr pa=0x238312000 real buffer, events
+    consumed, SETUP queued ep0pend=8 ep0active=0, still
+    no EP0 START_TRANSFER after announce, pullup off
+    wall1571 config=none.  ep0 cmd6 seen once at gadget
+    start.  Next: TRB load evidence (addr/HWO) run233;
+    adb/camera/voice unchanged (no adb iface in
+    mtp,conn_gadget, ril client absent).  Push proxy
+    down, ahead 6.
