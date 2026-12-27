@@ -197,6 +197,26 @@ class TestSdx55(unittest.TestCase):
         resp = qmi.decode_bare(sdx.SSCTL, 0, out[0][5 + 32:])
         self.assertEqual(qmi.result_error(resp.tlvs), 0)
 
+    def test_qrtr_ap_service_announcements_recorded(self):
+        sim = sdx.Sdx55(14)
+        boot_to_amss(sim)
+        pkt = struct.pack("<8I", 1, sdx.QRTR_NEW_SERVER, 1,
+                          sdx.QRTR_PORT_CTRL, 0, 20, 3,
+                          sdx.QRTR_PORT_CTRL) + struct.pack(
+                              "<5I", sdx.QRTR_NEW_SERVER, 14,
+                              1, 1, 0x4001)
+        out = sim.feed_mhi(sdx.IPCR_UL, pkt)
+        self.assertEqual(out, [])
+        self.assertEqual(sim.qrtr_ap_services,
+                         {(14, 1): (1, 0x4001)})
+        pkt = struct.pack("<8I", 1, sdx.QRTR_DEL_SERVER, 1,
+                          sdx.QRTR_PORT_CTRL, 0, 20, 3,
+                          sdx.QRTR_PORT_CTRL) + struct.pack(
+                              "<5I", sdx.QRTR_DEL_SERVER, 14,
+                              1, 1, 0x4001)
+        sim.feed_mhi(sdx.IPCR_UL, pkt)
+        self.assertEqual(sim.qrtr_ap_services, {})
+
     def test_wake_steady_in_amss_link_down(self):
         sim = sdx.Sdx55(14, wake_reedge_ms=1000)
         boot_to_amss(sim)

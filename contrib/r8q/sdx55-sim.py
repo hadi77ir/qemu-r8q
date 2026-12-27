@@ -96,6 +96,7 @@ IPCR_UL, IPCR_DL = 20, 21          # kona-mhi.dtsi IPCR pair
 QRTR_DATA, QRTR_HELLO, QRTR_BYE = 1, 2, 3
 QRTR_NEW_SERVER, QRTR_DEL_SERVER = 4, 5
 QRTR_DEL_CLIENT, QRTR_RESUME_TX, QRTR_PING = 6, 7, 9
+QRTR_NEW_LOOKUP, QRTR_DEL_LOOKUP = 10, 11
 QRTR_PORT_CTRL = 0xfffffffe
 # (service, version, instance_id, port): synthetic SIM QMI
 # services + SSCTL.  Ports are ours to choose (< ctrl port).
@@ -166,6 +167,13 @@ class Sdx55:
         self.qrtr_ap_node = None  # learned from guest HELLO
         self.qrtr_last_announce = None
         self.qrtr_data_seen = False
+        # AP-side services announced to the modem node
+        # (run209: NEW_SERVER x102, previously dropped as
+        # unmodelled): (service, instance) -> (node, port).
+        # The modem is a client of some of these (RMTFS/EFS
+        # class); recording them is the first step, using
+        # them comes only with identified service semantics.
+        self.qrtr_ap_services = {}
         # Modem node: DT mhi_qrtr qcom,net-id = 3 (run202:
         # node 0 announcements delivered on ER2 but no QMI
         # DATA and SSR cycle persisted; net-id is the only
@@ -454,6 +462,13 @@ class Sdx55:
                                      dst_node, dst_port,
                                      confirm_rx, len(body)),
               file=sys.stderr, flush=True)
+        if ptype != QRTR_DATA and len(body) >= 20:
+            cmd, svc, inst, node, port = \
+                struct.unpack_from("<5I", body)
+            print("sdx55-sim: qrtr ctrl cmd=%d svc=%d "
+                  "inst=%#x node=%d port=%d"
+                  % (cmd, svc, inst, node, port),
+                  file=sys.stderr, flush=True)
         if ver != 1:
             self.counters["dropped"] += 1
             return [control_frame({
@@ -500,8 +515,21 @@ class Sdx55:
         elif ptype == QRTR_PING:
             out.append(self._qrtr_pkt(QRTR_PING, QRTR_PORT_CTRL,
                                       src_node, src_port, body))
+        elif ptype in (QRTR_NEW_SERVER, QRTR_DEL_SERVER,
+                       QRTR_NEW_LOOKUP, QRTR_DEL_LOOKUP):
+            # AP name service forwards its service table to
+            # the modem node; record it (logged above with
+            # svc/inst/node/port) instead of dropping it.
+            if len(body) >= 20:
+                _cmd, svc, inst, node, port = \
+                    struct.unpack_from("<5I", body)
+                if ptype == QRTR_NEW_SERVER:
+                    self.qrtr_ap_services[(svc, inst)] = \
+                        (node, port)
+                elif ptype == QRTR_DEL_SERVER:
+                    self.qrtr_ap_services.pop((svc, inst), None)
         elif ptype in (QRTR_BYE, QRTR_DEL_CLIENT,
-                       QRTR_DEL_SERVER, QRTR_RESUME_TX):
+                       QRTR_RESUME_TX):
             pass                    # truthful no-op, logged above
         else:
             self.counters["dropped"] += 1
