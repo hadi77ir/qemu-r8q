@@ -132,7 +132,7 @@ class TestSdx55(unittest.TestCase):
         resp = qmi.decode_message(out[0][5:])
         self.assertTrue(resp.is_response)
         # Unmodelled channel: counted drop, never faked.
-        out = states(sim.feed_mhi(20, b"diag"))
+        out = states(sim.feed_mhi(4, b"diag"))
         self.assertEqual(out[0]["reason"],
                          "no peer modelled for channel")
 
@@ -149,6 +149,62 @@ class TestSdx55(unittest.TestCase):
         self.assertEqual(sim.boot, "amss")
         self.assertIsNot(sim.modem, first)
         self.assertEqual(sim.counters["power_cycles"], 2)
+
+    def test_qrtr_hello_announce_and_qmi_data(self):
+        sim = sdx.Sdx55(14)
+        boot_to_amss(sim)
+        hello = struct.pack("<8I", 1, sdx.QRTR_HELLO, 1,
+                            sdx.QRTR_PORT_CTRL, 0, 20, 0,
+                            sdx.QRTR_PORT_CTRL) + struct.pack(
+                                "<5I", sdx.QRTR_HELLO, 0, 0, 0, 0)
+        out = sim.feed_mhi(sdx.IPCR_UL, hello)
+        pkts = []
+        for f in out:
+            self.assertEqual(f[4], sdx.IPCR_DL)
+            pkts.append(struct.unpack_from("<8I", f[5:]))
+        self.assertEqual(pkts[0][1], sdx.QRTR_HELLO)
+        servers = [struct.unpack_from("<5I", f[5 + 32:])
+                   for f in out[1:]]
+        self.assertTrue(all(p[1] == sdx.QRTR_NEW_SERVER
+                            for p in pkts[1:]))
+        # SSCTL service 43, instance ver2 | 0x10 << 8 (DT).
+        self.assertIn((sdx.QRTR_NEW_SERVER, 43, 2 | 0x10 << 8,
+                       0, 0x12b), servers)
+        self.assertIn((sdx.QRTR_NEW_SERVER, qmi.DMS, 1 | 1 << 8,
+                       0, 0x102), servers)
+        # Bare QMI DMS get-ids over QRTR DATA to DMS port.
+        req = qmi.encode_bare(qmi.Message(qmi.DMS, 0, qmi.REQ,
+                                          7, 0x25, []))
+        data = struct.pack("<8I", 1, sdx.QRTR_DATA, 1, 0x4000,
+                           1, len(req), 0, 0x102) + req
+        out = sim.feed_mhi(sdx.IPCR_UL, data)
+        self.assertEqual(len(out), 2)   # response + RESUME_TX
+        hdr = struct.unpack_from("<8I", out[0][5:])
+        self.assertEqual((hdr[1], hdr[2], hdr[3], hdr[6], hdr[7]),
+                         (sdx.QRTR_DATA, 0, 0x102, 1, 0x4000))
+        resp = qmi.decode_bare(qmi.DMS, 0, out[0][5 + 32:])
+        self.assertTrue(resp.is_response)
+        self.assertEqual(resp.txn, 7)
+        self.assertEqual(
+            struct.unpack_from("<I", out[1][5:], 4)[0],
+            sdx.QRTR_RESUME_TX)
+        # SSCTL subsys-event request gets success result.
+        req = qmi.encode_bare(qmi.Message(sdx.SSCTL, 0, qmi.REQ,
+                                          3, 0x23, []))
+        data = struct.pack("<8I", 1, sdx.QRTR_DATA, 1, 0x4001,
+                           0, len(req), 0, 0x12b) + req
+        out = sim.feed_mhi(sdx.IPCR_UL, data)
+        resp = qmi.decode_bare(sdx.SSCTL, 0, out[0][5 + 32:])
+        self.assertEqual(qmi.result_error(resp.tlvs), 0)
+
+    def test_wake_steady_in_amss_link_down(self):
+        sim = sdx.Sdx55(14, wake_reedge_ms=1000)
+        boot_to_amss(sim)
+        ctl(sim, {"type": "perst_asserted", "level": True})
+        self.assertEqual(sim.link, "down")
+        for t in (2000, 3000, 4000, 5000):
+            ctl(sim, {"type": "tick", "virtual_ms": t})
+            self.assertEqual(sim.wake_n, 0)  # no SSR toggling
 
     def test_errfatal_and_bad_control(self):
         sim = sdx.Sdx55(14, boot_to_amss=True)

@@ -203,7 +203,8 @@ struct Sm8250MhiState {
     uint64_t chan_db[SM8250_MHI_MAX_CHAN];
     uint64_t er_db[SM8250_MHI_MAX_ER];
     uint32_t er_pending[SM8250_MHI_MAX_ER];  /* events not yet acked */
-    GByteArray *pending[SM8250_MHI_MAX_CHAN]; /* inbound payload queue */
+    GQueue *pending[SM8250_MHI_MAX_CHAN]; /* inbound frames, packet-true */
+    uint32_t pending_bytes[SM8250_MHI_MAX_CHAN];
     uint32_t trace_seen; /* first-touch window trace, not migrated */
     uint32_t trace_writes; /* bounded write trace, not migrated */
     bool in_xfer;          /* reentrancy guard, not migrated */

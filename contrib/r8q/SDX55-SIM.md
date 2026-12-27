@@ -36,8 +36,8 @@ taskset -c 10,11 qemu-system-aarch64 -machine \
   -global sm8250-pcie2-sdx55-mhi.modem-chardev=modem
 ```
 
-Stock QMI channel ids are not yet trace-confirmed, so `--qmi-out` is required, never defaulted. Snapshot load re-syncs AP pins/PERST/LTSSM/virtual time to the process and re-queries state; modem state itself is not in vmstate.
+Channel identity is stock DT (`kona-mhi.dtsi`): QMI0 14/15, QMI1 16/17 (QMUX UCI, no client STARTed run200), IPCR 20/21 = QRTR net-id 3 carrying bare QMI + SSCTL 43/v2/instance 0x10, IP_CTRL 18/19 is not QMI. `--qmi-out 14` selects the QMI0 pair; QRTR on IPCR is always modelled. WAKE# re-edges only pre-AMSS; in AMSS it stays asserted across PERST/SSR cycles. Snapshot load re-syncs AP pins/PERST/LTSSM/virtual time to the process and re-queries state; modem state itself is not in vmstate.
 
 ## Owed evidence
 
-PCIe esoc-client link-power completion trigger, stock QMI channel ids, BHI sequence in stock boot, WAKE#/status timing against real hardware, RMNET/WDS data path, IPA/ADSP voice audio. Each lands from trace/source evidence, not guessed completion.
+PCIe esoc-client link-power completion trigger, BHI sequence in stock boot, WAKE#/status timing against real hardware, RMNET/WDS data path, IPA/ADSP voice audio, cmd 73 identity (full TRE logged). Each lands from trace/source evidence, not guessed completion.

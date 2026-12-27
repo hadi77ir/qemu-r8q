@@ -50,9 +50,17 @@ synthetic boot-stage transition.  Without a BHI descriptor
 the modem stays in sbl (or
 --boot-to-amss for a preloaded-image configuration, labelled
 as such in state reports).  QMI (qmi-sim.py Modem, synthetic
-SIM) answers only in amss with link up and MHI M0, on the
-configured channel pair; every other channel (DIAG, SAHARA,
-RMNET, ...) is counted and dropped, never faked.
+SIM) answers only in amss with link up and MHI M0.  Channel
+identity is stock DT (kona-mhi.dtsi): QMI0 14 UL/15 DL and
+QMI1 16/17 are QMUX UCI pairs (run200: never STARTed, no
+client), IPCR 20 UL/21 DL is QRTR (mhi_qrtr, net-id 3) and
+carries QMI services bare (no QMUX, no CTL allocation) plus
+SSCTL (service 43, version 2, SDX55M instance 0x10 from
+kona.dtsi qcom,ssctl-instance-id); IP_CTRL 18/19 is not QMI.
+DIAG/QDSS/DCI/DUN/RMNET_CTL/IP_HW and every other channel is
+counted, logged and dropped, never faked.  Every MHI frame
+is logged to stderr (chan/len/head) so a live run settles
+what the guest actually sends.
 
 Usage:
   sdx55-sim.py --socket /work/modem.sock --qmi-out 14
@@ -79,6 +87,26 @@ FRAME_MAX = 1 << 20
 EE = {"off": 0, "pbl": 0, "sbl": 0, "fw_load": 1, "amss": 2,
       "rddm": 3, "error": 3}
 MHI_STATES = ("reset", "ready", "m0", "m1", "m2", "m3")
+IPCR_UL, IPCR_DL = 20, 21          # kona-mhi.dtsi IPCR pair
+# QRTR v1 (net/qrtr/af_qrtr.c): 32 B le32 header
+# version/type/src_node/src_port/confirm_rx/size/dst_node/
+# dst_port; ctrl payload qrtr_ctrl_pkt {cmd, service,
+# instance, node, port} le32s, instance = version |
+# instance_id << 8 (drivers/soc/qcom/qmi_interface.c).
+QRTR_DATA, QRTR_HELLO, QRTR_BYE = 1, 2, 3
+QRTR_NEW_SERVER, QRTR_DEL_SERVER = 4, 5
+QRTR_DEL_CLIENT, QRTR_RESUME_TX, QRTR_PING = 6, 7, 9
+QRTR_PORT_CTRL = 0xfffffffe
+# (service, version, instance_id, port): synthetic SIM QMI
+# services + SSCTL.  Ports are ours to choose (< ctrl port).
+QRTR_SERVICES = (
+    (2, 1, 1, 0x102),              # DMS
+    (3, 1, 1, 0x103),              # NAS
+    (9, 1, 1, 0x109),              # VOICE
+    (11, 1, 1, 0x10b),             # UIM
+    (43, 2, 0x10, 0x12b),          # SSCTL, SDX55M instance
+)
+SSCTL = 43
 
 
 def _load_qmi():
@@ -115,7 +143,8 @@ class Sdx55:
         self.wake_reedge_ms = wake_reedge_ms
         self.virtual_ms = 0
         self.counters = {"qmi_rx": 0, "qmi_tx": 0, "dropped": 0,
-                         "power_cycles": 0, "bhi_images": 0, "wake_edges": 0}
+                         "power_cycles": 0, "bhi_images": 0, "wake_edges": 0,
+                         "qrtr_rx": 0, "qrtr_tx": 0}
         self._last_reported = None
         self._reset_state()
 
@@ -134,6 +163,8 @@ class Sdx55:
         self.deadline = None     # (virtual_ms, next_boot)
         self.modem = None        # qmi.Modem, born at amss
         self.wake_epoch = None   # virtual_ms WAKE# first fell
+        self.qrtr_ap_node = None  # learned from guest HELLO
+        self.qrtr_node = 0        # modem node, HELLO dst wins
 
     # -- derived outputs -------------------------------------------
     @property
@@ -157,7 +188,13 @@ class Sdx55:
         # falling edge each esoc trial; link up: steady low.
         if self.boot not in ("sbl", "fw_load", "amss"):
             return 1
-        if self.link == "up" or not self.wake_reedge_ms:
+        # AMSS: WAKE# stays asserted while the modem is up.
+        # Re-edging across PERST/SSR cycles (run200: 1 s
+        # toggling for minutes of wall time) storms the host
+        # wake handler; re-edge is only for pre-AMSS PON
+        # trials where a latched edge was acked once.
+        if self.link == "up" or not self.wake_reedge_ms \
+                or self.boot == "amss":
             return 0
         epoch = self.wake_epoch or 0
         phase = (self.virtual_ms - epoch) // self.wake_reedge_ms
@@ -244,7 +281,7 @@ class Sdx55:
             self._advance(next_boot, when)
             out += self._report()
         if self.wake_n == 0 and self.link == "down" and \
-                self.boot in ("sbl", "fw_load", "amss"):
+                self.boot in ("sbl", "fw_load"):
             epoch = self.wake_epoch or 0
             edges = (virtual_ms - epoch) // \
                 (2 * self.wake_reedge_ms) + 1 \
@@ -322,9 +359,144 @@ class Sdx55:
             self._power_off()
         return self._report()
 
+    # -- QRTR peer (IPCR) -------------------------------------------
+    def _qrtr_pkt(self, ptype, src_port, dst_node, dst_port,
+                  payload=b"", confirm_rx=0):
+        hdr = struct.pack("<8I", 1, ptype, self.qrtr_node,
+                          src_port, confirm_rx, len(payload),
+                          dst_node, dst_port)
+        self.counters["qrtr_tx"] += 1
+        return frame(IPCR_DL, hdr + payload)
+
+    def _qrtr_ctrl(self, cmd, service=0, instance=0, node=0,
+                   port=0):
+        return struct.pack("<5I", cmd, service, instance, node,
+                           port)
+
+    def _qrtr_announce(self):
+        """HELLO reply + NEW_SERVER for every synthetic service.
+        Without this the AP name service never learns a modem
+        node, sysmon SSCTL/ril lookups time out and esoc SSR
+        cycles the modem (run200 notify 9 x3, then panic)."""
+        ap = self.qrtr_ap_node
+        out = [self._qrtr_pkt(QRTR_HELLO, QRTR_PORT_CTRL, ap,
+                              QRTR_PORT_CTRL,
+                              self._qrtr_ctrl(QRTR_HELLO))]
+        for svc, ver, inst, port in QRTR_SERVICES:
+            out.append(self._qrtr_pkt(
+                QRTR_NEW_SERVER, QRTR_PORT_CTRL, ap,
+                QRTR_PORT_CTRL,
+                self._qrtr_ctrl(QRTR_NEW_SERVER, svc,
+                                ver | inst << 8,
+                                self.qrtr_node, port)))
+        return out
+
+    def _ssctl(self, payload):
+        """SSCTL bare QMI: restart/shutdown/subsys-event get a
+        success result; failure-reason reports none.  Anything
+        else is a truthful invalid-command error."""
+        try:
+            msg = qmi.decode_bare(SSCTL, 0, payload)
+        except ValueError:
+            return []
+        if msg.msg_id in (0x20, 0x21, 0x23):
+            resp = qmi.Message(SSCTL, 0, qmi.RESP, msg.txn,
+                               msg.msg_id, [qmi.result_tlv()],
+                               from_modem=True)
+        elif msg.msg_id == 0x22:
+            resp = qmi.Message(SSCTL, 0, qmi.RESP, msg.txn,
+                               msg.msg_id,
+                               [qmi.result_tlv(),
+                                qmi.TLV(0x10, b"\x00")],
+                               from_modem=True)
+        else:
+            resp = qmi.Message(
+                SSCTL, 0, qmi.RESP, msg.txn, msg.msg_id,
+                [qmi.result_tlv(qmi.ERR_INVALID_QMI_CMD)],
+                from_modem=True)
+        return [qmi.encode_bare(resp)]
+
+    def _feed_qrtr(self, payload):
+        if len(payload) < 32:
+            self.counters["dropped"] += 1
+            return [control_frame({
+                "type": "drop", "chan": IPCR_UL,
+                "len": len(payload), "reason": "short QRTR hdr"})]
+        (ver, ptype, src_node, src_port, confirm_rx, size,
+         dst_node, dst_port) = struct.unpack_from("<8I", payload)
+        body = payload[32:32 + size]
+        self.counters["qrtr_rx"] += 1
+        print("sdx55-sim: qrtr type=%d src=%d:%d dst=%d:%d "
+              "confirm=%d len=%d" % (ptype, src_node, src_port,
+                                     dst_node, dst_port,
+                                     confirm_rx, len(body)),
+              file=sys.stderr, flush=True)
+        if ver != 1:
+            self.counters["dropped"] += 1
+            return [control_frame({
+                "type": "drop", "chan": IPCR_UL,
+                "reason": "QRTR version %d unmodelled" % ver})]
+        out = []
+        if ptype == QRTR_HELLO:
+            self.qrtr_ap_node = src_node
+            if dst_node:
+                self.qrtr_node = dst_node
+            out += self._qrtr_announce()
+        elif ptype == QRTR_DATA:
+            svc = next((s for s, v, i, p in QRTR_SERVICES
+                        if p == dst_port), None)
+            if svc is None:
+                self.counters["dropped"] += 1
+                out.append(control_frame({
+                    "type": "drop", "chan": IPCR_UL,
+                    "reason": "QRTR DATA to unknown port %d"
+                              % dst_port}))
+            else:
+                self.counters["qmi_rx"] += 1
+                if svc == SSCTL:
+                    replies = self._ssctl(body)
+                else:
+                    try:
+                        replies = self.modem.handle_bare(
+                            svc, 0, body)
+                    except ValueError as e:
+                        replies = []
+                        out.append(control_frame({
+                            "type": "drop", "chan": IPCR_UL,
+                            "reason": "bad QMI svc %d: %s"
+                                      % (svc, e)}))
+                for resp in replies:
+                    self.counters["qmi_tx"] += 1
+                    out.append(self._qrtr_pkt(
+                        QRTR_DATA, dst_port, src_node, src_port,
+                        resp))
+        elif ptype == QRTR_PING:
+            out.append(self._qrtr_pkt(QRTR_PING, QRTR_PORT_CTRL,
+                                      src_node, src_port, body))
+        elif ptype in (QRTR_BYE, QRTR_DEL_CLIENT,
+                       QRTR_DEL_SERVER, QRTR_RESUME_TX):
+            pass                    # truthful no-op, logged above
+        else:
+            self.counters["dropped"] += 1
+            out.append(control_frame({
+                "type": "drop", "chan": IPCR_UL,
+                "reason": "QRTR type %d unmodelled" % ptype}))
+        if confirm_rx:
+            out.append(self._qrtr_pkt(
+                QRTR_RESUME_TX, QRTR_PORT_CTRL, src_node,
+                QRTR_PORT_CTRL,
+                self._qrtr_ctrl(QRTR_RESUME_TX, node=src_node,
+                                port=src_port)))
+        return out
+
     # -- MHI payload --------------------------------------------------
     def feed_mhi(self, chan, payload):
-        if chan != self.qmi_out:
+        print("sdx55-sim: mhi chan=%d len=%d head=%s boot=%s "
+              "link=%s mhi=%s" % (chan, len(payload),
+                                  payload[:32].hex(), self.boot,
+                                  self.link, self.mhi),
+              file=sys.stderr, flush=True)
+        if chan not in (self.qmi_out, IPCR_UL):
             self.counters["dropped"] += 1
             return [control_frame({
                 "type": "drop", "chan": chan, "len": len(payload),
@@ -336,6 +508,8 @@ class Sdx55:
                 "type": "drop", "chan": chan, "len": len(payload),
                 "reason": "modem not ready", "boot": self.boot,
                 "link": self.link, "mhi": self.mhi})]
+        if chan == IPCR_UL:
+            return self._feed_qrtr(payload)
         self.counters["qmi_rx"] += 1
         out = []
         for resp in self.modem.handle_frame(payload):

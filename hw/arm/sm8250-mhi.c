@@ -497,22 +497,48 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan);
 static void link_update(Sm8250MhiState *s);
 static void esoc_drive_outputs(Sm8250MhiState *s);
 
+
+/* Inbound payloads are packets (QRTR/QMI/RMNET): one queued
+ * frame fills TREs in order and never coalesces with the next
+ * frame into one TRE, or the guest packet parser sees a merged
+ * length.  Queue elements are GByteArray frames. */
+static void pending_clear(Sm8250MhiState *s, uint32_t chan)
+{
+    GByteArray *f;
+    if (!s->pending[chan]) {
+        return;
+    }
+    while ((f = g_queue_pop_head(s->pending[chan])) != NULL) {
+        g_byte_array_free(f, TRUE);
+    }
+    s->pending_bytes[chan] = 0;
+}
+
+static void pending_push(Sm8250MhiState *s, uint32_t chan,
+                         const uint8_t *data, uint32_t len)
+{
+    GByteArray *f = g_byte_array_new();
+    if (!s->pending[chan]) {
+        s->pending[chan] = g_queue_new();
+    }
+    g_byte_array_append(f, data, len);
+    g_queue_push_tail(s->pending[chan], f);
+    s->pending_bytes[chan] += len;
+}
+
 void sm8250_mhi_inject(Sm8250MhiState *s, uint32_t chan,
                        const uint8_t *data, uint32_t len)
 {
     if (chan >= s->max_chan || !len) {
         return;
     }
-    if (!s->pending[chan]) {
-        s->pending[chan] = g_byte_array_new();
-    }
-    if (s->pending[chan]->len + len > (1u << 20)) {
+    if (s->pending_bytes[chan] + len > (1u << 20)) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sm8250-mhi: chan %u pending queue full, dropped\n",
                       chan);
         return;
     }
-    g_byte_array_append(s->pending[chan], data, len);
+    pending_push(s, chan, data, len);
     if (!s->in_xfer) {
         process_chan(s, chan);
     }
@@ -669,7 +695,8 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
         }
 
         if (c.w1 == CH_INBOUND || c.w1 == CH_INBOUND_COALESCED) {
-            GByteArray *q = s->pending[chan];
+            GByteArray *q = s->pending[chan] ?
+                g_queue_peek_head(s->pending[chan]) : NULL;
             uint32_t n;
 
             if (!q || !q->len) {
@@ -680,6 +707,11 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
                 break;
             }
             g_byte_array_remove_range(q, 0, n);
+            s->pending_bytes[chan] -= n;
+            if (!q->len) {
+                g_queue_pop_head(s->pending[chan]);
+                g_byte_array_free(q, TRUE);
+            }
             c.rp = ring_next(&c, c.rp);
             ctxt_write_rp(s, s->ccabap, chan, c.rp);
             if (!chain) {
@@ -715,10 +747,7 @@ static void process_chan(Sm8250MhiState *s, uint32_t chan)
                 uint32_t pair = chan ^ 1;
 
                 if (pair < s->max_chan) {
-                    if (!s->pending[pair]) {
-                        s->pending[pair] = g_byte_array_new();
-                    }
-                    g_byte_array_append(s->pending[pair], buf, len);
+                    pending_push(s, pair, buf, len);
                 }
             }
             s->in_xfer = false;
@@ -815,14 +844,16 @@ static void process_cmd(Sm8250MhiState *s)
                 break;
             case CMD_RESET:
                 set_chan_state(s, chan, CH_DISABLED);
-                if (s->pending[chan]) {
-                    g_byte_array_set_size(s->pending[chan], 0);
-                }
+                pending_clear(s, chan);
                 break;
             default:
                 code = CC_UNDEFINED;
                 qemu_log_mask(LOG_GUEST_ERROR,
-                              "sm8250-mhi: unknown command %u\n", cmd);
+                              "sm8250-mhi: unknown command %u chan %u "
+                              "ptr 0x%" PRIx64 " dword0 0x%x "
+                              "dword1 0x%x\n", cmd, chan,
+                              ldq_le_p(tre), ldl_le_p(tre + 8),
+                              dword1);
                 break;
             }
         }
@@ -860,9 +891,7 @@ static void mhi_reset_state(Sm8250MhiState *s)
     memset(s->chan_state, 0, sizeof(s->chan_state));
     memset(s->er_pending, 0, sizeof(s->er_pending));
     for (i = 0; i < SM8250_MHI_MAX_CHAN; i++) {
-        if (s->pending[i]) {
-            g_byte_array_set_size(s->pending[i], 0);
-        }
+        pending_clear(s, i);
     }
     update_irq(s);
 }
@@ -1994,9 +2023,7 @@ static int sm8250_mhi_post_load(void *opaque, int version_id)
 
     /* Pending payload queues are not migrated; drop them. */
     for (i = 0; i < SM8250_MHI_MAX_CHAN; i++) {
-        if (s->pending[i]) {
-            g_byte_array_set_size(s->pending[i], 0);
-        }
+        pending_clear(s, i);
     }
     /*
      * Snapshot ep_cfg predates the MMC=5 cap (run156 still

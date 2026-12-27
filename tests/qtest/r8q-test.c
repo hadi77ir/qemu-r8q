@@ -3658,6 +3658,26 @@ static void test_mhi_modem_chardev(void)
     g_assert_cmphex((readl(ering1 + 16 + 12) >> 16) & 0xff, ==, 0x22);
     g_assert_cmphex(readl(ering1 + 16 + 12) >> 24, ==, 13);
     g_assert_cmphex(readl(ccabap + 14 * 44 + 28), ==, (uint32_t)rring);
+    /* Packet-true inbound: two queued frames fill two TREs,
+     * never coalesce into one (QRTR parser length). */
+    mhi_tre(iring + 16, ibuf + 0x100, 64, (2u << 16) | BIT(9));
+    mhi_tre(iring + 32, ibuf + 0x200, 64, (2u << 16) | BIT(9));
+    writeq(bar + 0x400 + 13 * 8, iring + 48); /* CHDB13 */
+    frame[3] = 5; /* len incl. chan, 4 B payload */
+    frame[4] = 13;
+    memcpy(frame + 5, "pkt1", 4);
+    memcpy(frame + 9, frame, 5);
+    memcpy(frame + 14, "pkt2", 4);
+    g_assert_cmpint(send(sock, frame, 18, 0), ==, 18);
+    for (i = 0; i < 200 && readl(ibuf + 0x200) != 0x32746b70U; i++) {
+        g_usleep(10000); /* "pkt2" LE in second TRE buffer */
+    }
+    g_assert_cmphex(readl(ibuf + 0x100), ==, 0x31746b70U);
+    g_assert_cmphex(readl(ibuf + 0x200), ==, 0x32746b70U);
+    /* ER1[2],[3]: TX chan 13, len 4 each. */
+    g_assert_cmphex(readl(ering1 + 32 + 12) >> 24, ==, 13);
+    g_assert_cmphex(readl(ering1 + 32 + 8) & 0xffff, ==, 4);
+    g_assert_cmphex(readl(ering1 + 48 + 8) & 0xffff, ==, 4);
     close(sock);
     qtest_end();
 }
