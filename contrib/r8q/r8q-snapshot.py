@@ -917,6 +917,29 @@ def cmd_resume(args):
                                 print(f"bp {label} dump failed:"
                                       f" {e!r}", flush=True)
                     watch.prev_arg = regs[2]
+                # R8Q_BP_DUMP_REGS=name: dump 64 B at x0/x1
+                # and the C string at each first qword (stage
+                # 142: subsys_desc name is first field, pin
+                # sysmon source/dest at sysmon_send_event).
+                if name == os.environ.get("R8Q_BP_DUMP_REGS"):
+                    for label, ptr in (("x0", regs[0]),
+                                       ("x1", regs[1])):
+                        try:
+                            raw = bytes.fromhex(
+                                gdb.send(f"m{ptr:x},40"))
+                            print(f"    bp-{label} @{ptr:#x}: "
+                                  + raw.hex(), flush=True)
+                            q0 = struct.unpack_from(
+                                "<Q", raw)[0]
+                            s = bytes.fromhex(
+                                gdb.send(f"m{q0:x},20"))
+                            print(f"    bp-{label}-str: "
+                                  + repr(s.split(
+                                      b"\0")[0]),
+                                  flush=True)
+                        except Exception as e:
+                            print(f"bp {label} dump failed:"
+                                  f" {e!r}", flush=True)
                 if name == "hyp_deadloop":
                     print("hyp regs " + " ".join(
                         f"x{i}={regs[i]:#x}" for i in range(31)) +

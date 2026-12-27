@@ -486,7 +486,14 @@ class Sdx55:
         try:
             msg = qmi.decode_bare(SSCTL, 0, payload)
         except ValueError:
+            print("sdx55-sim: ssctl undecodable len=%d"
+                  % len(payload), file=sys.stderr, flush=True)
             return []
+        print("sdx55-sim: ssctl msg=%#x txn=%d tlvs=%s"
+              % (msg.msg_id, msg.txn,
+                 [(hex(t.type), t.value.hex())
+                  for t in msg.tlvs]),
+              file=sys.stderr, flush=True)
         if msg.msg_id in (0x20, 0x21, 0x23):
             resp = qmi.Message(SSCTL, 0, qmi.RESP, msg.txn,
                                msg.msg_id, [qmi.result_tlv()],
@@ -555,6 +562,18 @@ class Sdx55:
                 if svc == SSCTL:
                     replies = self._ssctl(body)
                 else:
+                    try:
+                        m = qmi.decode_bare(svc, 0, body)
+                        print("sdx55-sim: qmi svc=%d msg=%#x "
+                              "txn=%d tlvs=%s"
+                              % (svc, m.msg_id, m.txn,
+                                 [(hex(t.type),
+                                   t.value.hex())
+                                  for t in m.tlvs]),
+                              file=sys.stderr, flush=True)
+                    except ValueError:
+                        pass
+
                     try:
                         replies = self.modem.handle_bare(
                             svc, 0, body)
