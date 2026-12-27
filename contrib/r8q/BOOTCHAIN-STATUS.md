@@ -4312,3 +4312,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     then boot_completed/pullup/adb/camera.  GSI W2:
     disk Dec24 image, new enforcing image transfer +
     super-repack vbmeta flags=3 + fresh capture owed.
+134. Run201-204 QRTR on IPCR, cycle persists, exact stop.
+    Channel identity settled from stock DT kona-mhi.dtsi:
+    QMI0 14/15, QMI1 16/17 (QMUX UCI, never STARTed),
+    IP_CTRL 18/19 (not QMI), IPCR 20/21 = QRTR mhi_qrtr
+    net-id 3, DIAG 4/5 QDSS 8/9 DCI 26/27 DUN 32/33
+    IP_HW0 100/101 RSC 104 RMNET_CTL 109/110.  Sim now
+    peers QRTR v1 on IPCR (HELLO reply, NEW_SERVER
+    DMS/NAS/VOICE/UIM/SSCTL 43/v2/inst 0x10, bare-QMI
+    DATA, RESUME_TX), WAKE# steady in AMSS, QEMU inbound
+    packet-true; qtest 47/47 container, python 31 OK.
+    Guest trace every cycle: DCI chan26 HDLC 22 B
+    7e0111009a1d..., QRTR HELLO chan20 src 1:ctrl dst
+    -1:ctrl len20.  Announcements delivered (ER2 TX;
+    run204 re-announce x5 s: 64 ER2 events) under node
+    0, node 3 (DT net-id), broadcast and unicast HELLO:
+    no QMI DATA ever, notify 9 at wall 1158/1174,
+    cycle unchanged, no boot_completed/pullup.  Cmd 73
+    before each START batch: ptr IOVA dword0 0xff
+    dword1 0x490000, CC code16; identity unknown,
+    buffer dump logged next run.  ril-daemon exits 255
+    t=131.5, vendor.ril-daemon rild-dummy missing,
+    ISehRadio/slot1 absent.  Next: cmd73 buffer +
+    caller BP, esoc notify9 caller/mdm_helper timeout
+    BP, qrtr-ns/sysmon lookup evidence; cycle cause is
+    not QRTR announcement absence alone.

@@ -846,8 +846,18 @@ static void process_cmd(Sm8250MhiState *s)
                 set_chan_state(s, chan, CH_DISABLED);
                 pending_clear(s, chan);
                 break;
-            default:
+            default: {
+                uint8_t buf[64];
+                uint32_t n = MIN(ldl_le_p(tre + 8) & 0xffff,
+                                 (uint32_t)sizeof(buf));
                 code = CC_UNDEFINED;
+                if (n && dma_read(s, ldq_le_p(tre), buf, n)) {
+                    error_report("sm8250-mhi: unknown command %u "
+                                 "buffer %u B head %02x%02x%02x%02x"
+                                 "%02x%02x%02x%02x", cmd, n,
+                                 buf[0], buf[1], buf[2], buf[3],
+                                 buf[4], buf[5], buf[6], buf[7]);
+                }
                 error_report(
                               "sm8250-mhi: unknown command %u chan %u "
                               "ptr 0x%" PRIx64 " dword0 0x%x "
@@ -855,6 +865,7 @@ static void process_cmd(Sm8250MhiState *s)
                               ldq_le_p(tre), ldl_le_p(tre + 8),
                               dword1);
                 break;
+            }
             }
         }
         if (trace_event_budget(s)) {
