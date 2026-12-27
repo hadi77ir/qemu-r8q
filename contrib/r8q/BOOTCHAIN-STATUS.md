@@ -4433,3 +4433,25 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     instead of burning cap.  Long boot/pullup is gated on
     modem waiter, not wall time: fix cycle first, then
     rerun lean long.  Push proxy-closed, ahead 11+.
+140. Runs212-215 mdm_helper waiter is esoc request, not Sahara.
+    Symbolized run211: mdm_notify x0=5 caller
+    esoc_dev_ioctl+0x668 (userspace), esocnotify 11 caller
+    mdm_status_change+0x118, 9 escalation mdm_notify+0x378.
+    SAHARA chan2/3 are SBL-EE only (kona-mhi.dtsi), EFS
+    chan10/11 AMSS.  Sim gained Sahara boot peer + EFS
+    memory-debug peer (7a986d80a6, synthetic region,
+    payload discarded unparsed).  Run212 SBL dwell: HELLO
+    sent, createdev never hit, still IMG_XFER_FAIL guest
+    ~112.  Run213 status rise in SBL: esocnotify 11, same
+    fail, no Sahara START.  r8q modem boots own flash
+    after BHI sbl1; AMSS-on-M0 restored.  Run214 EFS
+    HELLO mode2 sent, chan10/11 never STARTed, same fail.
+    Run215 ioctl BPs: cc07, WAIT_FOR_REQ 8004cc02 blocks
+    wall329->655 (status 398, mission/createdev x7), then
+    4004cc0a + 4004cc03 notify5 immediately, WAIT again.
+    Waiter is what WAIT_FOR_REQ returns / why mdm_helper
+    rejects it, upstream of Sahara/EFS/QMI.  Next: read
+    request value at ioctl return, cc0a identity, kernel
+    queue condition for IMG_XFER request.  No QMI DATA,
+    boot_completed, pullup or camera claimed.  Push
+    proxy-reset, ahead 13+, backoff retry owed.
