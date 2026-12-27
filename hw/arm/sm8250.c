@@ -3838,7 +3838,9 @@ static bool sm8250_gpu_translate(uint64_t va, hwaddr *pa)
  * context read and MSI write faulted unmapped and the
  * guest never consumed M0/EE events.
  */
-bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
+static bool sm8250_apps_smmu_translate_sids(uint64_t va, hwaddr *pa,
+                                            const uint32_t *sids,
+                                            int num_sids)
 {
     /*
      * Stream-specific CB first (run176): scanning all CBs
@@ -3852,11 +3854,10 @@ bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
      * aperture-offset form was an artefact of the wrong
      * starting level for T0SZ 32.
      */
-    static const uint32_t sids[] = { 0x1d00, 0x1d01 };
     bool matched = false;
     int i, n;
 
-    for (i = 0; i < ARRAY_SIZE(sids); i++) {
+    for (i = 0; i < num_sids; i++) {
         for (n = 0; n < 128; n++) {
             uint32_t smr, s2cr, mask, id;
             hwaddr cb_base;
@@ -3882,6 +3883,14 @@ bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
         return false; /* stream CB is authoritative */
     }
     return sm8250_smmu_cb_translate(0x15080000, 96, va, pa);
+}
+
+bool sm8250_apps_smmu_translate(uint64_t va, hwaddr *pa)
+{
+    static const uint32_t sids[] = { 0x1d00, 0x1d01 };
+
+    return sm8250_apps_smmu_translate_sids(va, pa, sids,
+                                           ARRAY_SIZE(sids));
 }
 
 static bool sm8250_gpu_read32(uint64_t va, uint32_t *val)
@@ -5648,7 +5657,17 @@ static bool sm8250_dwc3_dma_translate(uint64_t va, hwaddr *pa)
         *pa = va;
         return true;
     }
-    return sm8250_smmu_cb_translate(0x15080000, 96, va, pa) &&
+    /*
+     * Stream-specific CB: sm8250.dtsi usb_1_dwc3
+     * iommus = <&apps_smmu 0x0 0x0>.  Scanning all CBs
+     * (run228) matched another device's low-VA mapping,
+     * so USBRESET/CONNDONE landed in the wrong page and
+     * the guest never queued EP0 -- the run176 lesson.
+     */
+    static const uint32_t sids[] = { 0x0 };
+
+    return sm8250_apps_smmu_translate_sids(va, pa, sids,
+                                           ARRAY_SIZE(sids)) &&
            *pa >= 0x80000000ULL && *pa < 0x280000000ULL;
 }
 
