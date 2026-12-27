@@ -4404,3 +4404,20 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next: who waits (mdm_helper/sysmon SSCTL lookup
     vs rmtfs/EFS client expectation), then QMI DATA,
     long run past boot_completed pullup/camera.
+138. Run210 AP QRTR service table decoded, waiter narrowed.
+    Sim dropped guest NEW_SERVER as unmodelled; now decodes
+    ctrl payloads and records qrtr_ap_services (4a1b8f3baf,
+    unittest 27 OK).  Run210 cap1500 CPUs10-11 guest
+    t~118: AP announces 34 services/cycle to node 3:
+    svc64 inst0x101 (servreg/pd_mapper), svc53 inst0x1001,
+    svc1053 inst1, svc4096 inst1-10, svc4097 (DIAG) many
+    instances.  No RMTFS svc14: vendor.rmt_storage stops
+    itself t=95.4, tftp_server/pd_mapper/qrtr-ns/mdm_helper
+    run.  No QMI DATA, mdmnotify x0=5 wall1241 guest~113
+    (~15 guest-s after mission) -> esocnotify 9 primary
+    crash, cycle persists, no boot_completed/pullup.
+    Waiter is not announcement absence and not RMTFS
+    registration; candidates servreg64/svc53 client use by
+    modem, or esoc/mdm_helper status-sequence timeout.
+    Run211: lean BPs only, cap4200 past-boot400, long run
+    for boot_completed -> configfs retry -> pullup/adb.
