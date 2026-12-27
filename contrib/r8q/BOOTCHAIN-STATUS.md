@@ -4455,3 +4455,27 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     queue condition for IMG_XFER request.  No QMI DATA,
     boot_completed, pullup or camera claimed.  Push
     proxy-reset, ahead 13+, backoff retry owed.
+141. Runs216-219 WAIT_FOR_REQ req=1, Sahara transfer live.
+    Run216 bp-arg dump: cc0a arg=1, cc03 arg=5 same slot;
+    disasm: cc0a=esoc_set_boot_fail_action, cc0b=
+    set_n_pon_tries, cc07=register_req_eng.  Run217
+    queuereq BP: req x0=1 queued wall359, caller
+    mdm4x_do_first_power_on+0x100; WAIT returns then,
+    mdm_helper fails transfer ~15 guest-s later.  Fix:
+    sim dwells SBL, Sahara HELLO mode=0 chan3, AMSS
+    only after DONE (acd8391e68, unittests 32 OK).
+    Run218 dwell: HELLO sent, chan2/3 never STARTed;
+    ee-gate ee=1 ctxt_ok=0: EE event dropped before
+    ECABAP programmed, replay was AMSS-only.  Fix
+    bf1c45f21f replay EE on M0 any non-PBL, container
+    build clean.  Run219 cap2100 CPUs10-11: Sahara
+    HELLO_RESP, 4096 B discarded, EOI, DONE, AMSS;
+    EFS sync chan10/11; mdmnotify 1 then 2 (no
+    IMG_XFER_FAIL); QRTR DATA type1 to DMS port258
+    and SSCTL port299 answered.  New exact stop:
+    panic wall826 guest t~154, lr notif_timeout_
+    handler+0x34, mdmnotify 9 caller mdm_get_restart_
+    reason+0x18c; no boot_completed/pullup/camera.
+    Next: which subsystem notif times out (sysmon
+    SSCTL event registration/indication), then lean
+    long run pullup/camera.  Push retry owed.
