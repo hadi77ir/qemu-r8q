@@ -4421,3 +4421,15 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     modem, or esoc/mdm_helper status-sequence timeout.
     Run211: lean BPs only, cap4200 past-boot400, long run
     for boot_completed -> configfs retry -> pullup/adb.
+139. Run211 lean-BP long run panics before boot_completed.
+    Lean BP set (pullup/runstop/panic/mdmnotify/esocnotify/
+    createdev/mission) roughly doubled guest rate vs run210
+    (t90.8 wall244 vs t92 wall486): high-frequency BPs were
+    a real throughput tax.  Cap4200 past-boot400 CPUs10-11:
+    mission/createdev cycles, mdmnotify x0=5 wall619,
+    panic BP wall839 guest t~133, sample frozen t=133.3,
+    usb-peer attach ok waiting pullup, no boot_completed,
+    no pullup/runstop, no QMI DATA.  Killed panicked guest
+    instead of burning cap.  Long boot/pullup is gated on
+    modem waiter, not wall time: fix cycle first, then
+    rerun lean long.  Push proxy-closed, ahead 11+.
