@@ -1233,7 +1233,11 @@ static void mhi_set_state(Sm8250MhiState *s, uint32_t want)
         }
         if (ok && c.rbase) {
             post_event(s, 0, 0, want, 0, 0, EVT_ST);
-            if (want == MHI_M0 && s->ee == SM8250_MHI_EE_AMSS) {
+            if (want == MHI_M0 && s->ee != SM8250_MHI_EE_PBL) {
+                /* SBL too (run218): EE=1 arrived before
+                 * ECABAP was programmed, event dropped,
+                 * guest never created Sahara chan2/3
+                 * devices for mdm_helper's IMG transfer. */
                 post_event(s, 0, 0, s->ee, 0, 0, EVT_EE);
             }
         }
