@@ -4382,3 +4382,25 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     event len/ptr in post log; check chan21 guest
     state and completion-code expectation (EOT vs
     EOB) before QMI lookup can happen.
+137. Run207-209 event ptr is TRE address, QRTR DL live.
+    Run207 BPs mhi_notify 8771dfc/update_channel_state
+    8775be4 (kallsym slide 170000): both 0, qrtrdl 0,
+    post trace len=52 ptr=0x203a0000 buffer addr.
+    Run208 gate BPs in mhi_process_data_event_ring:
+    gatepass (chan+264==1) x50, bufloop 0: drop in
+    ptr/ring validation.  Guest disasm: event ptr must
+    lie in chan ring DMA range (base [chan+120], rp
+    [152], wp [160]); model posted buffer address, so
+    ptr-base wraps and rp==next drops every event.
+    Fix 00d5e5a93c: post TRE address inbound+outbound,
+    trace len/ptr, qtest asserts ptr==TRE; container
+    MHI qtests 3/3.  Run209 cap1800 CPUs10-11:
+    bufloop=gatepass, qrtrdl x30, qrtrpost x30,
+    mhinotify x90, guest sends QRTR HELLO x3 +
+    NEW_SERVER type4 x102 to node 3.  DL dispatch
+    proven; no QMI DATA yet (no client lookup: ril/
+    ssgqmigd absent), notify9 still cycles, guest
+    t=133.6 at cap, no boot_completed/pullup/panic.
+    Next: who waits (mdm_helper/sysmon SSCTL lookup
+    vs rmtfs/EFS client expectation), then QMI DATA,
+    long run past boot_completed pullup/camera.
