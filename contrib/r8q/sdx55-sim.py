@@ -108,6 +108,36 @@ QRTR_SERVICES = (
     (43, 2, 0x10, 0x12b),          # SSCTL, SDX55M instance
 )
 SSCTL = 43
+# Sahara (kona-mhi.dtsi SAHARA 2 UL/3 DL, mhi,ee=BIT(1)
+# SBL only): after BHI sbl1, real SBL pulls the boot chain
+# from mdm_helper/ks over Sahara before AMSS.  Declaring
+# AMSS on M0 alone (run161 shortcut) leaves mdm_helper's
+# image transfer unserved: it notifies ESOC_IMG_XFER_FAIL
+# via esoc ioctl (run211 mdm_notify x0=5 caller
+# esoc_dev_ioctl+0x668), esoc escalates PRIMARY_CRASH and
+# SSR cycles to panic.  The sim therefore dwells in SBL
+# and speaks Sahara target: HELLO -> HELLO_RESP ->
+# READ_DATA -> data -> END_OF_IMAGE -> DONE -> DONE_RESP,
+# then AMSS.  Image payload is counted and discarded
+# unparsed, never stored or executed; one bounded prefix
+# request stands for the transfer (labelled model choice,
+# image id from the downstream mdm_helper table).
+SAHARA_UL, SAHARA_DL = 2, 3
+SAHARA_HELLO, SAHARA_HELLO_RESP = 1, 2
+SAHARA_READ_DATA, SAHARA_EOI = 3, 4
+SAHARA_DONE, SAHARA_DONE_RESP = 5, 6
+SAHARA_IMAGE = 6                   # apps.mbn in ks table
+SAHARA_READ_LEN = 4096
+# EFS sync (kona-mhi.dtsi EFS 10 UL/11 DL, AMSS): modem
+# periodically hands NV/EFS regions to mdm_helper ks -m
+# via Sahara memory-debug; unanswered, mdm_helper
+# notifies IMG_XFER_FAIL and esoc SSR cycles.  Sim offers
+# one small synthetic region, never real NV data.
+EFS_UL, EFS_DL = 10, 11
+SAHARA_RESET, SAHARA_RESET_RESP = 7, 8
+SAHARA_MEM_DEBUG, SAHARA_MEM_READ = 9, 10
+EFS_TABLE_ADDR, EFS_REGION_ADDR = 0x1000, 0x2000
+EFS_REGION_LEN = 512
 
 
 def _load_qmi():
@@ -179,6 +209,9 @@ class Sdx55:
         # DATA and SSR cycle persisted; net-id is the only
         # DT-given identity for this transport).
         self.qrtr_node = 3
+        self.sahara_stage = "idle"  # idle|efs-hello|efs-*
+        self.sahara_bytes = 0
+        self._efs_table = b""
 
     # -- derived outputs -------------------------------------------
     @property
@@ -373,8 +406,23 @@ class Sdx55:
             self.mhi = want
             if want in ("ready", "m0") and self.boot == "sbl" \
                     and self.ee_stage == 1:
+                # r8q modem boots from own flash after BHI
+                # sbl1: guest creates no SBL Sahara devices
+                # (run212/213 dwell: createdev never hit,
+                # mdm_helper still IMG_XFER_FAIL), so AMSS
+                # on M0 stands.  mdm_helper's transfer is
+                # the EFS sync on chan10/11 after AMSS.
                 self._advance("amss", self.virtual_ms)
-            return self._report()
+            out = self._report()
+            if want == "m0" and self.boot == "amss" \
+                    and self.sahara_stage == "idle":
+                self.sahara_stage = "efs-hello"
+                out.append(frame(EFS_DL, struct.pack(
+                    "<12I", SAHARA_HELLO, 48, 2, 1, 0x400, 2,
+                    0, 0, 0, 0, 0, 0)))
+                print("sdx55-sim: efs sahara HELLO mode=2",
+                      file=sys.stderr, flush=True)
+            return out
         else:
             return [control_frame({"type": "error",
                                    "error": "unknown control",
@@ -544,13 +592,102 @@ class Sdx55:
                                 port=src_port)))
         return out
 
+    # -- Sahara target (SBL image transfer) -------------------------
+    def _feed_sahara(self, payload):
+        # Payload bytes are never logged, stored or parsed.
+        if self.sahara_stage == "read":
+            self.sahara_bytes += len(payload)
+            self.sahara_stage = "eoi"
+            print("sdx55-sim: sahara data %d B discarded, EOI"
+                  % len(payload), file=sys.stderr, flush=True)
+            return [frame(SAHARA_DL, struct.pack(
+                "<4I", SAHARA_EOI, 16, SAHARA_IMAGE, 0))]
+        if len(payload) < 8:
+            self.counters["dropped"] += 1
+            return [control_frame({
+                "type": "drop", "chan": SAHARA_UL,
+                "reason": "short Sahara packet"})]
+        cmd, length = struct.unpack_from("<2I", payload)
+        print("sdx55-sim: sahara cmd=%d len=%d stage=%s"
+              % (cmd, length, self.sahara_stage),
+              file=sys.stderr, flush=True)
+        if cmd == SAHARA_HELLO_RESP and \
+                self.sahara_stage == "hello":
+            self.sahara_stage = "read"
+            return [frame(SAHARA_DL, struct.pack(
+                "<5I", SAHARA_READ_DATA, 20, SAHARA_IMAGE, 0,
+                SAHARA_READ_LEN))]
+        if cmd == SAHARA_DONE and self.sahara_stage == "eoi":
+            self.sahara_stage = "done"
+            out = [frame(SAHARA_DL, struct.pack(
+                "<3I", SAHARA_DONE_RESP, 12, 1))]
+            self._advance("amss", self.virtual_ms)
+            print("sdx55-sim: sahara done, AMSS (%d B total)"
+                  % self.sahara_bytes, file=sys.stderr,
+                  flush=True)
+            return out + self._report()
+        self.counters["dropped"] += 1
+        return [control_frame({
+            "type": "drop", "chan": SAHARA_UL,
+            "reason": "Sahara cmd %d in stage %s"
+                      % (cmd, self.sahara_stage)})]
+
+    def _feed_efs(self, payload):
+        if len(payload) < 8:
+            self.counters["dropped"] += 1
+            return [control_frame({
+                "type": "drop", "chan": EFS_UL,
+                "reason": "short Sahara packet"})]
+        cmd, length = struct.unpack_from("<2I", payload)
+        print("sdx55-sim: efs cmd=%d len=%d stage=%s"
+              % (cmd, length, self.sahara_stage),
+              file=sys.stderr, flush=True)
+        if cmd == SAHARA_HELLO_RESP and \
+                self.sahara_stage == "efs-hello":
+            self.sahara_stage = "efs-table"
+            entry = struct.pack("<3I20s20s", 0,
+                                EFS_REGION_ADDR,
+                                EFS_REGION_LEN,
+                                b"synthetic-efs", b"efs1.bin")
+            self._efs_table = entry
+            return [frame(EFS_DL, struct.pack(
+                "<4I", SAHARA_MEM_DEBUG, 16, EFS_TABLE_ADDR,
+                len(entry)))]
+        if cmd == SAHARA_MEM_READ and len(payload) >= 16:
+            addr, want = struct.unpack_from("<2I", payload, 8)
+            if addr == EFS_TABLE_ADDR:
+                data = self._efs_table[:want]
+            elif addr == EFS_REGION_ADDR:
+                data = bytes(EFS_REGION_LEN)[:want]
+            else:
+                data = bytes(want)
+            return [frame(EFS_DL, data)]
+        if cmd == SAHARA_RESET:
+            self.sahara_stage = "efs-done"
+            print("sdx55-sim: efs sync done",
+                  file=sys.stderr, flush=True)
+            return [frame(EFS_DL, struct.pack(
+                "<2I", SAHARA_RESET_RESP, 8))]
+        self.counters["dropped"] += 1
+        return [control_frame({
+            "type": "drop", "chan": EFS_UL,
+            "reason": "EFS Sahara cmd %d stage %s"
+                      % (cmd, self.sahara_stage)})]
+
     # -- MHI payload --------------------------------------------------
     def feed_mhi(self, chan, payload):
+        # Sahara payload head is firmware bytes: never log it.
+        head = "discarded" if chan == SAHARA_UL else \
+            payload[:32].hex()
         print("sdx55-sim: mhi chan=%d len=%d head=%s boot=%s "
-              "link=%s mhi=%s" % (chan, len(payload),
-                                  payload[:32].hex(), self.boot,
-                                  self.link, self.mhi),
+              "link=%s mhi=%s" % (chan, len(payload), head,
+                                  self.boot, self.link,
+                                  self.mhi),
               file=sys.stderr, flush=True)
+        if chan == SAHARA_UL:
+            return self._feed_sahara(payload)
+        if chan == EFS_UL:
+            return self._feed_efs(payload)
         if chan not in (self.qmi_out, IPCR_UL):
             self.counters["dropped"] += 1
             return [control_frame({

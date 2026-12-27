@@ -45,7 +45,24 @@ def boot_to_amss(sim):
     assert out[-1]["ee"] == 1  # SBL after first descriptor
     ctl(sim, {"type": "perst_asserted", "level": False})
     ctl(sim, {"type": "ltssm_en", "level": True})
-    return ctl(sim, {"type": "mhi_state", "state": "m0"})
+    frames = sim.feed_control({"type": "mhi_state",
+                               "state": "m0"})
+    # AMSS on M0 (own-flash boot) + EFS HELLO on chan11.
+    assert sim.boot == "amss"
+    assert any(f[4] == sdx.EFS_DL for f in frames)
+    sim.feed_mhi(sdx.EFS_UL, struct.pack(
+        "<12I", sdx.SAHARA_HELLO_RESP, 48, 2, 1, 0, 2,
+        0, 0, 0, 0, 0, 0))
+    sim.feed_mhi(sdx.EFS_UL, struct.pack(
+        "<4I", sdx.SAHARA_MEM_READ, 16,
+        sdx.EFS_TABLE_ADDR, 52))
+    sim.feed_mhi(sdx.EFS_UL, struct.pack(
+        "<4I", sdx.SAHARA_MEM_READ, 16,
+        sdx.EFS_REGION_ADDR, sdx.EFS_REGION_LEN))
+    sim.feed_mhi(sdx.EFS_UL, struct.pack(
+        "<2I", sdx.SAHARA_RESET, 8))
+    assert sim.sahara_stage == "efs-done"
+    return states(frames)
 
 
 class TestSdx55(unittest.TestCase):
