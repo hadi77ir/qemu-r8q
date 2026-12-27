@@ -5630,6 +5630,55 @@ enum {
 #define DWC3_DSTS_CONNECTSPD_MASK 0x7
 #define DWC3_DSTS_SPEED_HS 1
 
+
+/*
+ * DWC3 DMA addresses are IOVAs, not PAs (run227: GEVNTADR
+ * 0xeffff000, guest evt buf dma 0xefffe000; DRAM starts at
+ * 0x80000000, so physical writes there were lost and the
+ * guest never saw USBRESET/CONNDONE, never queued EP0).
+ * Translate through the apps SMMU context banks the guest
+ * programmed; DRAM-range addresses stay identity for
+ * snapshots/qtests that program PAs directly.  Chunked at
+ * page boundaries; unmapped chunks are dropped truthfully
+ * (read as zero) rather than written to MMIO.
+ */
+static bool sm8250_dwc3_dma_translate(uint64_t va, hwaddr *pa)
+{
+    if (va >= 0x80000000ULL && va < 0x280000000ULL) {
+        *pa = va;
+        return true;
+    }
+    return sm8250_smmu_cb_translate(0x15080000, 96, va, pa) &&
+           *pa >= 0x80000000ULL && *pa < 0x280000000ULL;
+}
+
+static void sm8250_dwc3_dma_rw(uint64_t va, void *buf,
+                               uint32_t len, bool write)
+{
+    uint8_t *p = buf;
+
+    while (len) {
+        hwaddr pa;
+        uint32_t chunk = MIN(len, 0x1000 - (va & 0xfff));
+
+        if (sm8250_dwc3_dma_translate(va, &pa)) {
+            if (write) {
+                physical_memory_write(pa, p, chunk);
+            } else {
+                physical_memory_read(pa, p, chunk);
+            }
+        } else if (!write) {
+            memset(p, 0, chunk);
+        } else {
+            error_report("sm8250-dwc3: DMA write unmapped "
+                         "iova=0x%" PRIx64, va);
+        }
+        va += chunk;
+        p += chunk;
+        len -= chunk;
+    }
+}
+
 static void sm8250_dwc3_update_irq(Sm8250Dwc3State *s)
 {
     bool level = s->gevnt_count &&
@@ -5648,7 +5697,7 @@ static void sm8250_dwc3_push_event(Sm8250Dwc3State *s, uint32_t event)
     if (!addr || size < 4 || s->gevnt_count + 4 > size) {
         return;
     }
-    physical_memory_write(addr + s->gevnt_pos, &le, 4);
+    sm8250_dwc3_dma_rw(addr + s->gevnt_pos, &le, 4, true);
     s->gevnt_pos = (s->gevnt_pos + 4) % size;
     s->gevnt_count += 4;
     sm8250_dwc3_update_irq(s);
@@ -5816,7 +5865,7 @@ static bool sm8250_dwc3_vh_trb_load(Sm8250Dwc3State *s,
         if (!e->active || !e->trb_addr) {
             return false;
         }
-        physical_memory_read(e->trb_addr, raw, sizeof(raw));
+        sm8250_dwc3_dma_rw(e->trb_addr, raw, sizeof(raw), false);
         trb->buf = le32_to_cpu(raw[0]) |
                    ((uint64_t)le32_to_cpu(raw[1]) << 32);
         trb->size = le32_to_cpu(raw[2]) & 0xffffffU;
@@ -5847,7 +5896,7 @@ static void sm8250_dwc3_vh_trb_complete(Sm8250Dwc3State *s,
         cpu_to_le32(trb->ctrl & ~DWC3_TRB_HWO),
     };
 
-    physical_memory_write(e->trb_addr + 8, raw, sizeof(raw));
+    sm8250_dwc3_dma_rw(e->trb_addr + 8, raw, sizeof(raw), true);
     if (trb->ctrl & DWC3_TRB_CHN) {
         e->trb_addr += 16;
         e->trb_off = 0;
@@ -5913,8 +5962,8 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
         uint32_t take = MIN(cap, len - done);
 
         if (take) {
-            physical_memory_write(trb.buf + e->trb_off,
-                                  data + done, take);
+            sm8250_dwc3_dma_rw(trb.buf + e->trb_off,
+                               (void *)(data + done), take, true);
         }
         e->trb_off += take;
         done += take;
@@ -5968,8 +6017,8 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
         uint32_t take = MIN(cap, wanted - *out_len);
 
         if (take) {
-            physical_memory_read(trb.buf + e->trb_off,
-                                 out + *out_len, take);
+            sm8250_dwc3_dma_rw(trb.buf + e->trb_off,
+                               out + *out_len, take, false);
         }
         e->trb_off += take;
         *out_len += take;
