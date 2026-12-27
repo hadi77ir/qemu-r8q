@@ -439,7 +439,9 @@ class Sdx55:
         out = []
         if ptype == QRTR_HELLO:
             self.qrtr_ap_node = src_node
-            if dst_node:
+            # Guest HELLO dst is broadcast -1 (run201 trace:
+            # src 1:ctrl dst -1:ctrl); modem node stays 0.
+            if dst_node and dst_node != 0xffffffff:
                 self.qrtr_node = dst_node
             out += self._qrtr_announce()
         elif ptype == QRTR_DATA:

@@ -154,7 +154,7 @@ class TestSdx55(unittest.TestCase):
         sim = sdx.Sdx55(14)
         boot_to_amss(sim)
         hello = struct.pack("<8I", 1, sdx.QRTR_HELLO, 1,
-                            sdx.QRTR_PORT_CTRL, 0, 20, 0,
+                            sdx.QRTR_PORT_CTRL, 0, 20, 0xffffffff,
                             sdx.QRTR_PORT_CTRL) + struct.pack(
                                 "<5I", sdx.QRTR_HELLO, 0, 0, 0, 0)
         out = sim.feed_mhi(sdx.IPCR_UL, hello)
