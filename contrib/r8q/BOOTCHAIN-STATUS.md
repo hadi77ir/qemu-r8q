@@ -4360,3 +4360,25 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     DL callback never fires (ER/MSI/chan ctxt), mdm_
     notify caller BP (mdm_status_fn/errfatal/ssr_fn),
     then QMI lookup once DL delivers.
+136. Run206 SFR binary, ER2 chan21, DL drop inside evtask.
+    Cap2100 composed150 snapshot-mode CPUs10-11, SFR
+    cmd73 CC code1 x5 (fix live), guest cap end, no
+    panic/pullup/boot_completed/QMI claimed.  Post
+    trace chan identity: ER2 chan21 TX code2 x126,
+    ER2 chan20 x2, ER3 chan26 x2, CCs ER0.  MSI
+    vec3 x128; msihandlr x98 (irq1a9 ER0 x64, 1ab
+    ER2 x31, 1ac ER3 x3), evtask x33 mostly ER2
+    ptr da240: IRQ + event-ring consumption work,
+    wp advances.  qrtrprobe/assign/hello x3 cycles,
+    qrtrdl/qrtrpost/qrtrstatus 0: chan21 TX events
+    consumed by mhi_ev_task but never dispatched to
+    qcom_mhi_qrtr_dl_callback.  Drop is inside guest
+    data-event processing (chan state/client/ptr/code
+    validation), not ER/MSI/announcement absence.
+    mdmnotify x2: x0=5 lr 95fd3cc then esocnotify
+    x0=9 lr mdm_notify+0x378 wall1423; notify9 is
+    mdm_notify's own escalation, no SSR requester.
+    Next: BP mhi_notify/update_channel_state + trace
+    event len/ptr in post log; check chan21 guest
+    state and completion-code expectation (EOT vs
+    EOB) before QMI lookup can happen.
