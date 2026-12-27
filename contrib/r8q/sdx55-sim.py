@@ -164,6 +164,8 @@ class Sdx55:
         self.modem = None        # qmi.Modem, born at amss
         self.wake_epoch = None   # virtual_ms WAKE# first fell
         self.qrtr_ap_node = None  # learned from guest HELLO
+        self.qrtr_last_announce = None
+        self.qrtr_data_seen = False
         # Modem node: DT mhi_qrtr qcom,net-id = 3 (run202:
         # node 0 announcements delivered on ER2 but no QMI
         # DATA and SSR cycle persisted; net-id is the only
@@ -293,6 +295,20 @@ class Sdx55:
             self.counters["wake_edges"] = max(
                 self.counters["wake_edges"], edges)
         out += self._report()
+        # Re-announce QRTR services until a client talks:
+        # announcements racing qrtr-ns/sysmon lookup
+        # registration are lost (run202/203: delivered, no
+        # DATA), real AMSS service registration is not a
+        # single instant either.
+        if (self.qrtr_ap_node is not None
+                and not self.qrtr_data_seen
+                and self.boot == "amss" and self.link == "up"
+                and self.mhi == "m0"
+                and (self.qrtr_last_announce is None
+                     or virtual_ms - self.qrtr_last_announce
+                     >= 5000)):
+            self.qrtr_last_announce = virtual_ms
+            out += self._qrtr_announce()
         return out
 
     # -- control input ----------------------------------------------
@@ -386,8 +402,8 @@ class Sdx55:
         # Control announcements are broadcast (guest HELLO
         # dst -1:ctrl); downstream ipc_router forwards
         # NEW_SERVER to the name service from broadcast.
-        out = [self._qrtr_pkt(QRTR_HELLO, QRTR_PORT_CTRL,
-                              0xffffffff, QRTR_PORT_CTRL,
+        out = [self._qrtr_pkt(QRTR_HELLO, QRTR_PORT_CTRL, ap,
+                              QRTR_PORT_CTRL,
                               self._qrtr_ctrl(QRTR_HELLO))]
         for svc, ver, inst, port in QRTR_SERVICES:
             out.append(self._qrtr_pkt(
@@ -446,12 +462,14 @@ class Sdx55:
         out = []
         if ptype == QRTR_HELLO:
             self.qrtr_ap_node = src_node
+            self.qrtr_last_announce = self.virtual_ms
             # Guest HELLO dst is broadcast -1 (run201 trace:
             # src 1:ctrl dst -1:ctrl); modem node stays 3.
             if dst_node and dst_node != 0xffffffff:
                 self.qrtr_node = dst_node
             out += self._qrtr_announce()
         elif ptype == QRTR_DATA:
+            self.qrtr_data_seen = True
             svc = next((s for s, v, i, p in QRTR_SERVICES
                         if p == dst_port), None)
             if svc is None:
