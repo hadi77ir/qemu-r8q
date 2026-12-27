@@ -4479,3 +4479,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next: which subsystem notif times out (sysmon
     SSCTL event registration/indication), then lean
     long run pullup/camera.  Push retry owed.
+142. Runs220-221 notif timeout not reproduced, boot+pullup.
+    Run219 panic string is "Sysmon communication from %s
+    to %s taking too long" (SUBSYS_TO_SUBSYS_SYSMON,
+    CONFIG_PANIC_ON_SSR_NOTIF_TIMEOUT).  Run220 sysmonev
+    BP + desc dump (195ae7d65a QMI/BP logging): dest
+    esoc0 events cvpss/a650_zap/npu/ipa_fws, ssctlnew x1,
+    mdmnotify 1/2, no SSCTL packet reached sim, no panic
+    past t=154 (killed t=171.9, BP tax).  Run221 lean
+    cap4200 past-boot400 CPUs10-11: Sahara DONE AMSS,
+    DMS 0x5c txn1 answered, mdmnotify 1/2, no SSCTL
+    packet, BOOT_COMPLETED wall2543, pullup BP wall2562
+    guest t=213 configfs mtp,conn_gadget succeeded,
+    run_stop is_on=1.  Enumeration not proven: peer
+    SETUP not-attached then queued, DATA_IN NAK (EP0 TRB
+    never queued guest-side), peer death -> pullup off
+    wall2670.  usb-peer fixes: QUEUED setup accepted,
+    NOT_ATTACHED bounded retry, pullup event consumed
+    during ATTACH honoured, retry sleep 0.5s dilated.
+    No adb interface in mtp,conn_gadget config, camera/
+    voice unexercised.  Next: EP0 event/TRB path
+    (DEVTEN/USBRESET/CONNDONE, XFERNOTREADY), then
+    enumeration; adb config or shell surface for camera;
+    VOICE QMI client still absent (ril/ssgqmigd missing).

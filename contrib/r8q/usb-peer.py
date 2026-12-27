@@ -80,13 +80,19 @@ class Peer:
                     continue
                 if rop == REPLY and rseq == seq:
                     break
-            if status == NAK and attempt + 1 < retries:
-                time.sleep(0.05)
+            if status in (NAK, NOT_ATTACHED) and \
+                    attempt + 1 < retries:
+                # NOT_ATTACHED right after pullup/RESET is
+                # the guest still processing connect events
+                # (run221); bounded retry, truthful after.
+                time.sleep(0.5)
                 continue
             return status, data
         return NAK, b""
 
     def wait_pullup(self, timeout=600.0):
+        if self.pullup:
+            return True  # event consumed during ATTACH cmd
         deadline = time.time() + timeout
         self.sock.settimeout(5.0)
         try:
@@ -107,7 +113,9 @@ class Peer:
     def control_in(self, bm, req, value, index, length):
         setup = struct.pack("<BBHHH", bm, req, value, index, length)
         st, _ = self.cmd(SETUP, 0, 0, setup)
-        if st != OK:
+        # QUEUED: setup held until guest queues EP0 TRB
+        # (run221 pullup race); data stage retries on NAK.
+        if st not in (OK, QUEUED):
             raise IOError(f"setup in req={req} status={STATUS[st]}")
         data = b""
         while len(data) < length:
@@ -128,7 +136,7 @@ class Peer:
     def control_out(self, bm, req, value, index, data=b""):
         setup = struct.pack("<BBHHH", bm, req, value, index, len(data))
         st, _ = self.cmd(SETUP, 0, 0, setup)
-        if st != OK:
+        if st not in (OK, QUEUED):
             raise IOError(f"setup out req={req} status={STATUS[st]}")
         if data:
             st, _ = self.cmd(DATA_OUT, 0, 0, data)
