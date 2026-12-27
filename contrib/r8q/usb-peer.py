@@ -112,7 +112,7 @@ class Peer:
 
     def control_in(self, bm, req, value, index, length):
         setup = struct.pack("<BBHHH", bm, req, value, index, length)
-        st, _ = self.cmd(SETUP, 0, 0, setup)
+        st, _ = self.cmd(SETUP, 0, 0, setup, retries=1200)
         # QUEUED: setup held until guest queues EP0 TRB
         # (run221 pullup race); data stage retries on NAK.
         if st not in (OK, QUEUED):
@@ -120,7 +120,7 @@ class Peer:
         data = b""
         while len(data) < length:
             st, chunk = self.cmd(DATA_IN_REQ, 0x80, 0,
-                                 struct.pack("<I", length - len(data)))
+                                 struct.pack("<I", length - len(data)), retries=1200)
             if st != OK:
                 raise IOError(f"data in req={req} status={STATUS[st]}")
             if not chunk:
@@ -135,7 +135,7 @@ class Peer:
 
     def control_out(self, bm, req, value, index, data=b""):
         setup = struct.pack("<BBHHH", bm, req, value, index, len(data))
-        st, _ = self.cmd(SETUP, 0, 0, setup)
+        st, _ = self.cmd(SETUP, 0, 0, setup, retries=1200)
         if st not in (OK, QUEUED):
             raise IOError(f"setup out req={req} status={STATUS[st]}")
         if data:
@@ -181,8 +181,13 @@ def parse_config(data):
     return ifaces
 
 
-def enumerate_gadget(peer):
-    peer.cmd(RESET)
+def enumerate_gadget(peer, bus_reset=False):
+    # No bus RESET by default: pullup announce already sent
+    # USBRESET+CONNDONE.  A second RESET races the guest
+    # re-queueing its ep0 SETUP TRB and can drop pullup
+    # (run221 setup not-attached / DATA_IN NAK deadlock).
+    if bus_reset:
+        peer.cmd(RESET)
     dev = peer.control_in(0x80, 6, 0x0100, 0, 18)
     if len(dev) < 18:
         raise IOError(f"short device descriptor {dev.hex()}")
@@ -273,6 +278,9 @@ def main():
     ap.add_argument("--socket", default="/work/usb0.sock")
     ap.add_argument("--wait-pullup", type=float, default=900.0)
     ap.add_argument("--adb-shell", metavar="CMD")
+    ap.add_argument("--bus-reset", action="store_true",
+                    help="send bus RESET before enumeration "
+                         "(default off: pullup announce did)")
     ap.add_argument("--attach-only", action="store_true",
                     help="attach and hold (cable present), no enumeration")
     args = ap.parse_args()
@@ -290,7 +298,7 @@ def main():
     if not peer.wait_pullup(args.wait_pullup):
         print("usb-peer: no pullup (truthful absent)", flush=True)
         return 1
-    info = enumerate_gadget(peer)
+    info = enumerate_gadget(peer, bus_reset=args.bus_reset)
     print(json.dumps(info, indent=1), flush=True)
     if args.adb_shell:
         print("--- adb shell ---", flush=True)
