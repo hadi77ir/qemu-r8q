@@ -848,7 +848,7 @@ static void process_cmd(Sm8250MhiState *s)
                 break;
             default:
                 code = CC_UNDEFINED;
-                qemu_log_mask(LOG_GUEST_ERROR,
+                error_report(
                               "sm8250-mhi: unknown command %u chan %u "
                               "ptr 0x%" PRIx64 " dword0 0x%x "
                               "dword1 0x%x\n", cmd, chan,

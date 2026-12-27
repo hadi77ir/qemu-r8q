@@ -169,19 +169,19 @@ class TestSdx55(unittest.TestCase):
                             for p in pkts[1:]))
         # SSCTL service 43, instance ver2 | 0x10 << 8 (DT).
         self.assertIn((sdx.QRTR_NEW_SERVER, 43, 2 | 0x10 << 8,
-                       0, 0x12b), servers)
+                       3, 0x12b), servers)
         self.assertIn((sdx.QRTR_NEW_SERVER, qmi.DMS, 1 | 1 << 8,
-                       0, 0x102), servers)
+                       3, 0x102), servers)
         # Bare QMI DMS get-ids over QRTR DATA to DMS port.
         req = qmi.encode_bare(qmi.Message(qmi.DMS, 0, qmi.REQ,
                                           7, 0x25, []))
         data = struct.pack("<8I", 1, sdx.QRTR_DATA, 1, 0x4000,
-                           1, len(req), 0, 0x102) + req
+                           1, len(req), 3, 0x102) + req
         out = sim.feed_mhi(sdx.IPCR_UL, data)
         self.assertEqual(len(out), 2)   # response + RESUME_TX
         hdr = struct.unpack_from("<8I", out[0][5:])
         self.assertEqual((hdr[1], hdr[2], hdr[3], hdr[6], hdr[7]),
-                         (sdx.QRTR_DATA, 0, 0x102, 1, 0x4000))
+                         (sdx.QRTR_DATA, 3, 0x102, 1, 0x4000))
         resp = qmi.decode_bare(qmi.DMS, 0, out[0][5 + 32:])
         self.assertTrue(resp.is_response)
         self.assertEqual(resp.txn, 7)
@@ -192,7 +192,7 @@ class TestSdx55(unittest.TestCase):
         req = qmi.encode_bare(qmi.Message(sdx.SSCTL, 0, qmi.REQ,
                                           3, 0x23, []))
         data = struct.pack("<8I", 1, sdx.QRTR_DATA, 1, 0x4001,
-                           0, len(req), 0, 0x12b) + req
+                           0, len(req), 3, 0x12b) + req
         out = sim.feed_mhi(sdx.IPCR_UL, data)
         resp = qmi.decode_bare(sdx.SSCTL, 0, out[0][5 + 32:])
         self.assertEqual(qmi.result_error(resp.tlvs), 0)

@@ -164,7 +164,11 @@ class Sdx55:
         self.modem = None        # qmi.Modem, born at amss
         self.wake_epoch = None   # virtual_ms WAKE# first fell
         self.qrtr_ap_node = None  # learned from guest HELLO
-        self.qrtr_node = 0        # modem node, HELLO dst wins
+        # Modem node: DT mhi_qrtr qcom,net-id = 3 (run202:
+        # node 0 announcements delivered on ER2 but no QMI
+        # DATA and SSR cycle persisted; net-id is the only
+        # DT-given identity for this transport).
+        self.qrtr_node = 3
 
     # -- derived outputs -------------------------------------------
     @property
@@ -379,12 +383,15 @@ class Sdx55:
         node, sysmon SSCTL/ril lookups time out and esoc SSR
         cycles the modem (run200 notify 9 x3, then panic)."""
         ap = self.qrtr_ap_node
-        out = [self._qrtr_pkt(QRTR_HELLO, QRTR_PORT_CTRL, ap,
-                              QRTR_PORT_CTRL,
+        # Control announcements are broadcast (guest HELLO
+        # dst -1:ctrl); downstream ipc_router forwards
+        # NEW_SERVER to the name service from broadcast.
+        out = [self._qrtr_pkt(QRTR_HELLO, QRTR_PORT_CTRL,
+                              0xffffffff, QRTR_PORT_CTRL,
                               self._qrtr_ctrl(QRTR_HELLO))]
         for svc, ver, inst, port in QRTR_SERVICES:
             out.append(self._qrtr_pkt(
-                QRTR_NEW_SERVER, QRTR_PORT_CTRL, ap,
+                QRTR_NEW_SERVER, QRTR_PORT_CTRL, 0xffffffff,
                 QRTR_PORT_CTRL,
                 self._qrtr_ctrl(QRTR_NEW_SERVER, svc,
                                 ver | inst << 8,
@@ -440,7 +447,7 @@ class Sdx55:
         if ptype == QRTR_HELLO:
             self.qrtr_ap_node = src_node
             # Guest HELLO dst is broadcast -1 (run201 trace:
-            # src 1:ctrl dst -1:ctrl); modem node stays 0.
+            # src 1:ctrl dst -1:ctrl); modem node stays 3.
             if dst_node and dst_node != 0xffffffff:
                 self.qrtr_node = dst_node
             out += self._qrtr_announce()
