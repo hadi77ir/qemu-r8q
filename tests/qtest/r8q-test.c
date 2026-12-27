@@ -3612,11 +3612,13 @@ static void test_mhi_modem_chardev(void)
     g_assert_cmphex(readl(ecabap + 28), ==, (uint32_t)(ering + 32));
     g_assert_cmphex(readl(ecabap + 36), ==, (uint32_t)(ering + 0xff0));
 
-    /* START chan 12 + 13 + 14 (cmd 18) via command ring. */
-    mhi_tre(cring, 0, 0, (12u << 24) | (18u << 16));
-    mhi_tre(cring + 16, 0, 0, (13u << 24) | (18u << 16));
-    mhi_tre(cring + 32, 0, 0, (14u << 24) | (18u << 16));
-    writeq(bar + 0x70, cring + 48); /* CRDB */
+    /* SFR buffer registration (cmd 73, chan 0, 255 B zeroed,
+     * run205 mhi_init_sfr) then START chan 12 + 13 + 14. */
+    mhi_tre(cring, ibuf + 0x300, 255, 73u << 16);
+    mhi_tre(cring + 16, 0, 0, (12u << 24) | (18u << 16));
+    mhi_tre(cring + 32, 0, 0, (13u << 24) | (18u << 16));
+    mhi_tre(cring + 48, 0, 0, (14u << 24) | (18u << 16));
+    writeq(bar + 0x70, cring + 64); /* CRDB */
 
     /* Outbound payload reaches the peer framed with its chan. */
     memcpy(frame, "qmux-out", 8);
@@ -3643,16 +3645,19 @@ static void test_mhi_modem_chardev(void)
     }
     g_assert_cmphex(readl(ibuf), ==, 0x78756d71U);
     g_assert_cmpuint(readb(ibuf + 7), ==, '!');
-    /* ER0: [2,3,4] CMD_COMPLETION 0x21 chan 12/13/14
-     * (never chan data ER1, run198); ER1: [0,1]
-     * TX_EVENT 0x22 chan 12/13; RSC chan 14 ring
-     * untouched (rp still at posted TRE). */
+    /* ER0: [2] SFR CC success chan 0, [3,4,5] START CC
+     * 0x21 chan 12/13/14 (never chan data ER1, run198);
+     * ER1: [0,1] TX_EVENT 0x22 chan 12/13; RSC chan 14
+     * ring untouched (rp still at posted TRE). */
     g_assert_cmphex((readl(ering + 32 + 12) >> 16) & 0xff, ==, 0x21);
-    g_assert_cmphex(readl(ering + 32 + 12) >> 24, ==, 12);
+    g_assert_cmphex(readl(ering + 32 + 12) >> 24, ==, 0);
+    g_assert_cmphex(readl(ering + 32 + 8) >> 24, ==, 1);
     g_assert_cmphex((readl(ering + 48 + 12) >> 16) & 0xff, ==, 0x21);
-    g_assert_cmphex(readl(ering + 48 + 12) >> 24, ==, 13);
+    g_assert_cmphex(readl(ering + 48 + 12) >> 24, ==, 12);
     g_assert_cmphex((readl(ering + 64 + 12) >> 16) & 0xff, ==, 0x21);
-    g_assert_cmphex(readl(ering + 64 + 12) >> 24, ==, 14);
+    g_assert_cmphex(readl(ering + 64 + 12) >> 24, ==, 13);
+    g_assert_cmphex((readl(ering + 80 + 12) >> 16) & 0xff, ==, 0x21);
+    g_assert_cmphex(readl(ering + 80 + 12) >> 24, ==, 14);
     g_assert_cmphex((readl(ering1 + 12) >> 16) & 0xff, ==, 0x22);
     g_assert_cmphex(readl(ering1 + 12) >> 24, ==, 12);
     g_assert_cmphex((readl(ering1 + 16 + 12) >> 16) & 0xff, ==, 0x22);

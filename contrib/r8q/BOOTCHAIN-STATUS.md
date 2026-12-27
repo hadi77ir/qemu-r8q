@@ -4337,3 +4337,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     caller BP, esoc notify9 caller/mdm_helper timeout
     BP, qrtr-ns/sysmon lookup evidence; cycle cause is
     not QRTR announcement absence alone.
+135. Run205 cmd73/notify9/ril/QRTR exact, SFR accepted.
+    Cap2100 composed150 snapshot-mode CPUs10-11, guest
+    t=139.9 at cap, no panic/pullup/boot_completed.
+    Cmd73 caller mhi_init_sfr+0x11c (sendcmd x1=0 x2=3,
+    START x2=1 via mhi_prepare_channel): zeroed 255 B
+    SFR buffer chan0 ptr page-aligned, head all zero,
+    before each START batch, CC was undefined.  Model
+    now accepts CMD_SFR=73 CC success, invents no
+    failure string; post trace gains chan.  Container
+    build + MHI qtests 3/3 (SFR CC asserted).
+    Notify9 caller esoc_clink_evt_notify x0=9 lr
+    mdm_notify+0x378, wall1276/1785, x2=1; esocreqssr,
+    subsystem_restart/crashed, sysmon_ind_cb never hit.
+    QRTR: probe/assign/hello x3 cycles, HELLO only on
+    wire (DCI+HELLO per cycle), qrtrdl/qrtrstatus BP
+    0 hits despite 128 ER2 TX posts: announcements not
+    reaching qcom_mhi_qrtr_dl_callback, no QMI DATA.
+    ril-daemon exited 255 guest t=131.8; vendor
+    rild-dummy/ssgqmigd/qmuxd absent in stock vendor.
+    Next: ER2 chan identity in post trace (new), why
+    DL callback never fires (ER/MSI/chan ctxt), mdm_
+    notify caller BP (mdm_status_fn/errfatal/ssr_fn),
+    then QMI lookup once DL delivers.

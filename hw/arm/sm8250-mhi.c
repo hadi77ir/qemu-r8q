@@ -117,7 +117,8 @@ enum { MHI_RESET = 0, MHI_READY = 1, MHI_M0 = 2, MHI_M1 = 3,
        MHI_M2 = 4, MHI_M3 = 5, MHI_BHI_ST = 7, MHI_SYS_ERR = 0xff };
 enum { CH_DISABLED = 0, CH_ENABLED = 1, CH_RUNNING = 2,
        CH_SUSPENDED = 3, CH_STOP = 4, CH_ERROR = 5 };
-enum { CMD_NOP = 1, CMD_RESET = 16, CMD_STOP = 17, CMD_START = 18 };
+enum { CMD_NOP = 1, CMD_RESET = 16, CMD_STOP = 17, CMD_START = 18,
+       CMD_SFR = 73 }; /* downstream mhi_init_sfr buffer (run205) */
 enum { EVT_ST = 0x20, EVT_CC = 0x21, EVT_TX = 0x22, EVT_EE = 0x40 };
 enum { CC_SUCCESS = 1, CC_EOT = 2, CC_OVERFLOW = 3, CC_EOB = 4,
        CC_UNDEFINED = 0x10 };
@@ -470,12 +471,12 @@ static void post_event(Sm8250MhiState *s, uint32_t er, uint64_t ptr,
     ctxt_write_rp(s, s->ecabap, er, next);
     s->er_pending[er]++;
     if (trace_event_budget(s)) {
-        error_report("sm8250-mhi: post er=%u type=0x%x code=%u "
+        error_report("sm8250-mhi: post er=%u chan=%u type=0x%x code=%u "
                      "result=posted ecabap=0x%" PRIx64
                      " w0=0x%x w1=0x%x w2=0x%x rbase=0x%" PRIx64
                      " rlen=0x%" PRIx64 " rp=0x%" PRIx64
                      "->0x%" PRIx64 " wp=0x%" PRIx64,
-                     er, type, code, s->ecabap, c.w0, c.w1, c.w2,
+                     er, chan, type, code, s->ecabap, c.w0, c.w1, c.w2,
                      c.rbase, c.rlen, c.rp, next, c.wp);
     }
     raise_event_irq(s, er, c.w2 /* msivec */);
@@ -845,6 +846,16 @@ static void process_cmd(Sm8250MhiState *s)
             case CMD_RESET:
                 set_chan_state(s, chan, CH_DISABLED);
                 pending_clear(s, chan);
+                break;
+            case CMD_SFR:
+                /* Host registers its zeroed 255 B SFR (subsystem
+                 * failure reason) buffer, chan 0, before START
+                 * batch (run205: mhi_init_sfr caller, buffer head
+                 * zero).  Accept it; no failure string is invented
+                 * for a simulated modem that has not crashed. */
+                error_report("sm8250-mhi: SFR buffer ptr 0x%" PRIx64
+                             " len %u", ldq_le_p(tre),
+                             ldl_le_p(tre + 8) & 0xffff);
                 break;
             default: {
                 uint8_t buf[64];
