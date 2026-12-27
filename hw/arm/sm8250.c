@@ -5653,22 +5653,30 @@ enum {
  */
 static bool sm8250_dwc3_dma_translate(uint64_t va, hwaddr *pa)
 {
+    /*
+     * Stream-specific CB first: sm8250.dtsi usb_1_dwc3
+     * iommus = <&apps_smmu 0x0 0x0>.  Run231 evidence:
+     * GEVNTADR 0xeffff000 sits inside the DRAM range, so
+     * the old identity shortcut wrote USBRESET/CONNDONE
+     * to PA 0xeffff000 while the guest buffer lives at
+     * the SMMU-mapped PA; guest acked GEVNTCOUNT=12 but
+     * read no valid event and never queued EP0.  SMMU
+     * translation is authoritative whenever it maps;
+     * identity is only the no-CB fallback for qtests
+     * programming PAs directly.
+     */
+    static const uint32_t sids[] = { 0x0 };
+
+    if (sm8250_apps_smmu_translate_sids(va, pa, sids,
+                                        ARRAY_SIZE(sids)) &&
+        *pa >= 0x80000000ULL && *pa < 0x280000000ULL) {
+        return true;
+    }
     if (va >= 0x80000000ULL && va < 0x280000000ULL) {
         *pa = va;
         return true;
     }
-    /*
-     * Stream-specific CB: sm8250.dtsi usb_1_dwc3
-     * iommus = <&apps_smmu 0x0 0x0>.  Scanning all CBs
-     * (run228) matched another device's low-VA mapping,
-     * so USBRESET/CONNDONE landed in the wrong page and
-     * the guest never queued EP0 -- the run176 lesson.
-     */
-    static const uint32_t sids[] = { 0x0 };
-
-    return sm8250_apps_smmu_translate_sids(va, pa, sids,
-                                           ARRAY_SIZE(sids)) &&
-           *pa >= 0x80000000ULL && *pa < 0x280000000ULL;
+    return false;
 }
 
 static void sm8250_dwc3_dma_rw(uint64_t va, void *buf,
@@ -5681,6 +5689,14 @@ static void sm8250_dwc3_dma_rw(uint64_t va, void *buf,
         uint32_t chunk = MIN(len, 0x1000 - (va & 0xfff));
 
         if (sm8250_dwc3_dma_translate(va, &pa)) {
+            static int dbg;
+
+            if (dbg < 40) {
+                dbg++;
+                error_report("sm8250-dwc3: dma %s iova=0x%" PRIx64
+                             " pa=0x%" HWADDR_PRIx,
+                             write ? "wr" : "rd", va, pa);
+            }
             if (write) {
                 physical_memory_write(pa, p, chunk);
             } else {
@@ -5702,7 +5718,14 @@ static void sm8250_dwc3_update_irq(Sm8250Dwc3State *s)
 {
     bool level = s->gevnt_count &&
         !(s->regs[DWC3_GEVNTSIZ / 4] & DWC3_GEVNTSIZ_INTMASK);
+    static int dbg;
 
+    if (dbg < 40) {
+        dbg++;
+        error_report("sm8250-dwc3: irq level=%d count=%u siz=0x%x",
+                     level, s->gevnt_count,
+                     s->regs[DWC3_GEVNTSIZ / 4]);
+    }
     qemu_set_irq(s->irq, level);
 }
 
@@ -6313,8 +6336,16 @@ static uint64_t sm8250_dwc3_read(void *opaque, hwaddr offset,
                (sm8250_dwc3_vh_run_stop(s) ?
                 0 : DWC3_DSTS_DEVCTRLHLT);
     }
-    case DWC3_GEVNTCOUNT:
+    case DWC3_GEVNTCOUNT: {
+        static int dbg;
+
+        if (dbg < 40) {
+            dbg++;
+            error_report("sm8250-dwc3: GEVNTCOUNT read -> %u",
+                         s->gevnt_count);
+        }
         return s->gevnt_count;
+    }
     default:
         break;
     }
