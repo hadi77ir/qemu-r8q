@@ -5631,6 +5631,7 @@ enum {
 #define DWC3_DEPEVT_XFERCOMPLETE 1
 #define DWC3_DEPEVT_XFERNOTREADY 3
 #define DWC3_DEPEVT_STATUS_CONTROL_DATA 0
+#define DWC3_DEPEVT_STATUS_CONTROL_STATUS 2
 /* TRB ctrl bits/types (mainline core.h). */
 #define DWC3_TRB_HWO  BIT(0)
 #define DWC3_TRB_CHN  BIT(2)
@@ -5999,6 +6000,16 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
         if (!setup && e->pend_setup) {
             return VH_NAK; /* setup held; data stage must wait */
         }
+        if (!setup && !len && ep == 0) {
+            /* Status stage arrived before its TRB: the guest
+             * queues that TRB only on XferNotReady(CONTROL_STATUS).
+             * pend_setup=2 marks the held zero-length status. */
+            e->pend_setup = 2;
+            sm8250_dwc3_vh_push_ep_event(
+                s, ep, DWC3_DEPEVT_XFERNOTREADY,
+                DWC3_DEPEVT_STATUS_CONTROL_STATUS);
+            return VH_QUEUED;
+        }
         if (!sm8250_dwc3_vh_pend(s, ep, data, len, setup)) {
             return VH_OVERFLOW;
         }
@@ -6103,9 +6114,9 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
     }
     e->active = 1;
     s->ep_active |= BIT(ep);
-    if (e->pend_len) {
+    if (e->pend_len || e->pend_setup) {
         uint32_t len = e->pend_len;
-        bool setup = e->pend_setup;
+        bool setup = e->pend_setup == 1;
         uint8_t *tmp = g_malloc(len);
 
         memcpy(tmp, e->pend, len);
