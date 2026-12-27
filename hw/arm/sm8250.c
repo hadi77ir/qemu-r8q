@@ -5732,6 +5732,8 @@ static void sm8250_dwc3_vh_push_dev_event(Sm8250Dwc3State *s,
                                           unsigned devt)
 {
     if (s->regs[DWC3_DEVTEN / 4] & BIT(devt)) {
+        error_report("sm8250-dwc3: dev event %u DEVTEN=0x%x",
+                     devt, s->regs[DWC3_DEVTEN / 4]);
         sm8250_dwc3_push_event(s, devt << 8);
     }
 }
@@ -5764,6 +5766,10 @@ static void sm8250_dwc3_vh_maybe_announce(Sm8250Dwc3State *s)
     for (i = 0; i < 2; i++) {
         if (!(s->vh_announced & BIT(evts[i])) &&
             (s->regs[DWC3_DEVTEN / 4] & BIT(evts[i]))) {
+            error_report("sm8250-dwc3: announce dev event %u "
+                         "DEVTEN=0x%x GEVNTADR=0x%x",
+                         evts[i], s->regs[DWC3_DEVTEN / 4],
+                         s->regs[DWC3_GEVNTADRLO / 4]);
             sm8250_dwc3_push_event(s, evts[i] << 8);
             s->vh_announced |= BIT(evts[i]);
         }
@@ -6102,6 +6108,15 @@ static void sm8250_dwc3_vh_dispatch(Sm8250Dwc3State *s, uint8_t op,
         status = VH_BAD;
         break;
     }
+    if (op == VH_OP_SETUP || op == VH_OP_RESET ||
+        op == VH_OP_ATTACH) {
+        error_report("sm8250-dwc3: vh op %u ep=0x%x status=%u "
+                     "attached=%d run_stop=%d ep0active=%d "
+                     "ep0pend=%u",
+                     op, epaddr, status, s->vh_attached,
+                     sm8250_dwc3_vh_run_stop(s),
+                     s->vh_ep[0].active, s->vh_ep[0].pend_len);
+    }
     sm8250_dwc3_vh_send(s, VH_OP_REPLY, epaddr, status, seq,
                         NULL, 0);
 }
@@ -6255,11 +6270,31 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
     uint32_t status = 0;
     uint32_t param = (val >> 16) & 0x7f;
 
+    if (s->vh_enabled && ep < 2) {
+        error_report("sm8250-dwc3: ep%u cmd %u pend=%u active=%d",
+                     ep, cmd, s->vh_ep[ep].pend_len,
+                     s->vh_ep[ep].active);
+    }
+
     switch (cmd) {
-    case DWC3_DEPCMD_DEPSTARTCFG:
+    case DWC3_DEPCMD_DEPSTARTCFG: {
+        unsigned i;
+
         s->ep_active = 0;
-        sm8250_dwc3_vh_clear_transfers(s);
+        /*
+         * Config restart (gadget start, USBRESET/CONNDONE
+         * handling) kills TRB state, not host packets already
+         * on the wire: a SETUP held before the guest re-queues
+         * its ep0 TRB must survive and drain on START_TRANSFER
+         * (run221: clearing pend here lost the setup packet,
+         * guest waited for SETUP, peer NAKed on DATA_IN).
+         */
+        for (i = 0; i < DWC3_NUM_EPS; i++) {
+            s->vh_ep[i].active = 0;
+            s->vh_ep[i].trb_off = 0;
+        }
         break;
+    }
     case DWC3_DEPCMD_SETTRANSFRESOURCE:
         /* Unique resource index per physical endpoint. */
         param = ep + 1;

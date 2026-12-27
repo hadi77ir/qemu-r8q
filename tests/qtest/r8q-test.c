@@ -3437,6 +3437,9 @@ static void test_dwc3_virtual_host(void)
     ev = vh_expect_event();
     g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
     g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
+    /* DEPSTARTCFG (USBRESET/CONNDONE config restart) must not
+     * drop the held SETUP packet (run221 deadlock). */
+    writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG ep0 */
     vh_trb(trb, xbuf, 8, 2);
     vh_start(trb, 0);
     ev = vh_expect_event();
