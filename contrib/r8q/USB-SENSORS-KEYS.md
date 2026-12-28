@@ -122,3 +122,58 @@ adb appears only with an adb-bearing guest config
 Next proof: live attach + lsusb + MTP/ACM driver bind on
 the EliteDesk host, then `adb shell` once the guest
 config carries adb, Heimdall PIT read in Odin mode.
+
+## Guest USB daemon (unattended)
+
+`guest-usb-daemon.py` watches the bridge socket, attaches
+the cable, enumerates on pullup, serves USB/IP as above,
+and hands adb to the container over a local TCP endpoint
+speaking the adb daemon protocol — no per-boot host sudo:
+
+    # container (or guest-usb-daemon.service user unit):
+    guest-usb-daemon.py --socket /work/usb0.sock
+    # then, once status says adb-ready:
+    adb connect 127.0.0.1:5555
+    adb shell
+
+States in `--status-file` JSON (atomic, updated each
+poll): `down` no bridge socket/QEMU, `booting` cable
+attached no pullup, `up` pullup enumerating, `enumerated`
+USB/IP serving with adb absent/unusable (reason field),
+`adb-ready` guest CNXN complete. Pullup loss, guest
+reboot, bridge death, and USB/IP client disconnect all
+cable-cycle and re-enumerate with backoff. While a USB/IP
+client has the device imported the host owns the gadget
+and the container adb endpoint refuses new sessions
+(clean EOF, logged) rather than two hosts driving one
+gadget; it resumes after release + re-enumeration. Guest
+AUTH (`ro.adb.secure`) reports adb state `auth-required`:
+the daemon holds no signing key and never fakes a
+session; `ro.adb.secure=0` in an adb-bearing config (or a
+future pre-authorized key) reaches `adb-ready` alone.
+Before enumeration, USB/IP devlist is truthfully empty
+and import refused; the adb endpoint refuses likewise.
+
+Parameters: `--socket` bridge unix socket;
+`--usbip-listen` default `0.0.0.0:3240`, `--busid` `1-1`;
+`--adb-listen` default `127.0.0.1:5555` (localhost only:
+adb is unauthenticated shell, never expose it);
+`--status-file`, `--lock-file` (single instance, flock;
+second instance exits 1); `--poll-s` state interval;
+`--backoff-min/--backoff-max` reconnect backoff seconds,
+doubling; `--adb-timeout` guest CNXN wait. Metrics in
+status JSON: guest VID/PID/product/serial/interfaces,
+usbip ready/imported, adb state/reason/endpoints/
+sessions, counters (enumerations, cable_cycles,
+reconnects, usbip_imports), last_error, state since.
+Reading them: enumerations should track guest boots;
+cable_cycles above boots means pullup flapping or USB/IP
+churn; reconnects above boots means bridge/QEMU restarts.
+
+Host attach unit `guest-usb-host-attach.service` is
+Augustus-installed (sudo, vhci-hcd already modprobed);
+exact commands are in the unit file header. Container
+unit `guest-usb-daemon.service` is Julius-owned. Tests:
+`test_guest_usb_daemon.py` synthetic guest (state
+machine, adb shell proxy id remapping, AUTH truthful,
+pullup-loss cycle, USB/IP import pausing container adb).

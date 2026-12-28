@@ -7101,3 +7101,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     untouched. Tests test_adb_usb_config.py 2/2. Live boot
     owed: ABL/libfs_avb tolerance locked/green,
     UsbDeviceManager adb stripping, ro.adb.secure=1 auth.
+206. Guest USB daemon, unattended (2026-12-29, Augustus:
+    daemon checks guest up, connects USB, hands adb to
+    container). contrib/r8q/guest-usb-daemon.py reuses
+    usbip-peer Bridge/Server + usb-peer enumeration
+    read-only. States down/booting/up/enumerated/
+    adb-ready in atomic status JSON, never faked;
+    pullup loss/reboot/bridge death/USB-IP release
+    cable-cycle + re-enumerate with backoff; flock single
+    instance; SIGTERM detach. USB/IP served once
+    enumerated (empty devlist/refused import before);
+    while imported host owns gadget and container adb
+    endpoint refuses cleanly. Adb handed to container on
+    127.0.0.1:5555 adb daemon protocol (adb connect +
+    adb shell, no per-boot host sudo): one guest CNXN,
+    stream-id remapping, WRTE/OKAY forwarded; guest AUTH
+    reports auth-required, no signing key, no fake
+    session; mtp,conn_gadget reports adb absent with
+    reason and keeps MTP/ACM/vendor serving. Units:
+    guest-usb-daemon.service (container),
+    guest-usb-host-attach.service (host, Augustus sudo,
+    vhci-hcd modprobe done by him). Tests
+    test_guest_usb_daemon.py 8/8 synthetic (state machine,
+    shell proxy, AUTH, pullup cycle, import arbitration,
+    packet parsing); test_usb_peer 5/5, test_usbip_peer
+    7/7 unchanged. Container smoke: tests 8/8 there,
+    daemon running unattended (no QEMU/guest: state down,
+    empty devlist, adb refused, second instance rc1,
+    SIGTERM clean). Owed: live guest boot through daemon
+    to enumerated/adb-ready, host usbip attach + lsusb,
+    adb shell once stage205 config boots (auth gate).

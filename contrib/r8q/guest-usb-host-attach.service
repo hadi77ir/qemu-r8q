@@ -1,0 +1,24 @@
+# EliteDesk HOST unit (Augustus installs, sudo): attach
+# the guest gadget over USB/IP whenever it is exported.
+# vhci-hcd must be loaded (modprobe done 2026-12-29;
+# persist via /etc/modules-load.d/vhci-hcd.conf).
+# Install:
+#   sudo pacman -S usbip usbutils   # if tools absent
+#   sudo cp guest-usb-host-attach.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now guest-usb-host-attach
+# Replace <container-host> with the address where the
+# daemon's USB/IP port 3240 is reachable from the host
+# (container IP or forwarded port).  Detach:
+#   sudo usbip detach -p 00   # port from `usbip port`
+[Unit]
+Description=Attach qemu-r8q guest gadget via USB/IP
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for i in $(seq 1 60); do usbip attach -r <container-host> -b 1-1 && exit 0; sleep 10; done; exit 1'
+
+[Install]
+WantedBy=multi-user.target

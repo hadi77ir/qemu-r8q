@@ -1,0 +1,20 @@
+# Container user unit: unattended guest-USB daemon.
+# Install inside the droidius container (Julius-owned):
+#   mkdir -p ~/.config/systemd/user
+#   cp guest-usb-daemon.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now guest-usb-daemon
+# No systemd in container? Run it directly instead:
+#   guest-usb-daemon.py --socket /work/usb0.sock
+[Unit]
+Description=qemu-r8q guest USB daemon (USB/IP + container adb)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/work/qemu-r8q/contrib/r8q/guest-usb-daemon.py --socket /work/usb0.sock --status-file /work/guest-usb-daemon.status.json --lock-file /work/guest-usb-daemon.lock
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
