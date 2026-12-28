@@ -4938,3 +4938,40 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     ep0_expect_in tracking for wrong-direction data/status
     tokens (NRDY DATA stall path), and SETUP packet while
     held data/status on ep1.
+159. SETUP direct into queued TRB drops held ep0 data;
+    wrong-direction tokens audited, no NRDY(DATA).
+    Audit stage158 candidates vs mainline ep0.c
+    dwc3_ep0_xfernotready (NRDY DATA ignored in expected
+    direction, stall-and-restart on wrong direction;
+    ep0_expect_in is guest state the model does not
+    track): wrong-direction IN poll against a queued OUT
+    data TRB NAKs silently and the OUT stage completes;
+    wrong-direction OUT packet against a queued IN data
+    TRB is held silently, IN data is served, and the
+    status OUT token drops the held bytes before
+    NRDY(STATUS).  No event either way is the dedupe;
+    emitting NRDY(DATA) could only be ignored or wrongly
+    stall.  Held status IN on ep1 is superseded by SETUP
+    (dispatch clear) and NRDY(STATUS) re-arms for the new
+    transfer, now proven; held SETUP/status on ep0 still
+    NAKs a following SETUP (stage147, peer retries).
+    Real defect: a SETUP landing directly in a queued
+    CONTROL_SETUP TRB left held ep0 data (wrong-direction
+    or abandoned stage, pend_setup=0) alive, unlike the
+    held-SETUP path which overwrites it; the stale bytes
+    then drained into the new transfer's first
+    CONTROL_DATA TRB on START, ahead of real data.  Fix:
+    direct SETUP drops held ep0 data (and snapshot-only
+    held ep1 bytes).  qtest dwc3-virtual-host: stale held
+    OUT + SETUP TRB + direct SETUP + DATA TRB no drain +
+    real data lands, wrong-direction IN/OUT above, held
+    ep1 status + SETUP + NRDY re-arm; dwc3-gadget-core
+    too, both PASS local (compile_commands compile +
+    relink, no ninja on PATH), test_usb_peer.py 5 OK.
+    Container probe 2026-12-28 08:11 Tehran: banner
+    timeout exit255; container build/run238 still owed,
+    return order stage148 unchanged.  Next audit
+    candidate: SETUP superseding held SETUP/status on
+    ep0 instead of NAK-retry (guest NRDY sequence
+    unconfirmed live), and early status token against
+    an active opposite-direction data TRB.

@@ -6133,6 +6133,20 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
             DWC3_DEPEVT_STATUS_CONTROL_SETUP);
         return VH_QUEUED;
     }
+    if (setup && ep == 0) {
+        /* SETUP landing directly in a queued CONTROL_SETUP
+         * TRB supersedes held control data exactly as the
+         * held-SETUP path above does by overwriting it:
+         * wrong-direction or abandoned-stage OUT bytes held
+         * on ep0 (pend_setup=0) otherwise survive the new
+         * transfer and drain into its first CONTROL_DATA
+         * TRB on START, ahead of the host's real data.
+         * Held ep1 status is cleared by the SETUP dispatch;
+         * held ep1 bytes cannot arrive on the wire (IN
+         * endpoint) but a snapshot could carry them. */
+        e->pend_len = 0;
+        s->vh_ep[1].pend_len = 0;
+    }
     if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
         if (!setup && !len && ep == 0) {
             /* Status stage arrived before its TRB: the guest
