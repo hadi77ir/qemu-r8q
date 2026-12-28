@@ -5665,3 +5665,38 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     and UPDATETRANSFER ep0/ep1 while stalled against an
     excess remainder with its drain DATA TRB STARTed
     stalled.
+182. Direct-SETUP excess vs ep1 chain extra and stalled
+    UPDATE excess drain pinned.
+    Audit stage181 candidates: ruled out as defects, no
+    model change.  Excess remainder against a SETUP
+    landing directly in a queued SETUP TRB while an ep1
+    CONTROL_DATA chain extra is pending: with the extra
+    current (first TRB consumed exactly by the IN poll)
+    it retires SETUP_PENDING with its full remainder
+    (60) ahead of the SETUP completion, buffer untouched,
+    excess and mark drop, fresh data holds and drains
+    alone; with the chain unconsumed the first TRB
+    retires SETUP_PENDING (remaining 4, SHORT only) and
+    the extra behind it stays HWO untouched for
+    complete_data's manual clear, no second completion,
+    same excess drop and fresh drain (distinct TRB
+    addresses defensive; mainline reuses one ep0_trb
+    slot).  UPDATETRANSFER on ep0/ep1 while both stalled
+    against an excess remainder with its drain DATA TRB
+    STARTed stalled neither drains nor drops it: tokens
+    STALL, CLEARSTALL on ep1 serves nothing (IN poll
+    NAKs, drain TRB/buffer untouched), CLEARSTALL on
+    ep0 drains into the smaller started TRB and re-holds
+    the rest still marked excess (data behind NAKs,
+    status NRDY drops it, fresh data then drains clean).
+    qtest dwc3-virtual-host pins all three;
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (ninja via qemu-build-venv), test_usb_peer.py 5 OK.
+    Container probe 2026-12-28 ~15:26 Tehran: banner
+    timeout exit255; container build/run238 still owed,
+    return order stage148 unchanged, exact stop EP0
+    enumeration.  Next audit candidate: excess against
+    a held (not direct) SETUP while an ep1 CONTROL_DATA
+    chain extra is pending, and UPDATETRANSFER ep0/ep1
+    while stalled against an excess remainder whose
+    drain DATA TRB was ENDTRANSFERed while stalled.
