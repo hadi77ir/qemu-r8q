@@ -40,7 +40,7 @@ first-class truthful verdict, silent fake success is FAIL.
 | Fingerprint/face | UNKNOWN/absent | HALs alive, no enrol/auth; SPI/I2C absent |
 | Haptics | UNKNOWN/absent | vibrator HAL alive, no vibration; I2C absent |
 | Battery/thermal | PASS-alive, values UNKNOWN | health/thermal/power alive; PMIC presets, TSENS fixed 30C |
-| USB/Odin/DeX | FAIL gadget | configfs -19 pre-core; gadget core + virtual-host bridge modelled qtest 39/39, bind/adb/Odin proof owed host return |
+| USB/Odin/DeX | PASS enumeration, adb ABSENT | run239 live EP0 complete 04e8:6860 MTP+CDC ACM+vendor ff/40/02, SET_ADDRESS/SET_CONFIG seen; no adb iface in mtp,conn_gadget; adb-config disk (stage205) refused locked/green PUBLIC_KEY_REJECTED run241, no boot; Odin/DeX unproven |
 | UFS/storage | PASS | ufshcd, metadata mount, vold, persistent W1; ICE ACK only, RPMB unproven |
 | RTC | FAIL time | rtc0 registered, clock 2019 stale on resume |
 | Watchdog | PASS boot, bite absent | softdog petted under dilation; no expiry/bark model |

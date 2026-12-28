@@ -7131,3 +7131,18 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     SIGTERM clean). Owed: live guest boot through daemon
     to enumerated/adb-ready, host usbip attach + lsusb,
     adb shell once stage205 config boots (auth gate).
+206. Adb-config disk live boot verdict (2026-12-29).
+    run240 tooling error only (--ufs-disk wants directory).
+    run241 lean resume, /work/adb-disk snapshot-mode,
+    CPUs 10-11, usb-peer --adb-shell: first-stage init
+    libfs_avb ERROR_VERIFICATION / PUBLIC_KEY_REJECTED
+    isn't allowed, failed mount /system, kernel panic
+    t=69.3 wall 78s. Risk (1) settled: edited vbmeta is
+    refused in locked/green exactly like unsigned GSI
+    vbmeta; risks (2) UsbDeviceManager stripping and
+    (3) ro.adb.secure auth unreached. return-check enum
+    complete=false, no pullup/interfaces, adb_shell_ran
+    false. Exact stop: adb iface needs unlocked/orange
+    device state (OEM S0-S5 diff) or a prop surface
+    outside vbmeta coverage; build.prop surgery alone
+    cannot boot locked. HW-EXERCISE USB row updated.
