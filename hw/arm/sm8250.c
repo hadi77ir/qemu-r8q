@@ -190,6 +190,8 @@ struct Sm8250AckState {
      * host-side only, not migrated, so capture and resume
      * first touches are distinguishable in their logs. */
     bool trace_first;
+    bool trace_pc;
+    bool corr_mirror;
     uint64_t *trace_rd;
     uint64_t *trace_wr;
 };
@@ -4910,6 +4912,13 @@ static MemTxResult sm8250_ack_read_attrs(void *opaque, hwaddr offset,
     }
     *data = sm8250_ack_read(opaque, offset, size);
     sm8250_ack_trace_first(s, false, offset, *data);
+    if (s->trace_pc && current_cpu) {
+        error_report("%s: pc-read pc=0x%" PRIx64
+                     " secure=%d off=0x%" HWADDR_PRIx
+                     " val=0x%" PRIx64,
+                     s->name, ARM_CPU(current_cpu)->env.pc,
+                     attrs.secure, offset, *data);
+    }
     return MEMTX_OK;
 }
 
@@ -4924,7 +4933,25 @@ static MemTxResult sm8250_ack_write_attrs(void *opaque, hwaddr offset,
         return MEMTX_OK;
     }
     sm8250_ack_trace_first(s, true, offset, data);
+    if (s->trace_pc && current_cpu) {
+        error_report("%s: pc-write pc=0x%" PRIx64
+                     " secure=%d off=0x%" HWADDR_PRIx
+                     " val=0x%" PRIx64,
+                     s->name, ARM_CPU(current_cpu)->env.pc,
+                     attrs.secure, offset, data);
+    }
     sm8250_ack_write(opaque, offset, data, size);
+    if (s->corr_mirror && s->regs && size == 4 &&
+        offset < 0x2000 && offset + 0x4000 < s->size) {
+        /*
+         * QFPROM corrected region (+0x4000) mirrors raw fuse
+         * rows with ECC on silicon; the ack regfile kept them
+         * independent, so TZ sec-data blows (raw 0x1d8 =
+         * 0x1800000, run250) read back 0 at corrected 0x41d8
+         * where the TZ app checks them.  Blow-only OR.
+         */
+        s->regs[(offset + 0x4000) / 4] |= (uint32_t)data;
+    }
     return MEMTX_OK;
 }
 
@@ -5457,6 +5484,10 @@ static const Property sm8250_ack_properties[] = {
     DEFINE_PROP_BOOL("gcc", Sm8250AckState, is_gcc, false),
     DEFINE_PROP_BOOL("trace-first", Sm8250AckState,
                      trace_first, false),
+    DEFINE_PROP_BOOL("trace-pc", Sm8250AckState,
+                     trace_pc, false),
+    DEFINE_PROP_BOOL("corr-mirror", Sm8250AckState,
+                     corr_mirror, false),
     DEFINE_PROP_BOOL("spmi-ee", Sm8250AckState, is_spmi_ee, false),
     DEFINE_PROP_BOOL("spmi-apid", Sm8250AckState, is_spmi_apid, false),
     DEFINE_PROP_BOOL("spmi-arbiter", Sm8250AckState,
@@ -7926,6 +7957,14 @@ static DeviceState *sm8250_ack_create_prio(hwaddr base, uint32_t size,
     qdev_prop_set_uint32(dev, "size", size);
     qdev_prop_set_uint32(dev, "ones", ones);
     qdev_prop_set_bit(dev, "prng", is_prng);
+    if (!strcmp(name, "sm8250-qfprom") &&
+        quirks_enabled("qfprom-trace-pc")) {
+        qdev_prop_set_bit(dev, "trace-pc", true);
+    }
+    if (!strcmp(name, "sm8250-qfprom") &&
+        quirks_enabled("qfprom-corr-mirror")) {
+        qdev_prop_set_bit(dev, "corr-mirror", true);
+    }
     object_property_set_str(OBJECT(dev), "ack-name", name, &error_fatal);
     qdev_prop_set_uint64(dev, "ack-base", base);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);

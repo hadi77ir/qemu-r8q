@@ -7237,3 +7237,29 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     not-blown so TZ autoprovision programs key into
     RPMB model, MAC then real. C is evidence-backed
     next, A fastest to moon tracks, B weakest.
+210. Option C QFPROM arm (2026-12-29). PC trace quirk
+    qfprom-trace-pc (run250 control, seeded arm):
+    run249 trace had in fact landed in scratch
+    snap-capture.qemu.log. ABL last QFPROM read raw
+    0x1e0=0xc0104000 (sec-data blown config row);
+    TZ app (secure, pc 0x7565/0x7566) checks
+    corrected rows 0x41d8/0x4248/0x4260 repeatedly,
+    raw 0x248/0x24c read 0. Corrected region
+    (+0x4000) did not mirror raw blows: raw
+    0x1d8=0x1800000 read corrected 0x41d8=0.
+    Mirror quirk qfprom-corr-mirror (raw blow ORs
+    into corrected): run251 seeded corrected
+    0x41d8=0x1800000 seen by TZ app, bksecapp
+    cmd37 still -9, RPMB_CHECK_PROV 0x7 MAC error,
+    req2 counter only. run252 unseeded/no
+    accept-any-key + mirror: cmd37 -14, RPMB not
+    provisioned 0xFFFFFF07, req2 result7, never
+    req1 PROGRAM_AUTH_KEY. Verdict: corrected
+    mirror is real model fidelity, not the
+    provisioning gate; ABL "RPMB fuse bit is blown"
+    already true from sec-data row 0x1e0.
+    Remaining gate unidentified evidence-backed
+    (factory fuse rows beyond sec.elf, security-
+    control region 0x786000 reads 0 via catchall,
+    or bksecapp internal state); no guessed fuse
+    values modelled. Option A decision Augustus's.

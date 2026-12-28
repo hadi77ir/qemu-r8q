@@ -218,6 +218,17 @@ static const QuirkInfo r8q_quirks[] = {
       "backing hypothesis (stage 207/208): seed/accept-any-key "
       "are separate explicit -global properties, never implied "
       "by this quirk; opt-in only, in no preset" },
+    { "qfprom-trace-pc", "soc:sm8250", "qfprom",
+      "Log every QFPROM (0x780000) access with guest PC and "
+      "secure attr, to identify which fuse offset TZ/ABL "
+      "reads for RPMB provisioning (stage 210, option C); "
+      "host-side only, opt-in, in no preset" },
+    { "qfprom-corr-mirror", "soc:sm8250", "qfprom",
+      "QFPROM corrected region (+0x4000) mirrors raw fuse "
+      "blows (OR) instead of reading independent zero; TZ "
+      "sec-data blows raw rows then the TZ app checks "
+      "corrected rows for RPMB provisioning (stage 210, "
+      "option C); opt-in, in no preset" },
     { "pdc-gpio-wake", "soc:sm8250", "pdc",
       "Wake-GPIO IRQ delivery for mdm2ap errfatal/status: "
       "DT irqdomain-map pin1->PDC84, pin3->PDC82, "
