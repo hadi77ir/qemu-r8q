@@ -7088,3 +7088,16 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     usbip attach -r <server> -b 1-1, lsusb 04e8:6860)
     with QEMU guest up; MTP/CDC-ACM/vendor bind then,
     adb still needs adb-bearing guest config.
+205. Adb-bearing USB config tooling (2026-12-29).
+    contrib/r8q/adb-usb-config.py: labelled deviation on a
+    disk copy only — product build.prop
+    persist.sys.usb.config=mtp,conn_gadget,adb (same-size
+    edit), product dm-verity hashtree recomputed, vbmeta
+    product digest updated, vbmeta signature invalidated.
+    Alternatives assessed: /data persistent props and
+    Settings adb_enabled behind FBE; kernel cmdline
+    androidboot.* has no usb-config consumer. Applied to
+    container /work/adb-disk/disk.img; pristine/persist
+    untouched. Tests test_adb_usb_config.py 2/2. Live boot
+    owed: ABL/libfs_avb tolerance locked/green,
+    UsbDeviceManager adb stripping, ro.adb.secure=1 auth.
