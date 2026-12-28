@@ -5951,7 +5951,23 @@ static void sm8250_dwc3_vh_trb_complete(Sm8250Dwc3State *s,
     };
 
     sm8250_dwc3_dma_rw(e->trb_addr + 8, raw, sizeof(raw), true);
-    if (trb->ctrl & DWC3_TRB_CHN) {
+    if ((trb->ctrl & DWC3_TRB_CHN) || ep >= 2) {
+        /*
+         * Ring endpoints (bulk/interrupt, ep >= 2): a fully
+         * consumed non-CHN TRB is one queued request, not the
+         * end of the ring.  The guest queues the next request
+         * in the following slot and issues UPDATETRANSFER
+         * (no TRB address in PAR0/PAR1), expecting hardware
+         * to walk on; deactivating here NAKed/held every
+         * pipelined MTP/adb packet after the first request.
+         * Advance and let trb_load stop at the first
+         * HWO-clear slot (or follow the LINK TRB), keeping
+         * trb_addr as the UPDATETRANSFER resume point.
+         * EP0 keeps deactivate-on-complete: its TRB is a
+         * single reused slot, not a ring, and the guest
+         * START_TRANSFERs every stage with an explicit
+         * address, so walking past it would read stale DMA.
+         */
         e->trb_addr += 16;
         e->trb_off = 0;
     } else {
@@ -6459,6 +6475,10 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
         for (i = 0; i < DWC3_NUM_EPS; i++) {
             s->vh_ep[i].active = 0;
             s->vh_ep[i].trb_off = 0;
+            /* No ring position survives a config restart;
+             * a stray UPDATETRANSFER must not resume stale
+             * DMA.  The guest START_TRANSFERs afresh. */
+            s->vh_ep[i].trb_addr = 0;
         }
         /* Held SETUP (ep0) survives above; a held status IN
          * token (ep1) does not: after config restart the
@@ -6496,6 +6516,10 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
     case DWC3_DEPCMD_ENDTRANSFER:
         s->ep_active &= ~BIT(ep);
         s->vh_ep[ep].active = 0;
+        /* Ended ring has no resume point; next queue
+         * START_TRANSFERs with an explicit address. */
+        s->vh_ep[ep].trb_addr = 0;
+        s->vh_ep[ep].trb_off = 0;
         break;
     case 4: /* SETSTALL */
         s->vh_ep[ep].stalled = 1;
@@ -6504,10 +6528,22 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
         s->vh_ep[ep].stalled = 0;
         break;
     case 7: /* UPDATETRANSFER */
-        if (s->vh_enabled && !s->vh_ep[ep].active) {
-            sm8250_dwc3_vh_start(s, ep,
-                s->ep_par[ep * 3 + 1] |
-                ((uint64_t)s->ep_par[ep * 3 + 2] << 32));
+        /*
+         * The guest queued more TRBs on a started ring;
+         * PAR0/PAR1 carry no TRB address (mainline
+         * dwc3_ep_update_transfer zeroes the params and puts
+         * the resource index in the command).  Resume at the
+         * retained ring position -- the HWO-clear slot
+         * trb_load stopped at, or the slot after the last
+         * completed TRB -- and drain any held OUT packet.
+         * Adopting PAR here set trb_addr=0 and deadlocked
+         * the endpoint; ignoring it while active dropped
+         * the drain for data held before the queue.
+         * No retained position (never STARTed, or after
+         * DEPSTARTCFG/ENDTRANSFER) stays truthfully idle.
+         */
+        if (s->vh_enabled && s->vh_ep[ep].trb_addr) {
+            sm8250_dwc3_vh_start(s, ep, s->vh_ep[ep].trb_addr);
         }
         break;
     case 1: /* SETEPCONFIG */

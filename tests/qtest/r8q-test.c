@@ -3566,6 +3566,76 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
     }
 
+    /* Pipelined bulk requests after SET_CONFIG (MTP/adb):
+     * the guest queues req2 in the next ring slot and issues
+     * UPDATETRANSFER with PAR0/PAR1 zeroed (resource index
+     * rides the command), expecting hardware to walk the
+     * ring.  Non-CHN completion must not deactivate, and
+     * UPDATE must resume the retained ring position, never
+     * adopt the zeroed PAR address. */
+    {
+        uint64_t dep6 = DWC3_BASE + 0xc800 + 6 * 0x10;
+        uint64_t dep11 = DWC3_BASE + 0xc800 + 11 * 0x10;
+        uint32_t want;
+
+        /* Bulk OUT ep3: two 4-byte requests, one 8-byte
+         * packet spanning both non-CHN TRBs. */
+        vh_trb(trb, xbuf, 4, 1);
+        vh_trb(trb + 16, xbuf + 0x400, 4, 1);
+        vh_start(trb, 6);
+        writel(dep6 + 4, 0); /* PAR1 */
+        writel(dep6 + 8, 0); /* PAR0 */
+        writel(dep6 + 0xc, 7); /* UPDATETRANSFER while active */
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"aaaabbbb",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* not QUEUED remainder */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+        g_assert_cmpuint(readl(xbuf), ==, 0x61616161U); /* aaaa */
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x62626262U);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, 0);
+
+        /* OUT with the next slot HWO-clear: held.  Queueing
+         * req3 there + UPDATETRANSFER (PAR zeroed) resumes
+         * at that slot and drains the held packet. */
+        writel(trb + 32 + 12, 0); /* HWO clear */
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"dddd",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED */
+        vh_trb(trb + 32, xbuf + 0x800, 4, 1);
+        writel(dep6 + 4, 0);
+        writel(dep6 + 8, 0);
+        writel(dep6 + 0xc, 7); /* UPDATETRANSFER resume */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(xbuf + 0x800), ==, 0x64646464U);
+
+        /* Bulk IN ep5: two 4-byte requests drained by one
+         * 8-byte poll across the non-CHN boundary. */
+        memcpy(buf, "wxyz", 4);
+        for (i = 0; i < 4; i++) {
+            writeb(xbuf + i, buf[i]);
+            writeb(xbuf + 0x400 + i, 'A' + i);
+        }
+        vh_trb(trb, xbuf, 4, 1);
+        vh_trb(trb + 16, xbuf + 0x400, 4, 1);
+        vh_start(trb, 11);
+        writel(dep11 + 4, 0);
+        writel(dep11 + 8, 0);
+        writel(dep11 + 0xc, 7); /* UPDATETRANSFER while active */
+        want = cpu_to_le32(8);
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 8);
+        g_assert_cmpuint(memcmp(buf, "wxyzABCD", 8), ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 11);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);

@@ -4704,3 +4704,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     stage148 unchanged.  Next audit candidate: pipelined
     bulk TRBs (UPDATETRANSFER while active ignored, non-CHN
     completion deactivates) after SET_CONFIG/MTP.
+151. Pipelined bulk ring walk + UPDATETRANSFER resume.
+    Audit stage150 candidate after SET_CONFIG/MTP: guest
+    queues req2 in next ring slot, UPDATETRANSFER with
+    PAR0/PAR1 zeroed (resource index in command, mainline
+    dwc3_ep_update_transfer).  Model deactivated on
+    non-CHN completion (req1 done, req2 never served:
+    OUT remainder held, IN poll NAK), ignored UPDATE
+    while active, and adopted PAR (=0) while inactive,
+    deadlocking the endpoint.  Fix: ring eps (>=2)
+    advance trb_addr on every completion, trb_load stops
+    at first HWO-clear slot / follows LINK, retained
+    addr is the UPDATE resume point (drain held OUT);
+    EP0 keeps deactivate (single reused TRB, explicit
+    START each stage).  DEPSTARTCFG/ENDTRANSFER clear
+    the resume point so stale DMA cannot resume.
+    qtest dwc3-virtual-host: bulk OUT 8B spanning two
+    non-CHN 4B TRBs after UPDATE-while-active, held OUT
+    drained by UPDATE resume into req3, bulk IN 8B poll
+    across non-CHN boundary; dwc3-gadget-core too, both
+    PASS local, test_usb_peer.py 5 OK.  Container probes
+    2026-12-28 06:19+06:24 Tehran: proxy3130 banner
+    timeout exit255 x2; container build/run238 still
+    owed, return order stage148 unchanged.  Next audit
+    candidate: short OUT packet on CHN chain without
+    CSP, and IOC-only XferComplete grouping.
