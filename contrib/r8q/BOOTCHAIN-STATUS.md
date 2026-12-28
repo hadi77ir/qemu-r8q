@@ -5552,3 +5552,27 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     candidate: excess remainder draining via a DATA
     STARTed while stalled then CLEARSTALL, and excess
     against UPDATETRANSFER on the completed DATA TRB.
+178. Excess across stalled DATA START and UPDATETRANSFER
+    pinned.
+    Audit stage177 candidates: ruled out as defects, no
+    model change.  A DATA TRB STARTed while ep0 stalled
+    defers the excess drain (packet behind STALLs, buffer
+    untouched), a CLEARSTALL on ep1 does not drain it,
+    and CLEARSTALL on ep0 drains it into the started TRB
+    in order; a TRB smaller than the excess re-holds the
+    rest still marked excess (data behind NAKs, status
+    NRDY drops it, fresh data then drains clean).
+    UPDATETRANSFER on the completed DATA TRB (bulk-ring
+    resume; mainline ep0 STARTs every stage) neither
+    drains the excess into that TRB (remaining/HWO/buffer
+    untouched) nor drops it, across SETSTALL/CLEARSTALL
+    either; status still raises NRDY(STATUS) once and
+    drops it.  qtest dwc3-virtual-host pins all three;
+    full r8q-test 47/47 PASS local (ninja via
+    qemu-build-venv), test_usb_peer.py 5 OK.  Container
+    probe 2026-12-28 ~14:28 Tehran: banner timeout
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    excess against a superseding SETUP while its drain
+    DATA TRB is STARTed stalled, and UPDATETRANSFER on
+    ep1 plus CLEARSTALL after ENDTRANSFER of that TRB.
