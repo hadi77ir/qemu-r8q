@@ -5916,3 +5916,52 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     UPDATETRANSFER ep0/ep1 while stalled against a
     re-held excess remainder ENDTRANSFERed via ep0 then
     ep1 after a CLEARSTALL partial drain.
+188. Re-held excess vs direct SETUP with ep1 status TRB
+    and stalled UPDATE after re-held ep0-then-ep1
+    ENDTRANSFER pinned.
+    Audit stage187 candidates: ruled out as defects, no
+    model change.  Re-held excess remainder after a
+    CLEARSTALL partial drain against a SETUP landing
+    directly with a status TRB queued on ep1: the
+    partial drain completed its smaller TRB, so with
+    both endpoints stalled again the guest STARTing a
+    CONTROL_SETUP TRB on ep0 and a CONTROL_STATUS2 TRB
+    on ep1 keeps the re-held excess (vh_start stage-type
+    mismatch) and serves neither TRB, tokens STALL, and
+    the SETUP lands directly but supersede still retires
+    the queued status TRB SETUP_PENDING (remaining 0)
+    ahead of its own completion, excess and mark dropped,
+    stalls cleared, fresh data then holds and drains
+    alone; with the status TRB queued before the SETUP
+    TRB and CLEARSTALL on ep0 instead, it re-enters
+    vh_start and drains nothing into the SETUP TRB and
+    raises no event, data behind the excess NAKs, the
+    status TRB stays unserved behind the ep1 stall, and
+    the SETUP still lands directly as above.
+    UPDATETRANSFER on ep0/ep1 while both stalled against
+    a re-held excess remainder ENDTRANSFERed via ep0
+    then ep1 after a CLEARSTALL partial drain:
+    ENDTRANSFER is per physical endpoint, so ep0 first
+    drops the re-held excess with its ended transfer
+    without reviving the completed drain TRB and UPDATE
+    while stalled neither drains nor resurrects anything,
+    then ep1 changes nothing and UPDATE still resurrects
+    nothing, tokens STALL throughout, CLEARSTALL on ep1
+    serves nothing (IN poll NAKs), CLEARSTALL on ep0
+    drains nothing and raises no event, UPDATE after
+    CLEARSTALL still resurrects nothing, and fresh data
+    then holds and drains alone.  qtest
+    dwc3-virtual-host pins all three; dwc3-gadget-core
+    too, full r8q-test 47/47 PASS local (ninja via
+    qemu-build-venv), test_usb_peer.py 5 OK.  Container
+    probe 2026-12-28 ~17:10 Tehran: proxy broken pipe
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged, exact stop EP0
+    enumeration.  Next audit candidate: re-held excess
+    remainder after a CLEARSTALL partial drain against
+    a SETUP landing directly with a status TRB queued
+    on ep1 and CLEARSTALL on ep1 before the SETUP, and
+    UPDATETRANSFER ep0/ep1 while stalled against a
+    re-held excess remainder ENDTRANSFERed via ep0 then
+    ep1 with a status TRB queued on ep1 after a
+    CLEARSTALL partial drain.
