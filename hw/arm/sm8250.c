@@ -7546,8 +7546,16 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
          * the drain for data held before the queue.
          * No retained position (never STARTed, or after
          * DEPSTARTCFG/ENDTRANSFER) stays truthfully idle.
+         * Ring endpoints only: mainline ep0 STARTs every
+         * stage on one shared ep0_trb slot, so a stray
+         * UPDATETRANSFER on ep0/ep1 resumed at the retained
+         * address of that slot -- by then the other
+         * endpoint's live TRB -- reactivating ep1 against
+         * ep0's stalled drain DATA TRB, where the status
+         * IN token NAKed with no NRDY(STATUS) and a held
+         * excess remainder never dropped.
          */
-        if (s->vh_enabled && s->vh_ep[ep].trb_addr) {
+        if (s->vh_enabled && ep >= 2 && s->vh_ep[ep].trb_addr) {
             sm8250_dwc3_vh_start(s, ep, s->vh_ep[ep].trb_addr);
         }
         break;

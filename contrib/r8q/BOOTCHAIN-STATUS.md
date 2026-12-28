@@ -5576,3 +5576,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     excess against a superseding SETUP while its drain
     DATA TRB is STARTed stalled, and UPDATETRANSFER on
     ep1 plus CLEARSTALL after ENDTRANSFER of that TRB.
+179. Stray UPDATETRANSFER on ep1 no longer reactivates it
+    against ep0's drain TRB.
+    Audit stage178 candidates: SETUP supersede ruled out
+    as a defect (stalled drain TRB retired SETUP_PENDING
+    untouched, excess dropped, CLEARSTALL before the
+    status/SETUP START sequence drains nothing, held
+    SETUP then drains clean); UPDATETRANSFER on ep1
+    proven defect.  Mainline ep0 STARTs every stage on
+    one shared ep0_trb slot, so ep1's retained TRB
+    address aliases ep0's live stalled drain DATA TRB;
+    UPDATE ep1 reactivated ep1 against it and the status
+    IN token NAKed with no NRDY(STATUS), excess never
+    dropping (qtest failed pre-fix: event pending 0).
+    Fix: UPDATETRANSFER resumes ring endpoints (ep >= 2)
+    only; ep0/ep1 stays idle.  Also pinned: UPDATE ep1
+    then ENDTRANSFER of the drain TRB plus CLEARSTALL
+    drains nothing into the ended TRB (HWO/remaining
+    left for guest cleanup), status raises NRDY once,
+    fresh data then drains clean.  qtest
+    dwc3-virtual-host passes with the fix;
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (ninja via qemu-build-venv), test_usb_peer.py 5 OK.
+    Container probe 2026-12-28 ~14:45 Tehran: banner
+    timeout exit255; container build/run238 still owed,
+    return order stage148 unchanged, exact stop EP0
+    enumeration.  Next audit candidate:
+    UPDATETRANSFER on ep0/ep1 against a held SETUP and
+    a held status token, and excess against a SETUP
+    landing directly in a queued SETUP TRB while an ep1
+    status TRB is active.
