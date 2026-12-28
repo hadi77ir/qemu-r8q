@@ -5233,3 +5233,40 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     audit candidate: stalls surviving DEPSTARTCFG
     (needs databook/mainline evidence, unconfirmed),
     and ep0 zero-length data-stage vs status ambiguity.
+168. Stage-mismatched ep0 tokens NAK, never complete TRB.
+    Audit stage167 candidates vs mainline ep0.c
+    (v6.12.54): stalls surviving DEPSTARTCFG ruled out
+    as unproven -- DEPSTARTCFG resets endpoint resources
+    (gadget.c start_config), and the driver clears stalls
+    itself on ep disable because the IP does not; no
+    evidence the command clears halt, model keeps it.
+    Early status IN against a DATA TRB completing without
+    SHORT also ruled out: complete_data never reads the
+    event status, sets NRDY_STATUS, and the status retry
+    or next SETUP recovers.  Proven defect in the
+    zero-length ambiguity: a ZLP OUT packet against a
+    queued CONTROL_SETUP TRB completed it with remaining
+    8 (the data-vs-SETUP NAK guard required len > 0), so
+    dwc3_ep0_xfer_complete dispatched EP0_SETUP_PHASE to
+    inspect_setup, re-reading the stale setup buffer and
+    re-executing the previous request; mirror, a data IN
+    poll (wanted > 0) against a CONTROL_STATUS TRB on
+    ep1 completed the status stage as zero-length data.
+    Fix: stage-type guard both ways -- any non-SETUP
+    packet against SETUP TRB NAKs, data poll against
+    STATUS2/3 TRB NAKs; ZLP against DATA/STATUS and
+    status token against STATUS still complete.  qtest
+    dwc3-virtual-host failed pre-fix (ZLP vs SETUP
+    returned OK 0, not NAK 1) and passes with the fix
+    (NAK, no event, HWO/remaining/buffer untouched,
+    SETUP and status still land); dwc3-gadget-core too,
+    full r8q-test 47/47 PASS local (ninja via
+    qemu-build-venv), test_usb_peer.py 5 OK.  Container
+    probe 2026-12-28 ~10:41 Tehran: banner timeout
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    zero-length control OUT data stage arriving before
+    its DATA TRB (held as status, pend_setup=2, NRDY
+    STATUS -- needs SETUP wLength/direction phase
+    tracking to disambiguate), and bulk IN poll
+    wanted=0 against a NORMAL TRB.

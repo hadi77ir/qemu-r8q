@@ -5063,6 +5063,54 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* Stage-type mismatch tokens: a zero-length OUT packet
+     * (status/data ZLP) against a queued CONTROL_SETUP TRB
+     * must NAK like a data packet does, not complete the
+     * SETUP TRB with remaining 8 -- mainline ep0.c
+     * dwc3_ep0_xfer_complete dispatches EP0_SETUP_PHASE to
+     * inspect_setup, which re-reads the stale setup buffer
+     * and re-executes the previous request.  Mirror: a
+     * data IN poll (wanted > 0) against a queued
+     * CONTROL_STATUS TRB on ep1 must NAK, not complete
+     * the status stage as a zero-length data packet. */
+    {
+        uint32_t want = cpu_to_le32(64);
+        uint32_t zero = 0;
+
+        for (i = 0; i < 8; i++) {
+            writeb(xbuf + i, 0x5a);
+        }
+        vh_trb(trb, xbuf, 8, 2); /* CONTROL_SETUP */
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, not complete */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readb(xbuf), ==, 0x5a);
+        /* The SETUP TRB still takes the next SETUP packet. */
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3, ep1 */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, not ZLP data */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        /* The status stage still completes on its token. */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);

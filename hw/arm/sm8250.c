@@ -6332,12 +6332,23 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
          * drains the held data into its CONTROL_DATA TRB. */
         return VH_QUEUED;
     }
-    if (ep == 0 && !setup && len &&
-        DWC3_TRB_TYPE(trb.ctrl) != DWC3_TRBCTL_CONTROL_DATA) {
-        /* Data packet against a queued SETUP/STATUS TRB: it
-         * must not land in that buffer (the guest would read
-         * it as a SETUP packet or a completed status stage).
-         * NAK; the peer retries or supersedes with SETUP. */
+    if (ep == 0 && !setup &&
+        (DWC3_TRB_TYPE(trb.ctrl) ==
+             DWC3_TRBCTL_CONTROL_SETUP ||
+         (len && DWC3_TRB_TYPE(trb.ctrl) !=
+                     DWC3_TRBCTL_CONTROL_DATA))) {
+        /* Packet against a queued SETUP TRB, or a data
+         * packet against a STATUS TRB: it must not land in
+         * that buffer or complete that stage.  A zero-length
+         * packet is no exception for SETUP: completing the
+         * CONTROL_SETUP TRB with remaining 8 makes mainline
+         * ep0.c dwc3_ep0_xfer_complete dispatch
+         * EP0_SETUP_PHASE to inspect_setup, which re-reads
+         * the stale setup buffer and re-executes the
+         * previous request.  A ZLP against DATA (short data
+         * stage) or STATUS (status stage) still completes
+         * below.  NAK; the peer retries or supersedes with
+         * SETUP. */
         return VH_NAK;
     }
     for (;;) {
@@ -6575,6 +6586,22 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
          * NAK, no XferNotReady(DATA), for the reason in
          * deliver_out; the retry after the guest queues its
          * CONTROL_DATA TRB collects the data. */
+        return VH_NAK;
+    }
+    if (ep == 1 && wanted &&
+        (DWC3_TRB_TYPE(trb.ctrl) ==
+             DWC3_TRBCTL_CONTROL_STATUS2 ||
+         DWC3_TRB_TYPE(trb.ctrl) ==
+             DWC3_TRBCTL_CONTROL_STATUS3)) {
+        /* Data IN poll against a queued status TRB: serving
+         * it completed the status stage as a zero-length
+         * data packet, so the guest left the status phase
+         * (complete_status out_start) while the host, told
+         * the data stage ended short, still owed a status
+         * OUT token that then hit the SETUP TRB.  NAK, as
+         * deliver_out does for the mirror mismatch; the
+         * status token (wanted == 0) completes it below,
+         * and a held status token stays held for it. */
         return VH_NAK;
     }
     e->pend_setup = 0; /* TRB present: held status token served */
