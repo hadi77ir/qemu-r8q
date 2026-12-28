@@ -7196,6 +7196,20 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
         } else if (!s->vh_ep[0].pend_setup) {
             s->vh_ep[0].pend_len = 0;
         }
+        /* Held bulk OUT/ZLP likewise belongs to the previous
+         * configuration: DEPSTARTCFG resets endpoint
+         * resources on controller init and SET_CONFIGURATION
+         * (gadget.c start_config), and the host cannot send
+         * bulk for the new configuration before
+         * SET_CONFIGURATION completes, so anything held here
+         * is stale and must not drain into the re-enumerated
+         * config's first bulk TRB.  ENDTRANSFER within a
+         * configuration still keeps held bulk for the next
+         * START, as before. */
+        for (i = 2; i < DWC3_NUM_EPS; i++) {
+            s->vh_ep[i].pend_len = 0;
+            s->vh_ep[i].pend_setup = 0;
+        }
         break;
     }
     case DWC3_DEPCMD_SETTRANSFRESOURCE:

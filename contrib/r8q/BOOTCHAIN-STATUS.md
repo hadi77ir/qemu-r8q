@@ -5303,3 +5303,36 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     config restart (stale drain into re-enumerated
     config), and DATA_IN poll against a CONTROL_SETUP-
     type TRB on ep1.
+170. Held bulk OUT/ZLP dropped on DEPSTARTCFG restart.
+    Audit stage169 candidates: DATA_IN poll against a
+    CONTROL_SETUP-type TRB on ep1 ruled out as
+    guest-impossible -- mainline ep0.c queues SETUP TRBs
+    only on ep0 (dwc3_ep0_out_start) and DATA/STATUS on
+    ep1 (dwc3_ep0_in_start), so no conforming guest state
+    reaches it.  Proven defect in the other candidate:
+    DEPSTARTCFG cleared held control data/status but not
+    held bulk OUT bytes or a held bulk ZLP (pend_setup=2,
+    ep >= 2).  DEPSTARTCFG resets endpoint resources on
+    controller init and SET_CONFIGURATION (gadget.c
+    start_config), and the host cannot send bulk for the
+    new configuration before SET_CONFIGURATION completes,
+    so held bulk there is necessarily previous-config and
+    drained stale into the re-enumerated config's first
+    bulk TRB (or completed it short-empty for a ZLP).
+    Fix: DEPSTARTCFG clears pend_len/pend_setup on
+    ep >= 2; held SETUP still survives (new session's
+    first packet, run221) and ENDTRANSFER within a
+    configuration still keeps held bulk for the next
+    START.  qtest dwc3-virtual-host failed pre-fix (event
+    pending 4 after START, stale drain) and passes with
+    the fix (no event/HWO kept/buffer untouched for held
+    bytes and held ZLP, fresh bulk and fresh ZLP land);
+    full r8q-test 47/47 PASS local (ninja via
+    qemu-build-venv), test_usb_peer.py 5 OK.  Container
+    probe 2026-12-28 ~11:16 Tehran: banner timeout
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    snapshot-only held OUT bytes on a bulk IN (odd phys)
+    endpoint surviving ENDTRANSFER (mirror of the ep1
+    clear), and stale DEPCFG maxpacket capture across
+    DEPSTARTCFG.

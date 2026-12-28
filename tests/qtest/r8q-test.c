@@ -5172,6 +5172,52 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* Held bulk OUT/ZLP + DEPSTARTCFG: DEPSTARTCFG resets
+     * endpoint resources on controller init and
+     * SET_CONFIGURATION (gadget.c start_config), so bulk
+     * bytes held before it belong to the previous
+     * configuration -- the host cannot send bulk for the
+     * new configuration before SET_CONFIGURATION completes.
+     * They must not drain into the re-enumerated config's
+     * first bulk TRB (stale data, or a spurious short ZLP
+     * completion), unlike a held SETUP, which is the new
+     * session's first packet and survives.  Fresh bulk
+     * traffic after the restart still lands. */
+    {
+        for (i = 0; i < 8; i++) {
+            writeb(xbuf + i, 0x5a);
+        }
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"stale!",
+                        6, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
+        writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG */
+        vh_trb(trb, xbuf, 8, 1); /* NORMAL, ep3out phys6 */
+        vh_start(trb, 6);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 0x5a); /* untouched */
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"fresh!",
+                        6, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readb(xbuf), ==, 'f');
+
+        /* Held bulk ZLP likewise: no spurious completion. */
+        status = vh_cmd(5, 0x03, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
+        writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG */
+        vh_trb(trb, xbuf, 8, 1);
+        vh_start(trb, 6);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        status = vh_cmd(5, 0x03, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* fresh ZLP lands */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
