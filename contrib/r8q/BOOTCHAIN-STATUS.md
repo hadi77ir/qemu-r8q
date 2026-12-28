@@ -4609,3 +4609,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     banner timeout / proxy broken pipe, run238 still
     unread, no rerun launched.  qemu-r8q even with
     remote at f9ef03da06 (parallel push landed).
+147. SETUP NAK while status held; setup for container return.
+    Fix 17ea82e1f7: EP0 OUT/SETUP NAKs while pend_setup
+    held (1 SETUP, 2 status); following SETUP no longer
+    overwrites held status or lands in status TRB; peer
+    retries NAK.  qtest dwc3-virtual-host asserts held
+    status NRDY CONTROL_STATUS, SETUP NAK, status drain
+    XferComplete, retried SETUP lands.  Local syntax-only
+    compile clean (sm8250.c, r8q-test.c); container build
+    + qtest run owed.  Pushed even f9ef03da06..17ea82e1f7
+    (proxy 3128, absolute key/known-hosts paths).
+    Container retry 2026-12-28 ~05:05 Tehran: 3128 proxy
+    broken pipe, 3130 banner timeout; run238 still unread.
+    On return, in order, CPUs10-11 snapshot-mode:
+    (1) read /work/run238{,-usb,-mhi,-driver}.log first,
+        enumeration JSON/adb truth, no rerun if complete;
+    (2) sync 17ea82e1f7, build nice, qtest
+        dwc3-virtual-host, rerun lean enumeration if
+        run238 incomplete (expect descriptor, SET_ADDRESS,
+        config, strings, SET_CONFIG; mtp,conn_gadget has
+        no adb iface, camera/voice still separate);
+    (3) OEM S0-S5 per stage146: S0 toggle off, S1 on+
+        reboot, S2 Download ON(U), S3 confirm+wipe,
+        S4 orange/OFF(U), S5 flags=3 acceptance; hash
+        frp/persistent, param, steady, sec_efs, misc,
+        metadata, persist, vbmeta, RPMB, eFuse/TZ store
+        each point, controls abl/xbl/tz/hyp/boot/dtbo;
+    (4) transplant S3 deltas one at a time into GSI
+        disk, unsigned flags=3 vbmeta, boot; if only
+        RPMB/TZ/eFuse flips, model unlocked there labelled.
+    No iGSI code/approach, no permissive, pristine disk
+    untouched, scratch untouched.
