@@ -5277,6 +5277,178 @@ static void test_dwc3_virtual_host(void)
         vh_expect_event();
     }
 
+    /* UPDATETRANSFER on ep0/ep1 against a held SETUP and
+     * held status tokens, and excess remainder against a
+     * SETUP landing directly in a queued SETUP TRB while
+     * an ep1 status TRB is active.  UPDATE is the bulk-ring
+     * resume and mainline ep0 STARTs every stage, so on
+     * ep0/ep1 it must neither drain nor drop held control
+     * state (stage179): the held SETUP still owns EP0 and
+     * drains on its START, and each held status token
+     * still retires a DATA TRB queued after it on retry,
+     * with no repeated NRDY.  The direct SETUP landing
+     * must retire the ep1 status TRB SETUP_PENDING ahead
+     * of its own completion and drop the excess with its
+     * mark, or fresh data NAKs behind a dead stage.
+     * Distinct SETUP/status TRB addresses are defensive:
+     * mainline reuses one ep0_trb slot for every stage. */
+    {
+        uint32_t zero = 0;
+
+        /* Held SETUP: UPDATE ep0/ep1 is idle, data behind
+         * it still NAKs, the SETUP START drains it. */
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* SETUP held */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* held SETUP owns */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 8, 2); /* CONTROL_SETUP */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, retry */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        vh_trb(trb, xbuf, 0, 3); /* CONTROL_STATUS2 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+
+        /* Held status OUT, DATA TRB queued on ep1 after
+         * it: UPDATE ep0/ep1 leaves both, the status retry
+         * retires the DATA TRB, the status START drains. */
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* status OUT held */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep0 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA IN */
+        vh_start(trb, 1);
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* retry NAKs */
+        ev = vh_expect_event(); /* DATA retired ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 64);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 0, 3); /* CONTROL_STATUS2 OUT */
+        vh_start(trb, 0); /* held status drains */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+
+        /* Held status IN, DATA TRB queued on ep0 after it:
+         * mirror of the above. */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, retry */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 */
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* behind status */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* retry NAKs */
+        ev = vh_expect_event(); /* DATA retired ep0 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 64);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        vh_expect_event();
+
+        /* Excess remainder, SETUP TRB queued on ep0 and a
+         * status TRB active on ep1: the SETUP lands
+         * directly, retiring the status TRB first. */
+        vh_trb(trb, xbuf, 4, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"abcdefgh",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* remainder held */
+        vh_expect_event(); /* data XferComplete ep0 */
+        vh_trb(trb, xbuf, 8, 2); /* CONTROL_SETUP */
+        vh_start(trb, 0); /* excess kept: no drain */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* excess kept */
+        vh_trb(trb + 16, xbuf + 0x400, 0, 3);
+        /* CONTROL_STATUS2 IN */
+        vh_start(trb + 16, 1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* lands directly */
+        ev = vh_expect_event(); /* status retired ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 16 + 8), ==, 2U << 28);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==, 0);
+        ev = vh_expect_event(); /* SETUP complete ep0 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* fresh data holds */
+        writel(xbuf, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 60);
+        g_assert_cmpuint(readl(xbuf), ==, 0x7478656eU);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, retry */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+    }
+
     /* EP0 chained extra TRB, exact-fill data stage (mainline
      * ep0.c __dwc3_ep0_do_control_data): unaligned OUT is
      * data CHN|ISP + bounce extra maxpacket-rem IOC|LST|ISP;

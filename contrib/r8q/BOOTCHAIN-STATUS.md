@@ -5606,3 +5606,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     a held status token, and excess against a SETUP
     landing directly in a queued SETUP TRB while an ep1
     status TRB is active.
+180. UPDATE ep0/ep1 held-state and direct-SETUP excess
+    pinned.
+    Audit stage179 candidates: ruled out as defects, no
+    model change.  UPDATETRANSFER on ep0/ep1 (bulk-ring
+    resume; mainline ep0 STARTs every stage) neither
+    drains nor drops held control state: a held SETUP
+    still owns EP0 (data behind NAKs) and drains on its
+    START; a held status OUT token and a held status IN
+    token each still retire a DATA TRB queued after them
+    on retry, with no repeated NRDY(STATUS), and drain
+    or serve on the status TRB.  Excess remainder
+    against a SETUP landing directly in a queued SETUP
+    TRB while an ep1 status TRB is active: the status
+    TRB retires SETUP_PENDING ahead of the SETUP
+    completion, the excess and its mark drop, and fresh
+    data holds and drains alone (distinct TRB addresses
+    are defensive; mainline reuses one ep0_trb slot).
+    qtest dwc3-virtual-host pins all four; full r8q-test
+    47/47 PASS local (ninja via qemu-build-venv),
+    test_usb_peer.py 5 OK.  Container probe 2026-12-28
+    ~14:58 Tehran: banner timeout exit255; container
+    build/run238 still owed, return order stage148
+    unchanged, exact stop EP0 enumeration.  Next audit
+    candidate: excess against a SETUP landing directly
+    while an ep1 CONTROL_DATA TRB is active, and
+    UPDATETRANSFER ep0/ep1 while stalled against a held
+    SETUP/status token.
