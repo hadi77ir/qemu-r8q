@@ -6068,8 +6068,27 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
         return VH_STALL;
     }
     if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
+        if (ep == 1 && !wanted && !e->pend_setup) {
+            /*
+             * Status IN token before its TRB: mirror of the
+             * held status OUT stage.  Two-stage transfers
+             * (SET_ADDRESS/SET_CONFIG, wLength 0) and
+             * control-write completion queue the status TRB
+             * only on XferNotReady(CONTROL_STATUS) on ep1
+             * (dwc3 ep0.c: ep0_next_event=NRDY_STATUS), so a
+             * silent NAK stalls enumeration forever; the
+             * peer retries NAK and then collects the ZLP.
+             * pend_setup=2 dedupes NRDY across those retries
+             * (and delayed-status queueing) until delivered.
+             */
+            e->pend_setup = 2;
+            sm8250_dwc3_vh_push_ep_event(
+                s, ep, DWC3_DEPEVT_XFERNOTREADY,
+                DWC3_DEPEVT_STATUS_CONTROL_STATUS);
+        }
         return VH_NAK;
     }
+    e->pend_setup = 0; /* TRB present: held status token served */
     if (!wanted) { /* status stage */
         uint32_t cap = trb.size > e->trb_off ?
                        trb.size - e->trb_off : 0;
@@ -6118,6 +6137,16 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
     }
     e->active = 1;
     s->ep_active |= BIT(ep);
+    if (ep == 1 && e->pend_setup == 2 && !e->pend_len) {
+        /*
+         * Held status IN token, not held OUT data: draining
+         * it here would complete the status TRB as an OUT
+         * packet and the peer's NAK-retry poll would then
+         * find no TRB.  Keep pend_setup until deliver_in
+         * serves the retry against this TRB.
+         */
+        return;
+    }
     if (e->pend_len || e->pend_setup) {
         uint32_t len = e->pend_len;
         bool setup = e->pend_setup == 1;
@@ -6188,6 +6217,9 @@ static void sm8250_dwc3_vh_dispatch(Sm8250Dwc3State *s, uint8_t op,
         } else {
             s->vh_ep[0].stalled = 0;
             s->vh_ep[1].stalled = 0;
+            /* New control transfer supersedes a held status
+             * IN token; its NRDY must re-arm for this one. */
+            s->vh_ep[1].pend_setup = 0;
             status = sm8250_dwc3_vh_deliver_out(s, 0, payload, 8,
                                                 true);
         }
@@ -6428,6 +6460,11 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
             s->vh_ep[i].active = 0;
             s->vh_ep[i].trb_off = 0;
         }
+        /* Held SETUP (ep0) survives above; a held status IN
+         * token (ep1) does not: after config restart the
+         * host restarts with SETUP, and a stale flag would
+         * suppress NRDY for the next two-stage transfer. */
+        s->vh_ep[1].pend_setup = 0;
         break;
     }
     case DWC3_DEPCMD_SETTRANSFRESOURCE:

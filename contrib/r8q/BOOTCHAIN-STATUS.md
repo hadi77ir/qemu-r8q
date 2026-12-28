@@ -4659,3 +4659,25 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     On return: return-check.py enum /work/run238-usb.log
     /work/run238.log first, then stage147 steps (2)-(4);
     oem-diff per S-point snapshot dir.
+149. Status IN NRDY; next stall after stage147 fixed local.
+    Audit vs mainline dwc3 ep0.c: two-stage transfers
+    (SET_ADDRESS/SET_CONFIG, wLength 0) and control-write
+    completion queue status TRB only on
+    XferNotReady(CONTROL_STATUS) (ep0_next_event=
+    NRDY_STATUS; delayed-status too).  Model deliver_in
+    NAKed status IN token (ep1, wanted 0, no TRB)
+    silently: guest never queues, peer NAK-retries to
+    IOError.  Mirror of stage145 held status OUT.
+    Fix: pend_setup=2 on ep1 + NRDY(CONTROL_STATUS) once,
+    NAK retry collects ZLP; vh_start does not drain held
+    IN token as OUT; flag cleared on serve, SETUP, and
+    DEPSTARTCFG (stale flag would suppress next NRDY).
+    qtest dwc3-virtual-host: SET_ADDRESS status poll
+    NAK+NRDY ep1, retry no duplicate, START_TRANSFER no
+    drain, retry ZLP XferComplete; SET_CONFIG re-arms.
+    Also dwc3-gadget-core stale is_devspec assert (missed
+    in 95ee138789) fixed separately.  Local build clean,
+    both qtests PASS; container build/run238 still owed:
+    probe 2026-12-28 05:56 Tehran proxy3128 broken pipe.
+    On return stage148 order stands; expect descriptor,
+    SET_ADDRESS, config, strings, SET_CONFIG now.

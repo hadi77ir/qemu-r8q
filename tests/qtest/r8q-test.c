@@ -3468,6 +3468,63 @@ static void test_dwc3_virtual_host(void)
     vh_expect_event();
     g_assert_cmpuint(readb(xbuf + 1), ==, 0x05); /* SET_ADDRESS */
 
+    /* Two-stage status IN before its TRB (SET_ADDRESS above):
+     * guest queues that TRB only on XferNotReady(CONTROL_STATUS)
+     * on ep1, so the poll must NAK *and* signal NRDY, once
+     * across NAK retries.  START_TRANSFER must not drain the
+     * held token as OUT data; the retry poll collects the ZLP. */
+    {
+        uint32_t want = 0;
+
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, peer retries */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* CONTROL_STATUS */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* still NAK */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0); /* no dup */
+        vh_trb(trb, xbuf, 0, 3); /* CONTROL_STATUS2 */
+        vh_start(trb, 1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0); /* status ZLP */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+    }
+
+    /* NRDY re-arms on the next two-stage transfer: SET_CONFIG
+     * status IN before its TRB signals again, then completes. */
+    {
+        static const uint8_t setup_cfg[8] =
+            { 0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        uint32_t want = 0;
+
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        status = vh_cmd(4, 0, 0, setup_cfg, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x09); /* SET_CONFIG */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* CONTROL_STATUS */
+        vh_trb(trb, xbuf, 0, 3);
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
