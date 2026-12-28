@@ -3446,6 +3446,28 @@ static void test_dwc3_virtual_host(void)
     g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
     g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
 
+    /* Status stage held (no TRB): NRDY(CONTROL_STATUS), and a
+     * following SETUP NAKs instead of overwriting it; after the
+     * guest queues the status TRB and it drains, SETUP lands. */
+    status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+    g_assert_cmpuint(status, ==, 6); /* QUEUED */
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+    g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
+    g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* CONTROL_STATUS */
+    status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+    g_assert_cmpuint(status, ==, 1); /* NAK while status held */
+    vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS */
+    vh_start(trb, 0);
+    ev = vh_expect_event();
+    g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+    vh_trb(trb, xbuf, 8, 2);
+    vh_start(trb, 0);
+    status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+    g_assert_cmpuint(status, ==, 0);
+    vh_expect_event();
+    g_assert_cmpuint(readb(xbuf + 1), ==, 0x05); /* SET_ADDRESS */
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);

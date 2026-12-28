@@ -5996,10 +5996,14 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
     if (e->stalled && !setup) {
         return VH_STALL;
     }
+    if (ep == 0 && e->pend_setup) {
+        /* Held SETUP (1) or status stage (2) owns EP0 until the
+         * guest queues its TRB and START_TRANSFER drains it.
+         * A following SETUP must NAK (peer retries), never
+         * overwrite the held packet or land in the status TRB. */
+        return VH_NAK;
+    }
     if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
-        if (!setup && e->pend_setup) {
-            return VH_NAK; /* setup held; data stage must wait */
-        }
         if (!setup && !len && ep == 0) {
             /* Status stage arrived before its TRB: the guest
              * queues that TRB only on XferNotReady(CONTROL_STATUS).
