@@ -159,5 +159,57 @@ class OemCase(unittest.TestCase):
         self.assertNotIn("junk", hashes)
 
 
+class ExtractTransplantCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.disk = os.path.join(self.tmp.name, "diskcopy")
+        os.makedirs(self.disk)
+        geo = {"luns": [{"lun": 0, "offset_bytes": 0},
+                        {"lun": 3, "offset_bytes": 8192}],
+               "partitions": [
+                   {"lun": 0, "name": "persistent", "start": 0,
+                    "blocks": 1},
+                   {"lun": 3, "name": "devinfo", "start": 0,
+                    "blocks": 1},
+                   {"lun": 0, "name": "abl", "start": 1,
+                    "blocks": 1}]}
+        with open(os.path.join(self.disk, "geometry.json"), "w") as fh:
+            json.dump(geo, fh)
+        with open(os.path.join(self.disk, "disk.img"), "wb") as fh:
+            fh.write(b"\x00" * 16384)
+
+    def test_extract_diff_transplant(self):
+        out = os.path.join(self.tmp.name, "S0")
+        done = rc.oem_extract(self.disk, out)
+        self.assertEqual(sorted(done), ["abl", "devinfo",
+                                        "persistent"])
+        # mutate devinfo in snapshot, transplant range back
+        path = os.path.join(out, "devinfo.img")
+        with open(path, "r+b") as fh:
+            fh.seek(13)
+            fh.write(b"\x01")
+        v = rc.diff_snapshots(
+            [("S0", rc.snapshot_hashes(out)),
+             ("S1", rc.snapshot_hashes(out))])
+        self.assertTrue(v["valid"])
+        r = rc.oem_transplant(out, self.disk, "devinfo",
+                              byte_range=(13, 1))
+        self.assertNotEqual(r["before"], r["after"])
+        with open(os.path.join(self.disk, "disk.img"), "rb") as fh:
+            fh.seek(8192 + 13)
+            self.assertEqual(fh.read(1), b"\x01")
+
+    def test_byte_ranges_and_pristine_refused(self):
+        a = os.path.join(self.tmp.name, "a")
+        b = os.path.join(self.tmp.name, "b")
+        open(a, "wb").write(b"0123456789")
+        open(b, "wb").write(b"01XX4567Y9")
+        self.assertEqual(rc.byte_ranges(a, b), [[2, 4], [8, 9]])
+        with self.assertRaises(ValueError):
+            rc.oem_transplant(self.tmp.name,
+                              self.disk + ".pristine", "devinfo")
+
+
 if __name__ == "__main__":
     unittest.main()

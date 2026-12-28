@@ -137,8 +137,9 @@ def check_enum(texts):
 
 
 WATCH = ["frp", "persistent", "param", "steady", "sec_efs", "misc",
-         "metadata", "persist", "vbmeta", "rpmb", "efuse",
-         "tz_store"]
+         "metadata", "persist", "vbmeta", "vbmeta_samsung", "rpmb",
+         "efuse", "tz_store", "devinfo", "efs", "keystore",
+         "uefivarstore", "secdata"]
 CONTROLS = ["abl", "xbl", "tz", "hyp", "boot", "dtbo"]
 
 
@@ -169,6 +170,32 @@ def snapshot_hashes(root):
     return {p: _hash_file(best[p]) for p in sorted(best)}
 
 
+def byte_ranges(path_a, path_b, cap=64):
+    """Coalesced [start,end) ranges that differ; None if sizes differ."""
+    if os.path.getsize(path_a) != os.path.getsize(path_b):
+        return None
+    ranges = []
+    start = None
+    pos = 0
+    with open(path_a, "rb") as fa, open(path_b, "rb") as fb:
+        while True:
+            ca, cb = fa.read(1 << 20), fb.read(1 << 20)
+            if not ca:
+                break
+            for i, (x, y) in enumerate(zip(ca, cb)):
+                if x != y and start is None:
+                    start = pos + i
+                elif x == y and start is not None:
+                    ranges.append([start, pos + i])
+                    start = None
+                    if len(ranges) >= cap:
+                        return ranges
+            pos += len(ca)
+    if start is not None:
+        ranges.append([start, pos])
+    return ranges
+
+
 def diff_snapshots(snaps):
     """snaps: [(label, hashes), ...] -> verdict dict."""
     transitions = []
@@ -195,6 +222,9 @@ def diff_snapshots(snaps):
                 "sha256_a": ha["sha256"][:16] if ha else None,
                 "sha256_b": hb["sha256"][:16] if hb else None,
             }
+            if state == "changed":
+                rows[part]["byte_ranges"] = byte_ranges(
+                    a[part]["path"], b[part]["path"])
             if part in CONTROLS and state in (
                     "changed", "appeared", "disappeared"):
                 invalid.append(f"{la}->{lb}: control {part} {state}")
@@ -227,6 +257,93 @@ def _print_oem(verdict):
           "INVALID: " + "; ".join(verdict["invalid_reasons"]))
 
 
+def load_geometry(disk):
+    """geometry.json beside disk.img, or disk is the json/img path."""
+    if os.path.isdir(disk):
+        img = os.path.join(disk, "disk.img")
+        geo = os.path.join(disk, "geometry.json")
+    elif disk.endswith(".json"):
+        geo, img = disk, os.path.join(os.path.dirname(disk), "disk.img")
+    else:
+        img = disk
+        geo = os.path.join(os.path.dirname(disk), "geometry.json")
+    with open(geo) as fh:
+        return img, json.load(fh)
+
+
+def partition_extent(geo, name):
+    """(byte_offset, byte_size) of partition in whole-UFS disk."""
+    luns = {l["lun"]: l["offset_bytes"] for l in geo["luns"]}
+    hits = [p for p in geo["partitions"] if p["name"] == name]
+    if not hits:
+        raise KeyError(f"partition {name!r} not in geometry")
+    p = hits[0]
+    return luns[p["lun"]] + p["start"] * 4096, p["blocks"] * 4096
+
+
+def oem_extract(disk, outdir, names=None):
+    """Extract watch+control partitions from whole-UFS disk copy."""
+    img, geo = load_geometry(disk)
+    os.makedirs(outdir, exist_ok=True)
+    done = {}
+    with open(img, "rb") as fh:
+        for name in names or (WATCH + CONTROLS):
+            try:
+                off, size = partition_extent(geo, name)
+            except KeyError:
+                continue
+            fh.seek(off)
+            data = fh.read(size)
+            path = os.path.join(outdir, name + ".img")
+            with open(path, "wb") as out:
+                out.write(data)
+            done[name] = {"size": len(data),
+                          "sha256": hashlib.sha256(data).hexdigest()}
+    with open(os.path.join(outdir, "snapshot.json"), "w") as fh:
+        json.dump({"source": img, "partitions": done}, fh, indent=1)
+    return done
+
+
+def oem_transplant(snapshot, disk, partition, byte_range=None):
+    """Write one snapshot partition (or range) into a disk COPY.
+
+    Refuses pristine-named targets. Returns before/after sha256 of
+    the written extent; caller boots the copy to test acceptance.
+    """
+    if "pristine" in os.path.basename(os.path.normpath(disk)):
+        raise ValueError("refusing to transplant into pristine disk")
+    img, geo = load_geometry(disk)
+    off, size = partition_extent(geo, partition)
+    src = None
+    for cand in (partition + ".img", partition + ".bin", partition):
+        path = os.path.join(snapshot, cand)
+        if os.path.isfile(path):
+            src = path
+            break
+    if src is None:
+        raise FileNotFoundError(f"{partition} not in {snapshot}")
+    with open(src, "rb") as fh:
+        data = fh.read()
+    start, length = 0, size
+    if byte_range:
+        start, length = byte_range
+        data = data[start:start + length]
+    if len(data) != length:
+        raise ValueError(f"{src}: {len(data)} bytes, want {length}")
+    with open(img, "r+b") as fh:
+        fh.seek(off + start)
+        before = hashlib.sha256(fh.read(length)).hexdigest()
+        fh.seek(off + start)
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+        fh.seek(off + start)
+        after = hashlib.sha256(fh.read(length)).hexdigest()
+    return {"partition": partition, "offset": off + start,
+            "length": length, "before": before, "after": after,
+            "src_sha256": hashlib.sha256(data).hexdigest()}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -235,6 +352,16 @@ def main(argv=None):
     po = sub.add_parser("oem-diff", help="OEM S0-S5 snapshot diff")
     po.add_argument("snapshots", nargs="+", metavar="LABEL=DIR")
     po.add_argument("--json", action="store_true")
+    px = sub.add_parser("oem-extract",
+                        help="extract OEM snapshot from UFS disk")
+    px.add_argument("disk")
+    px.add_argument("outdir")
+    pt = sub.add_parser("oem-transplant",
+                        help="transplant one partition into disk copy")
+    pt.add_argument("snapshot")
+    pt.add_argument("disk")
+    pt.add_argument("partition")
+    pt.add_argument("--range", dest="byte_range", metavar="OFF:LEN")
     args = ap.parse_args(argv)
     if args.cmd == "enum":
         texts = {}
@@ -244,6 +371,19 @@ def main(argv=None):
         verdict = check_enum(texts)
         print(json.dumps(verdict, indent=1))
         return 0 if verdict["complete"] else 2
+    if args.cmd == "oem-extract":
+        print(json.dumps(oem_extract(args.disk, args.outdir),
+                         indent=1))
+        return 0
+    if args.cmd == "oem-transplant":
+        rng = None
+        if args.byte_range:
+            a, _, b = args.byte_range.partition(":")
+            rng = (int(a, 0), int(b, 0))
+        print(json.dumps(oem_transplant(args.snapshot, args.disk,
+                                        args.partition, rng),
+                         indent=1))
+        return 0
     snaps = []
     for spec in args.snapshots:
         label, sep, root = spec.partition("=")
