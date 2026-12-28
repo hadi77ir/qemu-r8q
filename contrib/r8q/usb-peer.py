@@ -119,14 +119,22 @@ class Peer:
             raise IOError(f"setup in req={req} status={STATUS[st]}")
         data = b""
         while len(data) < length:
+            want = length - len(data)
             st, chunk = self.cmd(DATA_IN_REQ, 0x80, 0,
-                                 struct.pack("<I", length - len(data)), retries=1200)
+                                 struct.pack("<I", want), retries=1200)
             if st != OK:
                 raise IOError(f"data in req={req} status={STATUS[st]}")
             if not chunk:
                 break
             data += chunk
-            if len(chunk) < 64:
+            # Bridge replies are transfer-level, not packet-level:
+            # the model returns min(want, TRB chain remaining), so
+            # a short reply means the data stage is exhausted
+            # (short packet/ZLP on the wire), whatever its size.
+            # Breaking only below the 64-byte EP0 maxpacket left
+            # a 64..254-byte reply to a wLength=255 string fetch
+            # polling DATA_IN on NAK for the full retry budget.
+            if len(chunk) < want:
                 break
         st, _ = self.cmd(DATA_OUT, 0, 0, b"")  # status stage
         if st not in (OK, QUEUED):

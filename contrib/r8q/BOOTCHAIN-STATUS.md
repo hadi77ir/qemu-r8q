@@ -4681,3 +4681,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     probe 2026-12-28 05:56 Tehran proxy3128 broken pipe.
     On return stage148 order stands; expect descriptor,
     SET_ADDRESS, config, strings, SET_CONFIG now.
+150. Short string reply above maxpacket; peer chunking fixed.
+    Audit descriptor->SET_ADDRESS->config->strings->
+    SET_CONFIG->MTP bulk after stage149: config head/full
+    want exact lengths, status OUT/IN held+NRDY covered;
+    strings want wLength 255.  Bridge replies are transfer-
+    level (model returns min(want, TRB chain remaining)),
+    but usb-peer control_in broke only on chunk <64 (EP0
+    maxpacket): a 64..254-byte string reply then polled
+    DATA_IN on NAK for 1200 retries before IOError, delaying
+    or losing enumeration.  Fix: short reply (< want) ends
+    the data stage at any size, then status OUT.  Evidence:
+    deliver_in code + peer loop; no live string length
+    claimed (run238 unread).  test_usb_peer.py 5 OK (18/64/
+    100-byte short, full 255, ZLP; one DATA_IN then status);
+    qtest dwc3-virtual-host guest-order string fetch
+    wLength255/TRB100 short reply XferComplete, status OUT
+    held NRDY CONTROL_STATUS, drain; dwc3-gadget-core too,
+    both PASS local.  Container probes 2026-12-28 06:07
+    Tehran: proxy3130 banner timeout, proxy3128 broken
+    pipe; container build/run238 still owed, return order
+    stage148 unchanged.  Next audit candidate: pipelined
+    bulk TRBs (UPDATETRANSFER while active ignored, non-CHN
+    completion deactivates) after SET_CONFIG/MTP.

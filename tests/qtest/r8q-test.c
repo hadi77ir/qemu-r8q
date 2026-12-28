@@ -3525,6 +3525,47 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
     }
 
+    /* Short control-IN above EP0 maxpacket, guest order for a
+     * string fetch: wLength 255, data TRB 100 bytes.  The model
+     * returns the whole short transfer in one bridge reply and
+     * completes the TRB; the peer must then send the status OUT
+     * stage (held + NRDY until its TRB is queued), not poll
+     * DATA_IN again.  Peer half: test_usb_peer.py. */
+    {
+        static const uint8_t setup_str[8] =
+            { 0x80, 0x06, 0x01, 0x03, 0x09, 0x04, 0xff, 0x00 };
+        uint32_t want = cpu_to_le32(255);
+
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        status = vh_cmd(4, 0, 0, setup_str, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+        for (i = 0; i < 100; i++) {
+            writeb(xbuf + i, i ^ 0xa5);
+        }
+        vh_trb(trb, xbuf, 100, 5); /* CONTROL_DATA */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 100); /* short, >= maxpacket */
+        g_assert_cmpuint(buf[99], ==, 99 ^ 0xa5);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* status OUT held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* CONTROL_STATUS */
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
