@@ -4900,3 +4900,41 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     order stage148 unchanged.  Next audit candidate:
     data-stage token before its TRB (NRDY CONTROL_DATA
     on ep0/ep1, held/NAK dedupe) after SETUP inspect.
+158. Data-stage token before TRB: no NRDY(DATA); held-data
+    lifecycle fixed.
+    Audit stage157 candidate vs mainline ep0.c
+    dwc3_ep0_xfernotready: CONTROL_DATA is ignored in the
+    expected direction (data TRB starts right away when the
+    gadget queues its request, __dwc3_gadget_ep0_queue
+    three_stage path, not on NRDY) and stall-and-restarts
+    on the wrong direction; DWC3_EP_PENDING_REQUEST is
+    never set in current mainline.  Model does not track
+    ep0_expect_in, so emitting NRDY(DATA) could only be
+    ignored or wrongly stall: OUT held bytes / IN NAK-retry
+    with no events is the correct dedupe, now proven.
+    Real defects were held-data lifecycle: data held before
+    its TRB survived a status token, ENDTRANSFER and
+    DEPSTARTCFG, then drained into the zero-length status
+    TRB and remainder into the next SETUP buffer (or NAKed
+    the next SETUP behind a stale ep0 held status after
+    DEPSTARTCFG); a data packet against a queued SETUP/
+    STATUS TRB landed in that buffer; held SETUP drained
+    into a DATA TRB.  Fix: status token/ENDTRANSFER ep0/
+    DEPSTARTCFG drop held control data (bulk held OUT
+    unchanged, held SETUP survives), DEPSTARTCFG also
+    clears stale ep0 held status, vh_start drains a held
+    control packet only into its stage's TRB type, data
+    against SETUP/STATUS TRB NAKs.  Exact HW NRDY(DATA)
+    generation unconfirmed live; guest-visible behaviour
+    above is ep0.c-backed.  qtest dwc3-virtual-host: OUT
+    held in order no events then drain, IN poll NAK x2 no
+    events then data, abandoned held data + status +
+    clean SETUP, ENDTRANSFER/DEPSTARTCFG stale clears,
+    data-into-SETUP NAK, held SETUP vs DATA TRB;
+    dwc3-gadget-core too, both PASS local, test_usb_peer.py
+    5 OK.  Container probe 2026-12-28 ~08:03 Tehran: banner
+    timeout exit255; container build/run238 still owed,
+    return order stage148 unchanged.  Next audit candidate:
+    ep0_expect_in tracking for wrong-direction data/status
+    tokens (NRDY DATA stall path), and SETUP packet while
+    held data/status on ep1.

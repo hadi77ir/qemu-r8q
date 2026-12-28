@@ -4184,6 +4184,151 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+
+    /* Data-stage token before its TRB: no XferNotReady(DATA)
+     * (mainline dwc3_ep0_xfernotready ignores it in the
+     * expected direction and stall-and-restarts on the wrong
+     * one; the data TRB starts when the gadget queues its
+     * request).  OUT bytes are held in order with no events
+     * and drain into the CONTROL_DATA TRB; IN polls NAK with
+     * no events until the TRB is queued.  Held data from an
+     * abandoned stage must never drain into a STATUS or
+     * SETUP buffer. */
+    {
+        uint32_t want = cpu_to_le32(64);
+
+        /* OUT data before TRB, two packets held, no NRDY. */
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"data",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED */
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"more",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 8, 5); /* CONTROL_DATA */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(xbuf), ==, 0x61746164U);
+        g_assert_cmpuint(readl(xbuf + 4), ==, 0x65726f6dU);
+
+        /* IN data poll before TRB: NAK twice, no NRDY DATA. */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        memcpy(buf, "in!!", 4);
+        for (i = 0; i < 4; i++) {
+            writeb(xbuf + i, buf[i]);
+        }
+        vh_trb(trb, xbuf, 4, 5); /* CONTROL_DATA IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 4);
+        g_assert_cmpuint(buf[0], ==, 'i');
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+
+        /* Held data abandoned by the status stage: status
+         * completes clean, next SETUP is not stale data. */
+        for (i = 0; i < 8; i++) {
+            writeb(xbuf + i, 0x5a);
+        }
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"stale!",
+                        6, buf, &len);
+        g_assert_cmpuint(status, ==, 6);
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* status held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf), ==, 0x5a); /* untouched */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+
+        /* Held data + ENDTRANSFER (stall-and-restart): the
+         * fresh SETUP TRB must not drain it. */
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"gone",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6);
+        writel(DWC3_BASE + 0xc800 + 0xc, 8); /* ENDTRANSFER */
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+
+        /* Held status + DEPSTARTCFG: next SETUP must not
+         * NAK behind the abandoned stage. */
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
+        writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG */
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+
+        /* Data packet against a queued SETUP TRB: NAK,
+         * buffer untouched, SETUP still lands after. */
+        for (i = 0; i < 8; i++) {
+            writeb(xbuf + i, 0x5a);
+        }
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"junk",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK */
+        g_assert_cmpuint(readb(xbuf), ==, 0x5a);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+
+        /* Held SETUP is not drained into a DATA TRB; it
+         * survives ENDTRANSFER and drains into SETUP. */
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* SETUP */
+        for (i = 0; i < 8; i++) {
+            writeb(xbuf + i, 0x5a);
+        }
+        vh_trb(trb, xbuf, 8, 5); /* CONTROL_DATA, wrong stage */
+        vh_start(trb, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 0x5a);
+        writel(DWC3_BASE + 0xc800 + 0xc, 8); /* ENDTRANSFER */
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);

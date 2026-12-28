@@ -5651,6 +5651,9 @@ enum {
  * ignored because a SETUP packet superseded it. */
 #define DWC3_TRBSTS_SETUP_PENDING (2U << 28)
 #define DWC3_TRBCTL_CONTROL_SETUP 2
+#define DWC3_TRBCTL_CONTROL_STATUS2 3
+#define DWC3_TRBCTL_CONTROL_STATUS3 4
+#define DWC3_TRBCTL_CONTROL_DATA 5
 /* TRB ctrl bits/types (mainline core.h). */
 #define DWC3_TRB_HWO  BIT(0)
 #define DWC3_TRB_LST  BIT(1)
@@ -6134,7 +6137,13 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
         if (!setup && !len && ep == 0) {
             /* Status stage arrived before its TRB: the guest
              * queues that TRB only on XferNotReady(CONTROL_STATUS).
-             * pend_setup=2 marks the held zero-length status. */
+             * pend_setup=2 marks the held zero-length status.
+             * Any held data-stage bytes belong to a data stage
+             * the host has abandoned by moving to status: drop
+             * them, or the status START drains them into the
+             * zero-length status TRB and the remainder into the
+             * next SETUP buffer. */
+            e->pend_len = 0;
             e->pend_setup = 2;
             sm8250_dwc3_vh_push_ep_event(
                 s, ep, DWC3_DEPEVT_XFERNOTREADY,
@@ -6149,7 +6158,26 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
                 s, ep, DWC3_DEPEVT_XFERNOTREADY,
                 DWC3_DEPEVT_STATUS_CONTROL_SETUP);
         }
+        /* Data stage before its TRB (ep0 OUT here, ep1 IN in
+         * deliver_in): deliberately no XferNotReady(DATA).
+         * Mainline dwc3_ep0_xfernotready ignores DATA in the
+         * expected direction (the data TRB is started right
+         * away when the gadget queues its request, not on
+         * NRDY) and stall-and-restarts on the wrong direction;
+         * this model does not track ep0_expect_in, so emitting
+         * it could only be ignored or wrongly stall.  Held
+         * bytes (OUT) / NAK-retry (IN) is the dedupe: repeated
+         * tokens queue no events, and the guest's own START
+         * drains the held data into its CONTROL_DATA TRB. */
         return VH_QUEUED;
+    }
+    if (ep == 0 && !setup && len &&
+        DWC3_TRB_TYPE(trb.ctrl) != DWC3_TRBCTL_CONTROL_DATA) {
+        /* Data packet against a queued SETUP/STATUS TRB: it
+         * must not land in that buffer (the guest would read
+         * it as a SETUP packet or a completed status stage).
+         * NAK; the peer retries or supersedes with SETUP. */
+        return VH_NAK;
     }
     for (;;) {
         uint32_t cap = trb.size > e->trb_off ?
@@ -6328,6 +6356,10 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
                 s, ep, DWC3_DEPEVT_XFERNOTREADY,
                 DWC3_DEPEVT_STATUS_CONTROL_STATUS);
         }
+        /* Data IN poll before its TRB (wanted > 0): silent
+         * NAK, no XferNotReady(DATA), for the reason in
+         * deliver_out; the retry after the guest queues its
+         * CONTROL_DATA TRB collects the data. */
         return VH_NAK;
     }
     e->pend_setup = 0; /* TRB present: held status token served */
@@ -6414,6 +6446,34 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
          * serves the retry against this TRB.
          */
         return;
+    }
+    if (ep < 2 && (e->pend_len || e->pend_setup)) {
+        /* Drain a held control packet only into the TRB type
+         * for its stage: held SETUP into CONTROL_SETUP, held
+         * status into CONTROL_STATUS2/3, held data into
+         * CONTROL_DATA.  Draining into whatever the guest
+         * STARTed next put stale data bytes in the SETUP
+         * buffer after an abandoned data stage.  On mismatch
+         * the packet stays held for the correct START;
+         * ENDTRANSFER/DEPSTARTCFG below clear stale held
+         * data/status, and a held SETUP survives both. */
+        uint32_t ctrl = 0;
+        unsigned type;
+
+        sm8250_dwc3_dma_rw(trb_addr + 12, &ctrl, sizeof(ctrl),
+                           false);
+        ctrl = le32_to_cpu(ctrl);
+        type = DWC3_TRB_TYPE(ctrl);
+        if (!(ctrl & DWC3_TRB_HWO) ||
+            (e->pend_setup == 1 &&
+             type != DWC3_TRBCTL_CONTROL_SETUP) ||
+            (e->pend_setup == 2 &&
+             type != DWC3_TRBCTL_CONTROL_STATUS2 &&
+             type != DWC3_TRBCTL_CONTROL_STATUS3) ||
+            (!e->pend_setup &&
+             type != DWC3_TRBCTL_CONTROL_DATA)) {
+            return;
+        }
     }
     if (e->pend_len || e->pend_setup) {
         uint32_t len = e->pend_len;
@@ -6733,11 +6793,19 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
             s->vh_ep[i].trb_addr = 0;
             s->vh_ep[i].chain_bytes = 0;
         }
-        /* Held SETUP (ep0) survives above; a held status IN
-         * token (ep1) does not: after config restart the
-         * host restarts with SETUP, and a stale flag would
-         * suppress NRDY for the next two-stage transfer. */
+        /* Held SETUP (ep0) survives above; held status/data
+         * does not, on either control endpoint: after config
+         * restart the host restarts with SETUP, a stale ep0
+         * status flag would NAK that SETUP behind an abandoned
+         * stage, a stale ep1 flag would suppress NRDY for the
+         * next two-stage transfer, and held data would drain
+         * into the fresh SETUP buffer. */
         s->vh_ep[1].pend_setup = 0;
+        if (s->vh_ep[0].pend_setup == 2) {
+            s->vh_ep[0].pend_setup = 0;
+        } else if (!s->vh_ep[0].pend_setup) {
+            s->vh_ep[0].pend_len = 0;
+        }
         break;
     }
     case DWC3_DEPCMD_SETTRANSFRESOURCE:
@@ -6793,6 +6861,13 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
          * transfer's start and survives. */
         if (s->vh_ep[ep].pend_setup == 2) {
             s->vh_ep[ep].pend_setup = 0;
+        }
+        if (ep == 0 && !s->vh_ep[ep].pend_setup) {
+            /* Held control data belongs to the ended transfer
+             * (stall-and-restart queues a SETUP TRB next, which
+             * must not drain it).  Bulk held OUT above stays
+             * held for the next START, as before. */
+            s->vh_ep[ep].pend_len = 0;
         }
         break;
     case 4: /* SETSTALL */
