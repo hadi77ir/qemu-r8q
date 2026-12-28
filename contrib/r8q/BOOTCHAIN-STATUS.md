@@ -5874,3 +5874,45 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     ep0/ep1 while stalled against a re-held excess
     remainder ENDTRANSFERed via ep1 then ep0 after a
     CLEARSTALL partial drain.
+187. Re-held excess vs direct SETUP and stalled UPDATE
+    after re-held ep1-then-ep0 ENDTRANSFER pinned.
+    Audit stage186 candidates: ruled out as defects, no
+    model change.  Re-held excess remainder after a
+    CLEARSTALL partial drain against a SETUP landing
+    directly: the partial drain completed its smaller
+    TRB, so the guest STARTing a CONTROL_SETUP TRB over
+    the re-held excess with both endpoints stalled again
+    keeps it (vh_start stage-type mismatch, excess drains
+    only into CONTROL_DATA), tokens STALL, and the SETUP
+    lands directly with no retire event ahead of it,
+    excess and mark dropped, stalls cleared, fresh data
+    then holds and drains alone; with CLEARSTALL on ep0
+    while that SETUP TRB is active instead, it re-enters
+    vh_start and drains nothing into it and raises no
+    event, data behind the excess NAKs, ep1 still STALLs,
+    and the SETUP still lands directly as above.
+    UPDATETRANSFER on ep0/ep1 while both stalled against
+    a re-held excess remainder ENDTRANSFERed via ep1 then
+    ep0 after a CLEARSTALL partial drain: ENDTRANSFER is
+    per physical endpoint, so ep1 first neither drops
+    the re-held ep0 excess nor revives the completed
+    drain TRB and UPDATE while stalled neither drains
+    nor drops it, then ep0 drops it and UPDATE neither
+    drains nor resurrects anything, tokens STALL
+    throughout, CLEARSTALL on ep1 serves nothing (IN
+    poll NAKs), CLEARSTALL on ep0 drains nothing and
+    raises no event, UPDATE after CLEARSTALL still
+    resurrects nothing, and fresh data then holds and
+    drains alone.  qtest dwc3-virtual-host pins all
+    three; dwc3-gadget-core too, full r8q-test 47/47
+    PASS local (ninja via qemu-build-venv),
+    test_usb_peer.py 5 OK.  Container probe 2026-12-28
+    ~16:57 Tehran: banner timeout exit255; container
+    build/run238 still owed, return order stage148
+    unchanged, exact stop EP0 enumeration.  Next audit
+    candidate: re-held excess remainder after a
+    CLEARSTALL partial drain against a SETUP landing
+    directly with a status TRB queued on ep1, and
+    UPDATETRANSFER ep0/ep1 while stalled against a
+    re-held excess remainder ENDTRANSFERed via ep0 then
+    ep1 after a CLEARSTALL partial drain.
