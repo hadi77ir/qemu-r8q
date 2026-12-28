@@ -5638,16 +5638,25 @@ enum {
 /* Endpoint events. */
 #define DWC3_DEPEVT_XFERCOMPLETE 1
 #define DWC3_DEPEVT_XFERNOTREADY 3
-#define DWC3_DEPEVT_STATUS_SHORT BIT(1) /* core.h DEPEVT_STATUS_* */
-#define DWC3_DEPEVT_STATUS_CONTROL_DATA 0
+/* core.h DEPEVT_STATUS_*: within XferComplete, SHORT/IOC/LST;
+ * within XferNotReady on control eps, the phase in bits [1:0]. */
+#define DWC3_DEPEVT_STATUS_SHORT BIT(1)
+#define DWC3_DEPEVT_STATUS_IOC   BIT(2)
+#define DWC3_DEPEVT_STATUS_LST   BIT(3)
+#define DWC3_DEPEVT_STATUS_CONTROL_DATA 1
 #define DWC3_DEPEVT_STATUS_CONTROL_STATUS 2
 /* TRB ctrl bits/types (mainline core.h). */
 #define DWC3_TRB_HWO  BIT(0)
 #define DWC3_TRB_LST  BIT(1)
 #define DWC3_TRB_CHN  BIT(2)
 #define DWC3_TRB_CSP  BIT(3) /* continue on short packet */
-#define DWC3_TRB_ISP  BIT(9) /* interrupt on short packet */
-#define DWC3_TRB_IOC  BIT(10) /* interrupt on complete */
+/* core.h DWC3_TRB_CTRL_*: TRBCTL is bits [9:4], so ISP/IOC
+ * sit above it.  The model previously read them one bit low
+ * (9/10): a bulk IOC-only TRB (BIT(11)) never evented, and
+ * EP0/short_not_ok ISP (BIT(10)) evented as IOC with no
+ * SHORT status. */
+#define DWC3_TRB_ISP  BIT(10) /* interrupt on short packet */
+#define DWC3_TRB_IOC  BIT(11) /* interrupt on complete */
 #define DWC3_TRB_TYPE(ctrl) (((ctrl) >> 4) & 0xf)
 #define DWC3_TRB_LINK 8
 #define DWC3_DSTS_CONNECTSPD_MASK 0x7
@@ -5856,6 +5865,22 @@ static void sm8250_dwc3_vh_push_ep_event(Sm8250Dwc3State *s,
 {
     sm8250_dwc3_push_event(s, (ep << 1) | (ev << 6) |
                            (status << 12) | ((ep + 1) << 16));
+}
+
+/* XferComplete status carries the completed TRB's IOC/LST
+ * (core.h DEPEVT_STATUS_IOC/LST; guest reclaim in
+ * dwc3_gadget_ep_reclaim_completed_trb keys on them). */
+static uint32_t sm8250_dwc3_vh_event_status(uint32_t ctrl)
+{
+    uint32_t status = 0;
+
+    if (ctrl & DWC3_TRB_IOC) {
+        status |= DWC3_DEPEVT_STATUS_IOC;
+    }
+    if (ctrl & DWC3_TRB_LST) {
+        status |= DWC3_DEPEVT_STATUS_LST;
+    }
+    return status;
 }
 
 static void sm8250_dwc3_vh_clear_transfers(Sm8250Dwc3State *s)
@@ -6083,6 +6108,7 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
             (short_pkt && (trb.ctrl & DWC3_TRB_ISP))) {
             event = true;
         }
+        event_status |= sm8250_dwc3_vh_event_status(trb.ctrl);
         if (short_pkt && (trb.ctrl & DWC3_TRB_ISP)) {
             /* short_not_ok: the guest keys its -EREMOTEIO
              * giveback on DEPEVT_STATUS_SHORT; an ISP event
@@ -6142,7 +6168,8 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
                     (le32_to_cpu(raw[2]) & 0xffffffU) ==
                         maxp - e->chain_bytes % maxp) {
                     event = true;
-                    event_status |= DWC3_DEPEVT_STATUS_SHORT;
+                    event_status |= DWC3_DEPEVT_STATUS_SHORT |
+                                    DWC3_DEPEVT_STATUS_IOC;
                     e->trb_addr += 16;
                     e->chain_bytes = 0;
                     break;
@@ -6163,10 +6190,13 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
              * live and the next packet continues it, above.
              */
             event = true;
+            event_status |= DWC3_DEPEVT_STATUS_SHORT;
             e->chain_bytes = 0;
             while (sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
                 bool chained = trb.ctrl & DWC3_TRB_CHN;
 
+                event_status |=
+                    sm8250_dwc3_vh_event_status(trb.ctrl);
                 sm8250_dwc3_vh_trb_complete(s, ep, &trb,
                                             trb.size);
                 if (!chained) {
@@ -6201,6 +6231,7 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
     Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
     Sm8250Dwc3Trb trb;
     bool event = false;
+    uint32_t event_status = 0;
 
     *out_len = 0;
     if (e->stalled) {
@@ -6235,7 +6266,8 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
         sm8250_dwc3_vh_trb_complete(s, ep, &trb, cap);
         if (trb.ctrl & DWC3_TRB_IOC) {
             sm8250_dwc3_vh_push_ep_event(
-                s, ep, DWC3_DEPEVT_XFERCOMPLETE, 0);
+                s, ep, DWC3_DEPEVT_XFERCOMPLETE,
+                sm8250_dwc3_vh_event_status(trb.ctrl));
         }
         return VH_OK;
     }
@@ -6257,6 +6289,7 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
         if (trb.ctrl & DWC3_TRB_IOC) {
             event = true;
         }
+        event_status |= sm8250_dwc3_vh_event_status(trb.ctrl);
         sm8250_dwc3_vh_trb_complete(s, ep, &trb, 0);
         if (!trb.size || (trb.ctrl & DWC3_TRB_LST)) {
             /*
@@ -6282,7 +6315,8 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
     }
     if (event) {
         sm8250_dwc3_vh_push_ep_event(s, ep,
-                                     DWC3_DEPEVT_XFERCOMPLETE, 0);
+                                     DWC3_DEPEVT_XFERCOMPLETE,
+                                     event_status);
     }
     return VH_OK;
 }

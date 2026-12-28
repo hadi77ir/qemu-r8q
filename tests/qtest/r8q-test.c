@@ -3219,7 +3219,7 @@ static void vh_trb(uint64_t trb, uint64_t buf, uint32_t size,
     /* Guest terminal TRB: IOC only.  LST is set solely on
      * the last TRB of a stream transfer (and EP0 TRBs), not
      * on plain bulk/interrupt terminals. */
-    vh_trb_ctrl(trb, buf, size, type, BIT(10));
+    vh_trb_ctrl(trb, buf, size, type, BIT(11)); /* IOC */
 }
 
 static void vh_start(uint64_t trb, unsigned phys_ep)
@@ -3371,6 +3371,7 @@ static void test_dwc3_virtual_host(void)
     g_assert_cmpuint(status, ==, 0);
     ev = vh_expect_event();
     g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+    g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(2)); /* IOC */
     g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 412);
     for (i = 0; i < 100; i++) {
         g_assert_cmpuint(readb(xbuf + i), ==, i ^ 0x5a);
@@ -3446,6 +3447,7 @@ static void test_dwc3_virtual_host(void)
     ev = vh_expect_event();
     g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
     g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
+    g_assert_cmpuint((ev >> 12) & 0xf, ==, 1); /* CONTROL_DATA */
     /* DEPSTARTCFG (USBRESET/CONNDONE config restart) must not
      * drop the held SETUP packet (run221 deadlock). */
     writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG ep0 */
@@ -3659,7 +3661,7 @@ static void test_dwc3_virtual_host(void)
          * no event; next packet continues into TRB2. */
         vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2) | BIT(3)); /* CHN|CSP */
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
-                    BIT(10) | BIT(1) | BIT(3)); /* IOC|LST|CSP */
+                    BIT(11) | BIT(1) | BIT(3)); /* IOC|LST|CSP */
         writel(trb + 32 + 12, 0); /* next slot HWO clear */
         vh_start(trb, 6);
         status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcd",
@@ -3685,7 +3687,7 @@ static void test_dwc3_virtual_host(void)
          * skipped chain remainder. */
         vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2)); /* CHN, no CSP/IOC */
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
-                    BIT(10) | BIT(1)); /* IOC|LST */
+                    BIT(11) | BIT(1)); /* IOC|LST */
         vh_trb(trb + 32, xbuf + 0x800, 4, 1); /* next request */
         writel(trb + 48 + 12, 0);
         vh_start(trb, 6);
@@ -3694,6 +3696,10 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(status, ==, 0);
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        /* SHORT|IOC|LST: short packet, skipped IOC|LST
+         * terminal carries its bits into the event. */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==,
+                         BIT(1) | BIT(2) | BIT(3));
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
         g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 6);
         g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, 0);
@@ -3809,7 +3815,7 @@ static void test_dwc3_virtual_host(void)
         vh_expect_event();
 
         /* LST terminal: wide poll stops at the stream end. */
-        vh_trb_ctrl(trb, xbuf, 4, 1, BIT(10) | BIT(1));
+        vh_trb_ctrl(trb, xbuf, 4, 1, BIT(11) | BIT(1));
         vh_trb(trb + 16, xbuf + 0x800, 4, 1);
         writel(trb + 32 + 12, 0);
         vh_start(trb, 11);
@@ -3817,7 +3823,8 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(status, ==, 0);
         g_assert_cmpuint(len, ==, 4);
         g_assert_cmpuint(memcmp(buf, "abcd", 4), ==, 0);
-        vh_expect_event();
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(2) | BIT(3));
         g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
         status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
         g_assert_cmpuint(len, ==, 4);
@@ -3838,7 +3845,7 @@ static void test_dwc3_virtual_host(void)
 
         vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2) | BIT(3)); /* CHN|CSP */
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
-                    BIT(10) | BIT(3)); /* IOC|CSP */
+                    BIT(11) | BIT(3)); /* IOC|CSP */
         writel(trb + 32 + 12, 0);
         vh_start(trb, 6);
         status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcd",
@@ -3912,7 +3919,7 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(status, ==, 6); /* SETUP held, not NAK */
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* CTRL_DATA */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 1); /* CTRL_DATA */
         vh_trb(trb, xbuf, 8, 2);
         vh_start(trb, 0);
         ev = vh_expect_event();
@@ -3931,7 +3938,7 @@ static void test_dwc3_virtual_host(void)
         memset(buf, 'u', 500);
         vh_trb_ctrl(trb, xbuf, 500, 1, BIT(2) | BIT(3));
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 12, 1,
-                    BIT(10) | BIT(3)); /* bounce IOC|CSP */
+                    BIT(11) | BIT(3)); /* bounce IOC|CSP */
         vh_trb(trb + 32, xbuf + 0x800, 4, 1); /* next request */
         writel(trb + 48 + 12, 0);
         vh_start(trb, 6);
@@ -3940,7 +3947,8 @@ static void test_dwc3_virtual_host(void)
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1)); /* SHORT */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==,
+                         BIT(1) | BIT(2)); /* SHORT|IOC */
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
         g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
         g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
@@ -3962,7 +3970,7 @@ static void test_dwc3_virtual_host(void)
          * terminal still receives the next packet. */
         vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2) | BIT(3));
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
-                    BIT(10) | BIT(3));
+                    BIT(11) | BIT(3));
         writel(trb + 32 + 12, 0);
         vh_start(trb, 6);
         status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcdefgh",
@@ -3980,9 +3988,9 @@ static void test_dwc3_virtual_host(void)
          * inside the chained TRB events XferComplete(SHORT)
          * and the CSP chain stays live for the remainder. */
         vh_trb_ctrl(trb, xbuf, 8, 1,
-                    BIT(2) | BIT(3) | BIT(9)); /* CHN|CSP|ISP */
+                    BIT(2) | BIT(3) | BIT(10)); /* CHN|CSP|ISP */
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
-                    BIT(10) | BIT(3) | BIT(9)); /* IOC|CSP|ISP */
+                    BIT(11) | BIT(3) | BIT(10)); /* IOC|CSP|ISP */
         writel(trb + 32 + 12, 0);
         vh_start(trb, 6);
         status = vh_cmd(5, 0x03, 0, (const uint8_t *)"xy",
@@ -3999,7 +4007,7 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(status, ==, 0);
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(2)); /* IOC */
         g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x34333231U);
     }
 
@@ -4019,7 +4027,7 @@ static void test_dwc3_virtual_host(void)
         memset(buf, 'v', 50);
         vh_trb_ctrl(trb, xbuf, 50, 1, BIT(2) | BIT(3));
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 14, 1,
-                    BIT(10) | BIT(3)); /* bounce 64-50 */
+                    BIT(11) | BIT(3)); /* bounce 64-50 */
         vh_trb(trb + 32, xbuf + 0x800, 4, 1);
         writel(trb + 48 + 12, 0);
         vh_start(trb, 6);
@@ -4027,7 +4035,8 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(status, ==, 0);
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1)); /* SHORT */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==,
+                         BIT(1) | BIT(2)); /* SHORT|IOC */
         g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
         g_assert_cmpuint(readl(trb + 24) & 0xffffff, ==, 14);
         writel(trb + 28, readl(trb + 28) & ~BIT(0));
@@ -4045,7 +4054,7 @@ static void test_dwc3_virtual_host(void)
         writel(dep6 + 0xc, 1);
         vh_trb_ctrl(trb, xbuf, 50, 1, BIT(2) | BIT(3));
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 14, 1,
-                    BIT(10) | BIT(3));
+                    BIT(11) | BIT(3));
         writel(trb + 32 + 12, 0);
         vh_start(trb, 6);
         status = vh_cmd(5, 0x03, 0, buf, 50, buf, &len);
@@ -4056,7 +4065,7 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(status, ==, 0);
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(2)); /* IOC */
         g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x77777777U);
 
         /* Uncaptured fallback unchanged: DEPCFG MPS 0
@@ -4066,15 +4075,40 @@ static void test_dwc3_virtual_host(void)
         memset(buf, 'u', 500);
         vh_trb_ctrl(trb, xbuf, 500, 1, BIT(2) | BIT(3));
         vh_trb_ctrl(trb + 16, xbuf + 0x400, 12, 1,
-                    BIT(10) | BIT(3));
+                    BIT(11) | BIT(3));
         writel(trb + 32 + 12, 0);
         vh_start(trb, 6);
         status = vh_cmd(5, 0x03, 0, buf, 500, buf, &len);
         g_assert_cmpuint(status, ==, 0);
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1)); /* SHORT */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==,
+                         BIT(1) | BIT(2)); /* SHORT|IOC */
         g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+    }
+
+    /* TRB ISP/IOC encoding (core.h DWC3_TRB_CTRL_*: TRBCTL
+     * bits [9:4], ISP BIT(10), IOC BIT(11)).  Negative: an
+     * ISP-only OUT TRB filled exactly events nothing --
+     * BIT(10) is not IOC.  Positive: the following IOC-only
+     * request events XferComplete with DEPEVT_STATUS_IOC. */
+    {
+        vh_trb_ctrl(trb, xbuf, 4, 1, BIT(10)); /* ISP only */
+        vh_trb(trb + 16, xbuf + 0x400, 4, 1); /* IOC only */
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"isp!",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"ioc!",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(2)); /* IOC */
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x21636f69U);
     }
 
     /* Detach: DISCONNECT event, link back to SS.Disabled. */

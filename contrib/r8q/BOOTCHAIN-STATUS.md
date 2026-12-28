@@ -4845,3 +4845,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     candidate: XferComplete IOC/LST status bits
     generally, and SETUP superseding an active ep0
     data/status TRB.
+156. TRB ISP/IOC encoding + XferComplete status bits fixed.
+    Audit stage155 candidate (a) vs mainline core.h:
+    DWC3_TRB_CTRL_TRBCTL bits [9:4], ISP_IMI BIT(10),
+    IOC BIT(11); DEPEVT_STATUS_SHORT BIT(1), IOC BIT(2),
+    LST BIT(3); CONTROL_DATA 1, CONTROL_STATUS 2.
+    Model read ISP/IOC one bit low (9/10), emitted
+    XferComplete status 0/SHORT only, and NRDY phase 0:
+    a bulk IOC-only TRB never evented (MTP/adb completion
+    lost), EP0/short_not_ok ISP evented as IOC without
+    SHORT, held SETUP NRDY named no phase.  Fix encodings;
+    XferComplete status now carries retired TRB IOC/LST
+    (guest dwc3_gadget_ep_reclaim_completed_trb keys on
+    them), alignment bounce SHORT|IOC, no-CSP short chain
+    SHORT plus skipped terminal IOC/LST.  qtest helpers
+    corrected to guest encodings; dwc3-virtual-host adds
+    ISP-only exact-fill negative (no event) then IOC-only
+    event status IOC, held SETUP NRDY CONTROL_DATA=1,
+    LST status IOC|LST, alignment SHORT|IOC; gadget-core
+    too, both PASS local, test_usb_peer.py 5 OK.
+    Container probes 2026-12-28 07:26+07:33 Tehran:
+    banner timeout exit255 x2; container build/run238
+    still owed, return order stage148 unchanged.
+    Next audit candidate: SETUP superseding an active
+    ep0 data/status TRB (SETUP_PENDING TRB status,
+    dwc3_ep0_xfer_complete/setup_packet_pending).
