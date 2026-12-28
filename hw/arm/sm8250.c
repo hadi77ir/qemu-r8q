@@ -7177,6 +7177,15 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
              * DMA.  The guest START_TRANSFERs afresh. */
             s->vh_ep[i].trb_addr = 0;
             s->vh_ep[i].chain_bytes = 0;
+            /* The DEPCFG maxpacket capture is endpoint-
+             * resource state of the previous configuration;
+             * DEPSTARTCFG resets those resources and the
+             * guest re-DEPCFGs each endpoint it enables
+             * (gadget.c start_config sequence), so until
+             * then alignment-extra recognition must use the
+             * labelled speed-bulk fallback, not a stale
+             * capture that retires a live terminal TRB. */
+            s->vh_ep[i].maxpacket = 0;
         }
         /* Held SETUP (ep0) survives above; held status/data
          * does not, on either control endpoint: after config
@@ -7278,6 +7287,18 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
         if (ep == 1) {
             /* Snapshot-only held ep1 bytes, as DEPSTARTCFG. */
             s->vh_ep[ep].pend_len = 0;
+        }
+        if (ep >= 3 && (ep & 1)) {
+            /* Snapshot-only held OUT bytes/ZLP on a bulk IN
+             * endpoint, mirror of the ep1 clear: the wire
+             * rejects DATA_OUT to an IN address, but a
+             * snapshot can carry pend here, and left held
+             * it drains as OUT data into the next IN TRB
+             * on START (or completes it empty for a ZLP).
+             * Held bulk on even OUT endpoints above stays
+             * held for the next START, as before. */
+            s->vh_ep[ep].pend_len = 0;
+            s->vh_ep[ep].pend_setup = 0;
         }
         break;
     case 4: /* SETSTALL */

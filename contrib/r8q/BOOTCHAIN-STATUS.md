@@ -5336,3 +5336,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     endpoint surviving ENDTRANSFER (mirror of the ep1
     clear), and stale DEPCFG maxpacket capture across
     DEPSTARTCFG.
+171. DEPCFG maxpacket capture dropped on DEPSTARTCFG.
+    Audit stage170 candidates: both proven.  The DEPCFG
+    maxpacket capture survived DEPSTARTCFG, so an endpoint
+    STARTed after the config restart without a fresh
+    DEPCFG had alignment-extra recognition run against the
+    previous configuration's maxpacket instead of the
+    labelled speed-bulk fallback -- a stale 64 capture
+    completed the 50+14 shape SHORT|IOC, retiring a
+    request whose terminal TRB was still live.
+    DEPSTARTCFG resets endpoint resources and the guest
+    re-DEPCFGs each endpoint it enables (gadget.c
+    start_config sequence), so the capture is
+    previous-configuration state like held bulk (stage170).
+    Fix: DEPSTARTCFG clears maxpacket on every endpoint.
+    Mirror clear, snapshot-only and not wire-injectable
+    (DATA_OUT to an IN address is rejected): held OUT
+    bytes/ZLP on a bulk IN (odd phys >= 3) now clear on
+    ENDTRANSFER like ep1, instead of draining as OUT data
+    into the next IN TRB; held bulk on even OUT endpoints
+    still survives ENDTRANSFER.  qtest dwc3-virtual-host
+    failed pre-fix (event pending 4 after the 50-byte
+    packet, stale recognition) and passes with the fix (no
+    event, terminal HWO kept and receives the next packet,
+    HS fallback 500+12 still completes SHORT|IOC); full
+    r8q-test 47/47 PASS local (ninja via qemu-build-venv),
+    test_usb_peer.py 5 OK.  Container probes 2026-12-28
+    ~11:26+11:35 Tehran: banner timeout exit255;
+    container build/run238 still owed, return order
+    stage148 unchanged.  Next audit candidate: snapshot
+    pend_len on odd phys draining via vh_start without a
+    prior ENDTRANSFER (deliver_in clears pend_setup only),
+    and stale maxpacket capture across ENDTRANSFER.

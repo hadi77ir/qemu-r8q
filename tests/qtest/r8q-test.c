@@ -5218,6 +5218,59 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* DEPCFG maxpacket capture + DEPSTARTCFG: the capture is
+     * endpoint-resource state from the previous configuration.
+     * DEPSTARTCFG resets endpoint resources (gadget.c
+     * start_config: DEPSTARTCFG, then DEPCFG per endpoint),
+     * so an endpoint STARTed after the restart without a
+     * fresh DEPCFG is unconfigured and alignment-extra
+     * recognition must use the labelled speed-bulk fallback,
+     * not the previous configuration's maxpacket.  A stale
+     * 64 capture recognised the 50+14 shape below as an
+     * alignment extra and completed it SHORT|IOC, retiring
+     * a request whose terminal TRB was still live. */
+    {
+        uint64_t dep6 = DWC3_BASE + 0xc800 + 6 * 0x10;
+
+        /* DEPCFG ep6: type interrupt (3<<1), maxpacket 64. */
+        writel(dep6 + 8, (3U << 1) | (64U << 3));
+        writel(dep6 + 0xc, 1); /* SETEPCONFIG */
+        writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG */
+        memset(buf, 'v', 50);
+        vh_trb_ctrl(trb, xbuf, 50, 1, BIT(2) | BIT(3));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 14, 1,
+                    BIT(11) | BIT(3)); /* 64-50 if stale */
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, buf, 50, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        /* Terminal still live: next packet lands in it. */
+        memset(buf, 'w', 14);
+        status = vh_cmd(5, 0x03, 0, buf, 14, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(2)); /* IOC */
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x77777777U);
+
+        /* Fallback unchanged: HS bulk 500+12 completes. */
+        memset(buf, 'u', 500);
+        vh_trb_ctrl(trb, xbuf, 500, 1, BIT(2) | BIT(3));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 12, 1,
+                    BIT(11) | BIT(3));
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, buf, 500, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==,
+                         BIT(1) | BIT(2)); /* SHORT|IOC */
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
