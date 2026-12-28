@@ -5438,3 +5438,24 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     held control OUT data before its DATA TRB against
     an early status IN token, and bulk IN exact-
     multiple zero-flag ZLP termination.
+174. Held short boundary across endpoint commands pinned.
+    Audit stage173 mark-4 adjacency: held-short across
+    SETSTALL/CLEARSTALL/ENDTRANSFER/DEPSTARTCFG ruled out
+    as a defect -- the boundary is held-transfer state and
+    survives exactly the commands held bulk bytes survive.
+    SETSTALL keeps it (packet behind STALLs, stalled START
+    drains nothing, CLEARSTALL drains short remaining 4,
+    retry lands in the next request); ENDTRANSFER within
+    the configuration keeps it (packet behind still NAKs
+    instead of coalescing, next START drains short);
+    DEPSTARTCFG drops it with the previous configuration's
+    held bulk (no event, TRB untouched, fresh packet
+    lands).  qtest dwc3-virtual-host pins all three;
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (ninja via qemu-build-venv), test_usb_peer.py 5 OK.
+    No model change.  Container probe 2026-12-28 ~13:43
+    Tehran: banner timeout exit255; container build/
+    run238 still owed, return order stage148 unchanged.
+    Next audit candidate: held control OUT data before its
+    DATA TRB against an early status IN token, and bulk IN
+    exact-multiple zero-flag ZLP termination.

@@ -5430,6 +5430,81 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* Held short boundary across endpoint commands: the
+     * mark-4 boundary is held-transfer state, so SETSTALL
+     * keeps it (a packet behind stalls, the stalled START
+     * drains nothing, CLEARSTALL drains the short transfer
+     * and the retry lands in the next request) and
+     * ENDTRANSFER within the configuration keeps it (a
+     * packet behind still NAKs instead of coalescing, the
+     * next START drains short), while DEPSTARTCFG drops it
+     * with the rest of the previous configuration's held
+     * bulk.  Audit pin: no defect, boundary survives
+     * exactly the commands held bulk bytes survive. */
+    {
+        static const uint8_t data4[4] = { 0xf1, 0xf2, 0xf3, 0xf4 };
+
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"wxyz",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held short */
+        writel(DWC3_BASE + 0xc800 + 6 * 0x10 + 0xc, 4);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL behind halt */
+        vh_trb(trb, xbuf, 8, 1);
+        writel(trb + 16 + 12, 0); /* no next ring request */
+        vh_start(trb, 6); /* stalled: nothing drains */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        writel(DWC3_BASE + 0xc800 + 6 * 0x10 + 0xc, 5);
+        ev = vh_expect_event(); /* CLEARSTALL drains short */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readl(xbuf), ==, 0x7a797877U);
+        vh_trb(trb, xbuf + 0x400, 8, 1);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* retry, next request */
+        ev = vh_expect_event();
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readb(xbuf + 0x400), ==, 0xf1);
+
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"pqrs",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held short */
+        writel(DWC3_BASE + 0xc800 + 6 * 0x10 + 0xc, 8);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK: boundary kept */
+        vh_trb(trb, xbuf, 8, 1);
+        writel(trb + 16 + 12, 0);
+        vh_start(trb, 6); /* drains the short transfer */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readl(xbuf), ==, 0x73727170U);
+        vh_trb(trb, xbuf + 0x400, 8, 1);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 0x400), ==, 0xf1);
+
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"mnop",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held short */
+        writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG */
+        vh_trb(trb, xbuf, 8, 1);
+        writel(trb + 16 + 12, 0);
+        vh_start(trb, 6); /* stale held short dropped */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* fresh packet lands */
+        ev = vh_expect_event();
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readb(xbuf), ==, 0xf1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
