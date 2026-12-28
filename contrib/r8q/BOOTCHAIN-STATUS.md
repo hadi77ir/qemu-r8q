@@ -5831,3 +5831,46 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     UPDATETRANSFER ep0/ep1 while stalled against a
     re-held excess remainder ENDTRANSFERed via ep0
     after a CLEARSTALL partial drain.
+186. Re-held excess vs held SETUP and stalled UPDATE
+    after re-held ep0 ENDTRANSFER pinned.
+    Audit stage185 candidates: ruled out as defects, no
+    model change.  Re-held excess remainder after a
+    CLEARSTALL partial drain against a held SETUP: the
+    partial drain completed its smaller TRB, so no TRB
+    is live when the SETUP arrives with both endpoints
+    stalled again; it is held with no retire event
+    ahead of NRDY(STATUS) on ep1, overwriting the
+    re-held excess and its mark, stalls cleared, data
+    behind it NAKs, the status TRB START on ep1
+    retires SETUP_PENDING and the SETUP TRB drains the
+    held packet, fresh data then holds and drains
+    alone; with a DATA TRB STARTed while the SETUP is
+    held instead, it retires SETUP_PENDING untouched
+    (remaining 64, buffer untouched, re-held excess
+    not drained into it), NRDY(STATUS) re-raises on
+    ep1, and the status/SETUP sequence drains as
+    above.  UPDATETRANSFER on ep0/ep1 while both
+    stalled against a re-held excess remainder
+    ENDTRANSFERed via ep0 after a CLEARSTALL partial
+    drain: ENDTRANSFER is per physical endpoint and
+    the excess belongs to ep0's ended transfer, so
+    unlike stage185's ep1 ENDTRANSFER it drops the
+    re-held excess without reviving the completed
+    drain TRB, UPDATE while stalled neither drains
+    nor resurrects anything, tokens STALL, CLEARSTALL
+    on ep1 serves nothing (IN poll NAKs), CLEARSTALL
+    on ep0 drains nothing and raises no event, UPDATE
+    after CLEARSTALL still resurrects nothing, and
+    fresh data then holds and drains alone.  qtest
+    dwc3-virtual-host pins all three; dwc3-gadget-core
+    too, full r8q-test 47/47 PASS local (ninja via
+    qemu-build-venv), test_usb_peer.py 5 OK.  Container
+    probe 2026-12-28 ~16:41 Tehran: connection reset
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged, exact stop EP0
+    enumeration.  Next audit candidate: re-held excess
+    remainder after a CLEARSTALL partial drain against
+    a SETUP landing directly, and UPDATETRANSFER
+    ep0/ep1 while stalled against a re-held excess
+    remainder ENDTRANSFERed via ep1 then ep0 after a
+    CLEARSTALL partial drain.
