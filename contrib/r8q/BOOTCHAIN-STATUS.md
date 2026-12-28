@@ -7059,3 +7059,32 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (mtp,adb) or CDC/vendor path, then W1.5 hardware
     exercise (camera/voice deepest), then OEM-unlock
     state-diff. qemu-r8q pushed even 2e81d3e60f.
+204. USB/IP frontend for the virtual-host bridge
+    (2026-12-29, Augustus: guest USB as a real host
+    device). contrib/r8q/usbip-peer.py: USB/IP server
+    (kernel Documentation/usb/usbip_protocol.rst v1.1.1)
+    over the R8VH bridge, busid 1-1, TCP 3240.
+    OP_REQ_DEVLIST/IMPORT with guest-own descriptors
+    (server enumerates first; vhci serves SET_ADDRESS at
+    enqueue and never transmits it, importing host
+    re-reads descriptors and re-issues SET_CONFIGURATION
+    over forwarded control). CMD_SUBMIT maps ep0
+    setup/data/status, bulk and interrupt IN/OUT;
+    per-endpoint serialization, NAK polling with bridge
+    lock released, STALL -EPIPE, pullup loss -ENODEV,
+    CMD_UNLINK -ECONNRESET with no RET_SUBMIT incl.
+    unlink-before-submit tombstone (vhci tx race), iso
+    -EOPNOTSUPP truthful. Client disconnect cable-cycles
+    and re-enumerates. Tests: test_usbip_peer.py 7/7
+    synthetic vhci client (devlist, import reject,
+    GET_DESCRIPTOR, stall, bulk out/in, unlink pending,
+    unlink-before-submit, iso reject); test_usb_peer.py
+    5/5 unchanged. No model change, r8q-test untouched.
+    EliteDesk check read-only: host kernel
+    7.3.9-zen1-1-zen CONFIG_USBIP_VHCI_HCD=m, container
+    has no /lib/modules and no usbip/lsusb/adb tools;
+    no module loaded, no host config changed. Exact
+    stop: live attach owed on host (modprobe vhci-hcd,
+    usbip attach -r <server> -b 1-1, lsusb 04e8:6860)
+    with QEMU guest up; MTP/CDC-ACM/vendor bind then,
+    adb still needs adb-bearing guest config.

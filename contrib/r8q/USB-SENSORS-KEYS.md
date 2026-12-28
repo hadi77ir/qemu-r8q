@@ -91,8 +91,34 @@ equivalent), speed is bridge-chosen, no SOF/link-state
 timing, no isochronous. Vmstate: subsection only under
 the quirk; chardev/partial frame not migrated.
 
-Next proof (host): boot stock to gadget start with the
-quirk composed onto slowhost16, scripted peer
-enumerates (descriptors from guest configfs), then
-bridge daemon to USB-IP: `adb shell` against the adb
-function, Heimdall PIT read against Odin-mode gadget.
+## USB/IP frontend
+
+`usbip-peer.py` exports the gadget over USB/IP (TCP 3240,
+busid `1-1`) so a vhci-hcd host sees a real USB device and
+binds MTP/CDC-ACM/vendor drivers normally. It enumerates
+the guest itself first (devlist/import descriptors are the
+guest's own); vhci never transmits SET_ADDRESS, so the
+guest keeps that address/config and the importing host
+re-reads descriptors and re-issues SET_CONFIGURATION over
+forwarded control transfers. NAK is host polling with the
+bridge lock released between attempts; STALL is -EPIPE,
+pullup loss -ENODEV, unlink -ECONNRESET with no RET_SUBMIT,
+iso -EOPNOTSUPP (no iso in bridge or guest config).
+Client disconnect cable-cycles and re-enumerates the gadget.
+
+    # where the bridge socket lives (container or host
+    # via the /work mount):
+    usbip-peer.py --socket /work/usb0.sock
+    # importing host (EliteDesk host kernel has
+    # CONFIG_USBIP_VHCI_HCD=m; container has no modules):
+    sudo modprobe vhci-hcd
+    sudo pacman -S usbip usbutils   # if tools absent
+    usbip list -r <server-host>
+    sudo usbip attach -r <server-host> -b 1-1
+    lsusb   # 04e8:6860 SAMSUNG_Android
+
+adb appears only with an adb-bearing guest config
+(mtp,conn_gadget has none); MTP/ACM/vendor work today.
+Next proof: live attach + lsusb + MTP/ACM driver bind on
+the EliteDesk host, then `adb shell` once the guest
+config carries adb, Heimdall PIT read in Odin mode.
