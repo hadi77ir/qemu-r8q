@@ -5113,3 +5113,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     SETUP dispatch side effects when deliver NAKs (stall
     and ep1 held-status cleared before acceptance), and
     delayed status OUT supersede queue order.
+164. NAKed SETUP keeps stalls and held status IN dedupe.
+    Audit stage163 candidates: delayed status OUT queue
+    order ruled out -- held status OUT still NAKs SETUP
+    until its status TRB START drains it, then the retry
+    lands (stage160/163 order unchanged).  Proven defect
+    in SETUP dispatch: ep0/ep1 stalls and the held ep1
+    status token were cleared before deliver_out, so a
+    SETUP that NAKed behind a held SETUP/status on ep0
+    still mutated state it never accepted -- tokens the
+    guest had SETSTALLed turned from STALL into NAK/NRDY,
+    and dropping the held status dedupe made the next
+    status IN poll re-raise XferNotReady(CONTROL_STATUS)
+    for the old transfer (pre-fix qtest: duplicate event
+    pending).  Fix: deliver first, clear stalls and held
+    ep1 status only on VH_OK/VH_QUEUED; deliver_out needs
+    neither clear first (SETUP bypasses the ep0 stall
+    check, supersede consults TRBs, not pend).  qtest
+    dwc3-virtual-host: delayed status IN + held SETUP +
+    re-held status + SETUP retry NAK no duplicate NRDY,
+    SETSTALL ep0/ep1 + SETUP retry NAK + data/status
+    STALL kept, status-TRB retire + out_start drain +
+    accepted SETUP clears stalls + status ZLP;
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (compile_commands compile + relink, no ninja on
+    PATH; local VM has no CPUs 10-11), test_usb_peer.py
+    5 OK.  Container probes 2026-12-28 09:41+09:46
+    Tehran: banner timeout exit255; container
+    build/run238 still owed, return order stage148
+    unchanged.  Next audit candidate: held SETUP drain
+    via vh_start while ep0/ep1 stalled (accepted-SETUP
+    stall clear on drain vs dispatch), and ENDTRANSFER
+    on ep1 with held bytes.

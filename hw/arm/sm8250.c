@@ -6778,13 +6778,29 @@ static void sm8250_dwc3_vh_dispatch(Sm8250Dwc3State *s, uint8_t op,
         } else if (len != 8) {
             status = VH_BAD;
         } else {
-            s->vh_ep[0].stalled = 0;
-            s->vh_ep[1].stalled = 0;
-            /* New control transfer supersedes a held status
-             * IN token; its NRDY must re-arm for this one. */
-            s->vh_ep[1].pend_setup = 0;
             status = sm8250_dwc3_vh_deliver_out(s, 0, payload, 8,
                                                 true);
+            if (status == VH_OK || status == VH_QUEUED) {
+                /*
+                 * Accepted SETUP only: it clears the
+                 * control-pipe halt on both endpoints and
+                 * supersedes a held status IN token, whose
+                 * NRDY must re-arm for the new transfer.  A
+                 * SETUP that NAKs behind a held SETUP/status
+                 * on ep0 was not accepted; clearing either
+                 * first turned tokens the guest had
+                 * SETSTALLed from STALL into NAK/NRDY and
+                 * dropped the held status dedupe, so the
+                 * next status IN poll re-raised
+                 * XferNotReady(CONTROL_STATUS) for the old
+                 * transfer.  deliver_out needs neither clear
+                 * first: SETUP bypasses the ep0 stall check
+                 * and supersede consults TRBs, not pend.
+                 */
+                s->vh_ep[0].stalled = 0;
+                s->vh_ep[1].stalled = 0;
+                s->vh_ep[1].pend_setup = 0;
+            }
         }
         break;
     case VH_OP_DATA_OUT:

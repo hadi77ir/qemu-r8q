@@ -4816,6 +4816,93 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* NAKed SETUP has no dispatch side effects: a SETUP
+     * that NAKs behind a held SETUP/status on ep0 was not
+     * accepted, so it must not clear the ep0/ep1 stalls
+     * (only an accepted SETUP clears the control-pipe
+     * halt) nor drop the held status IN token whose
+     * XferNotReady(CONTROL_STATUS) dedupe it carries.
+     * Clearing either first let a following status IN
+     * poll re-raise NRDY(STATUS) for the old transfer and
+     * turned tokens the guest had SETSTALLed from STALL
+     * into NAK/NRDY.  Delayed status OUT queue order is
+     * unchanged: held status OUT still NAKs SETUP until
+     * its status TRB START drains it (above). */
+    {
+        uint32_t zero = 0;
+
+        /* Delayed status IN held, SETUP supersedes and is
+         * held, old status IN poll re-arms the dedupe. */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* SETUP held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, re-held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        /* SETUP retry NAKs behind the held SETUP: the held
+         * status IN dedupe survives, no second NRDY. */
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, held SETUP */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        /* Guest stalls both control endpoints, SETUP retry
+         * still NAKs and must not clear either stall. */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 4); /* ep1 */
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, held SETUP */
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"x", 1,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL kept */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL kept */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        /* Recovery: status TRB retires SETUP_PENDING,
+         * out_start drains the held SETUP, and the next
+         * accepted SETUP clears both stalls. */
+        vh_trb(trb, xbuf, 0, 3); /* CONTROL_STATUS2 IN */
+        vh_start(trb, 1);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8) >> 28, ==, 2);
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* lands, stalls clear */
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK + NRDY */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        vh_trb(trb, xbuf, 0, 3);
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
