@@ -4640,3 +4640,22 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
         RPMB/TZ/eFuse flips, model unlocked there labelled.
     No iGSI code/approach, no permissive, pristine disk
     untouched, scratch untouched.
+148. Return tools local, container still down.
+    Probes 2026-12-28 05:11-05:16 Tehran: proxy3130 banner
+    timeout, proxy3128 broken pipe (x2); run238 still unread.
+    contrib/r8q/return-check.py (stdlib, offline): enum parses
+    usb/driver logs + usb-peer JSON -> steps seen/not_seen
+    (boot_completed, pullup, descriptor, SET_ADDRESS, config,
+    strings, SET_CONFIG), stall point, mtp/adb iface truth
+    (null unknown without parsed config, false only from
+    config/no-adb error), errors; exit 0 complete / 2 stalled.
+    Error lines never count as step success. oem-diff hashes
+    S0-S5 snapshot dirs: watch frp/persistent/param/steady/
+    sec_efs/misc/metadata/persist/vbmeta/rpmb/efuse/tz_store,
+    controls abl/xbl/tz/hyp/boot/dtbo; control change/appear/
+    disappear = INVALID exit 3. test_return_check.py 10 tests
+    OK, synthetic fixtures only (run237 stall shape, mtp-no-adb,
+    adb+shell, null strings, control tamper) - no live claim.
+    On return: return-check.py enum /work/run238-usb.log
+    /work/run238.log first, then stage147 steps (2)-(4);
+    oem-diff per S-point snapshot dir.
