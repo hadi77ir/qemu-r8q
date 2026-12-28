@@ -6983,3 +6983,54 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     CLEARSTALL/SETSTALL toggles ending CLEARSTALL on
     ep0 again after the final SETSTALL, between the
     ENDTRANSFERs after a CLEARSTALL partial drain.
+202. Re-held excess vs direct SETUP/status with ep0
+    CLEARSTALL/SETSTALL toggles ending seventh SETSTALL
+    then ep1 CLEARSTALL, and stalled UPDATE / ENDTRANSFER
+    ep1->ep0 with toggles ending CLEARSTALL again.
+    Audit stage201 candidates: ruled out as defects, no
+    model change.  stalled is a per-physical-endpoint
+    boolean (SETSTALL/CLEARSTALL cases in the DEPCMD
+    handler), so toggle count carries no state beyond
+    parity: the seventh SETSTALL re-stalls ep0, clearing
+    ep1 then serves nothing, data OUT STALLs behind the
+    re-held excess (pend_setup=5) instead of NAKing, a
+    data IN poll NAKs against the queued status TRB, and
+    the SETUP lands directly (SETUP bypasses the ep0
+    stall check in deliver_out; accepted SETUP clears
+    both stalls in dispatch) retiring the status TRB
+    SETUP_PENDING ahead of its own completion, excess
+    dropped, fresh data holds and drains alone.  With
+    the status token after the ep1 CLEARSTALL instead,
+    it serves the status TRB normally and drops the
+    excess at status, data OUT then STALLs against the
+    active SETUP TRB on the seventh-stalled ep0, a DATA
+    probe TRB drains nothing, and the SETUP lands with
+    no retire event ahead of it, clearing the stall.
+    Between the ENDTRANSFERs the final CLEARSTALL again
+    after the last SETSTALL re-enters vh_start against
+    the completed drain TRB (HWO clear) and drains
+    nothing (OUT NAKs behind the excess, IN STALLs on
+    ep1), UPDATE ep0/ep1 is a no-op on control endpoints
+    and revives nothing, ending ep0 while cleared drops
+    the excess, the status TRB stays HWO untouched
+    through both ENDTRANSFERs, all UPDATEs and all
+    CLEARSTALLs, and fresh data holds and drains alone.
+    qtest dwc3-virtual-host pins all three;
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (ninja via qemu-build-venv), test_usb_peer.py 5 OK.
+    Container probe 2026-12-28 ~22:10 Tehran: proxy
+    broken pipe, connection closed, exit 255; container
+    build/run238 still owed, return order stage148
+    unchanged, exact stop EP0 enumeration (run237
+    descriptor fetched, stall at GET_DESCRIPTOR status
+    stage, SET_ADDRESS never reached, no adb/camera/
+    voice claimed).  Toggle-count surface exhausted:
+    both stall parities at every boundary above are
+    pinned and the boolean model admits no further
+    state, so no eighth-toggle candidate.  Next real
+    milestone surface: container return (stage148 sync
+    local first, pull run238, reconcile, CPUs 10-11),
+    then live EP0 GET_DESCRIPTOR status stage to
+    SET_ADDRESS; if container still down, audit a
+    non-toggle surface (e.g. OEM-unlock state via stock
+    Settings path evidence) rather than more toggles.
