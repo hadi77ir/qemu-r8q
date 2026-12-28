@@ -5789,3 +5789,45 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     and UPDATETRANSFER ep0/ep1 while stalled against a
     re-held excess remainder ENDTRANSFERed via ep1
     after a CLEARSTALL partial drain.
+185. Direct-SETUP excess vs ep0 chain extra and stalled
+    UPDATE after re-held ep1 ENDTRANSFER pinned.
+    Audit stage184 candidates: ruled out as defects, no
+    model change.  Excess remainder against a SETUP
+    landing directly while an ep0 CONTROL_DATA chain
+    extra is pending: chain and SETUP share ep0, so with
+    the chain STARTed stalled unconsumed the guest
+    STARTing the SETUP TRB over it (stall-and-restart
+    out_start) keeps the excess until the packet lands
+    directly, completing with no retire event ahead of
+    it, excess and mark dropped, stalls cleared, and
+    both chain TRBs HWO untouched (remaining 4/60,
+    buffers untouched) for the guest's own reclaim; with
+    the extra already pending HWO inactive after
+    exact-fill recognition when a later DATA TRB creates
+    the excess, the queued SETUP TRB likewise lands
+    directly with no retire ahead and the extra stays
+    untouched through it for complete_data's manual
+    clear, fresh data then holds and drains alone
+    (distinct TRB addresses defensive; mainline reuses
+    one ep0_trb slot).  UPDATETRANSFER on ep0/ep1 while
+    both stalled against a re-held excess remainder
+    ENDTRANSFERed via ep1 after a CLEARSTALL partial
+    drain: ENDTRANSFER is per physical endpoint, so it
+    neither drops the re-held ep0 excess nor revives
+    the completed drain TRB, UPDATE while stalled
+    neither drains nor drops it, tokens STALL,
+    CLEARSTALL on ep1 serves nothing (IN poll NAKs),
+    CLEARSTALL on ep0 finds no live drain TRB and keeps
+    it (data behind NAKs, status NRDY drops it, fresh
+    data then drains clean).  qtest dwc3-virtual-host
+    pins all three; dwc3-gadget-core too, full r8q-test
+    47/47 PASS local (ninja via qemu-build-venv),
+    test_usb_peer.py 5 OK.  Container probe 2026-12-28
+    ~16:25 Tehran: banner timeout exit255; container
+    build/run238 still owed, return order stage148
+    unchanged, exact stop EP0 enumeration.  Next audit
+    candidate: re-held excess remainder after a
+    CLEARSTALL partial drain against a held SETUP, and
+    UPDATETRANSFER ep0/ep1 while stalled against a
+    re-held excess remainder ENDTRANSFERed via ep0
+    after a CLEARSTALL partial drain.
