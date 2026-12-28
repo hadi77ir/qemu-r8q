@@ -7146,3 +7146,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     device state (OEM S0-S5 diff) or a prop surface
     outside vbmeta coverage; build.prop surgery alone
     cannot boot locked. HW-EXERCISE USB row updated.
+207. OEM-unlock S0-S5 diff tooling + first live arms
+    (2026-12-29). Research (primary): OEM-unlock ability
+    is last byte of persistent (AOSP PersistentDataBlock
+    layout, marker 0x19901873, digest SHA256 over zeroed
+    digest field + rest); LOCKED/UNLOCKED is Qualcomm
+    DeviceInfo.is_unlocked at +0x0d after ANDROID-BOOT!
+    magic, in tamper-evident RPMB/TZ storage on modern
+    designs (AVB spec; r8q backing unverified, no public
+    Samsung ABL source); param/steady/sec_efs/persist/
+    misc/metadata not authoritative. Verified on S0:
+    persistent 512KiB, marker present, frp_len 0, OEM
+    byte 0, stored digest matches AOSP formula exactly;
+    devinfo GPT partition all-zero; UFS RPMB W-LUN is
+    lu_enable=0 stub. Tooling 8576647042: return-check
+    oem-extract/oem-transplant + byte ranges, tests
+    12/12; S0 snapshot extracted in container
+    /work/oem/S0-persist, S0->adb-disk diff VALID only
+    vbmeta changed. Live arms (fresh ABL capture,
+    capture150 quirks, CPUs 10-11, daemon peer): control
+    persist disk kernel entry 68s (run243); adb-disk
+    edited vbmeta ABL DWC3 gadget loop pc 0x9aa222a0
+    past 213s, no kernel (run244); adb-disk + S1
+    persistent OEM byte=1/digest + devinfo magic/
+    is_unlocked=1 same ABL loop past 514s (run242).
+    Verdict: ABL itself refuses edited vbmeta locked and
+    drops to USB/download wait; GPT devinfo + PDB byte
+    do not flip it. Exact stop: DeviceInfo backing is
+    RPMB/TZ (model absent) or Samsung param/sec_efs
+    state not yet identified; Settings toggle path has
+    no input surface (touch UNKNOWN, no shell). Next:
+    RPMB W-LUN model + DeviceInfo blob hypothesis, or
+    ABL seclog dump on the loop to name its refusal.
