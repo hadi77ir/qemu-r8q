@@ -4698,6 +4698,124 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x6c6b6a69U);
     }
 
+    /* Delayed status supersede + ep0 stall recovery
+     * (mainline ep0.c): inspect_setup returning
+     * USB_GADGET_DELAYED_STATUS leaves delayed_status set,
+     * so NRDY(CONTROL_STATUS) returns without queueing a
+     * status TRB until the gadget queues its ep0 request;
+     * stall_and_restart clears delayed_status, SETSTALLs
+     * ep0 and out_starts a CONTROL_SETUP TRB.  A SETUP
+     * superseding the delayed status must re-raise
+     * NRDY(STATUS) and drain once that status TRB STARTs
+     * and retires SETUP_PENDING.  A held status OUT token
+     * must not NAK the SETUP forever once the guest has
+     * stall-and-restarted into a SETUP TRB: the token was
+     * NAKed on the wire and owns nothing once the status
+     * stage is abandoned.  Negative: without that SETUP
+     * TRB the held status still NAKs SETUP (above), and a
+     * DATA TRB START does not clear it. */
+    {
+        uint32_t zero = 0;
+
+        /* Delayed status IN: token held, NRDY, no TRB. */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, retry */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        /* Host abandons with SETUP: held, NRDY(STATUS)
+         * re-raised for the delayed-status queue. */
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        /* Gadget queues delayed status: status TRB START
+         * retires SETUP_PENDING, then out_start drains. */
+        vh_trb(trb, xbuf, 0, 3); /* CONTROL_STATUS2 IN */
+        vh_start(trb, 1);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8) >> 28, ==, 2);
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+
+        /* Stall recovery: SETSTALL ep0+ep1 stalls data and
+         * status tokens; SETUP into the queued SETUP TRB
+         * clears both stalls. */
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 4); /* ep1 */
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"x", 1,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+        /* Status IN no longer stalls: NAK + NRDY, then the
+         * queued status TRB serves the retry ZLP. */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        vh_trb(trb, xbuf, 0, 3);
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        vh_expect_event();
+
+        /* Held status OUT, then stall-and-restart: SETUP
+         * NAKs behind it until the guest STARTs its SETUP
+         * TRB, then lands; no stale status completion. */
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* status held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, held status */
+        /* Negative: a DATA TRB START keeps the held status;
+         * the status retry retires it, SETUP still NAKs. */
+        vh_trb(trb, xbuf, 32, 5); /* CONTROL_DATA IN */
+        vh_start(trb, 1);
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 1);
+        ev = vh_expect_event(); /* data XferComplete ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* still held */
+        /* stall_and_restart order: SETSTALL ep0, out_start. */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* lands, stall clear */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);

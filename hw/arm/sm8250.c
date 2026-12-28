@@ -6679,6 +6679,26 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
                            false);
         ctrl = le32_to_cpu(ctrl);
         type = DWC3_TRB_TYPE(ctrl);
+        if (ep == 0 && e->pend_setup == 2 &&
+            (ctrl & DWC3_TRB_HWO) &&
+            type == DWC3_TRBCTL_CONTROL_SETUP) {
+            /*
+             * Guest restarted into the SETUP phase with a
+             * status OUT token held (mainline ep0.c
+             * dwc3_ep0_stall_and_restart: delayed_status
+             * cleared, SETSTALL ep0, out_start; likewise
+             * complete_req out_start): the status stage is
+             * abandoned, and the NAKed token owns nothing.
+             * Keeping it NAKed every following SETUP behind
+             * a stage no status TRB would ever drain, since
+             * the guest now awaits SETUP, not status.  A
+             * DATA/status START keeps the held token for
+             * its stage, as below.
+             */
+            e->pend_setup = 0;
+            e->pend_len = 0;
+            return;
+        }
         if (!(ctrl & DWC3_TRB_HWO) ||
             (e->pend_setup == 1 &&
              type != DWC3_TRBCTL_CONTROL_SETUP) ||

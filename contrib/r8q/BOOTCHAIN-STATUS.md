@@ -5079,3 +5079,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     supersede (SETUP while delayed status pending vs
     stall_and_restart clearing it), and ep0 STALL
     SETSTALL/CLEAR_STALL recovery on SETUP.
+163. Held status OUT drops on stall-and-restart SETUP TRB.
+    Audit stage162 candidates vs mainline ep0.c:
+    delayed_status supersede ruled out -- NRDY(STATUS)
+    returns without a status TRB while delayed_status is
+    set, a superseding SETUP re-raises NRDY(STATUS), and
+    the gadget's delayed queue STARTs the status TRB,
+    which retires SETUP_PENDING and out_starts the held
+    SETUP drain; direct SETSTALL ep0/ep1 recovery ruled
+    out -- data/status tokens STALL, SETUP into the
+    queued SETUP TRB clears both stalls, status IN then
+    NAK+NRDY and ZLP.  Proven defect: a held status OUT
+    token (pend_setup=2) survived stall_and_restart
+    (delayed_status cleared, SETSTALL ep0, out_start
+    CONTROL_SETUP TRB) and NAKed every following SETUP
+    behind a status stage the guest had abandoned and
+    no status TRB would ever drain.  Fix: START of an
+    HWO CONTROL_SETUP TRB on ep0 drops the held status
+    token; DATA/status START keeps it for its stage.
+    Exact HW flavour unconfirmed live; guest order is
+    ep0.c-backed.  qtest dwc3-virtual-host: delayed
+    status IN supersede + retire + drain, SETSTALL
+    ep0/ep1 + SETUP clear + status ZLP, held status OUT
+    + SETUP NAK + DATA START negative (retry retires,
+    SETUP still NAK) + SETSTALL/out_start + SETUP lands
+    no stale completion; dwc3-gadget-core too, full
+    r8q-test 47/47 PASS local (compile_commands compile +
+    relink, no ninja on PATH; local VM has no CPUs
+    10-11), test_usb_peer.py 5 OK.  Container probes
+    2026-12-28 09:26+09:35 Tehran: banner timeout
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    SETUP dispatch side effects when deliver NAKs (stall
+    and ep1 held-status cleared before acceptance), and
+    delayed status OUT supersede queue order.
