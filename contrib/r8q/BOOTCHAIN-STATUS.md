@@ -5965,3 +5965,57 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     re-held excess remainder ENDTRANSFERed via ep0 then
     ep1 with a status TRB queued on ep1 after a
     CLEARSTALL partial drain.
+189. Re-held excess vs direct SETUP with ep1 CLEARSTALL
+    and stalled UPDATE after re-held ep0-then-ep1
+    ENDTRANSFER with ep1 status TRB pinned.
+    Audit stage188 candidates: ruled out as defects, no
+    model change.  Re-held excess remainder after a
+    CLEARSTALL partial drain against a SETUP landing
+    directly with a status TRB queued on ep1 and
+    CLEARSTALL on ep1 before the SETUP: CLEARSTALL is
+    per physical endpoint and the excess is held on ep0,
+    so clearing ep1 neither drains nor drops it and
+    serves nothing on its own (no event, SETUP/status
+    TRBs HWO untouched), data OUT still STALLs on ep0, a
+    data IN poll NAKs against the queued status TRB,
+    and the SETUP lands directly retiring the status
+    TRB SETUP_PENDING ahead of its own completion,
+    excess and mark dropped, stalls cleared, fresh data
+    then holds and drains alone; with the status token
+    sent after CLEARSTALL on ep1 instead, it serves the
+    status TRB normally (remaining 0, no SETUP_PENDING)
+    and drops the re-held excess at status, so a DATA
+    TRB STARTed after CLEARSTALL on ep0 drains nothing
+    and the SETUP then lands with no retire event ahead
+    of its completion, fresh data as above.
+    UPDATETRANSFER on ep0/ep1 while both stalled against
+    a re-held excess remainder ENDTRANSFERed via ep0
+    then ep1 with a status TRB queued on ep1 after a
+    CLEARSTALL partial drain: ENDTRANSFER is per
+    physical endpoint, so ep0 first drops the re-held
+    excess with its ended transfer without reviving the
+    completed drain TRB and UPDATE while stalled neither
+    drains nor resurrects anything, then ep1 changes
+    nothing and UPDATE still resurrects nothing, the
+    queued status TRB stays HWO untouched for the
+    guest's own reclaim through both ENDTRANSFERs, both
+    UPDATEs and both CLEARSTALLs, tokens STALL
+    throughout, CLEARSTALL on ep1 serves nothing (IN
+    poll NAKs), CLEARSTALL on ep0 drains nothing and
+    raises no event, UPDATE after CLEARSTALL still
+    resurrects nothing, and fresh data then holds and
+    drains alone.  qtest dwc3-virtual-host pins all
+    three; dwc3-gadget-core too, full r8q-test 47/47
+    PASS local (ninja via qemu-build-venv),
+    test_usb_peer.py 5 OK.  Container probe 2026-12-28
+    ~17:26 Tehran: banner timeout exit255; container
+    build/run238 still owed, return order stage148
+    unchanged, exact stop EP0 enumeration.  Next audit
+    candidate: re-held excess remainder after a
+    CLEARSTALL partial drain against a SETUP landing
+    directly with a status TRB queued on ep1 and
+    CLEARSTALL on ep1 then ep0 before the SETUP, and
+    UPDATETRANSFER ep0/ep1 while stalled against a
+    re-held excess remainder ENDTRANSFERed via ep1 then
+    ep0 with a status TRB queued on ep1 after a
+    CLEARSTALL partial drain.
