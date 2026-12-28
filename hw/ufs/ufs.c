@@ -2167,7 +2167,15 @@ static QueryRespCode ufs_read_unit_desc(UfsRequest *req)
     }
 
     if (lun == UFS_UPIU_RPMB_WLUN) {
-        memcpy(&req->rsp_upiu.qr.data, &rpmb_unit_desc, rpmb_unit_desc.length);
+        RpmbUnitDescriptor desc = rpmb_unit_desc;
+
+        if (u->params.rpmb_enable) {
+            desc.lu_enable = 1;
+            desc.logical_block_size = 8; /* 256-byte RPMB blocks */
+            desc.logical_block_count =
+                cpu_to_be64(UFS_RPMB_REGION_SIZE / 256);
+        }
+        memcpy(&req->rsp_upiu.qr.data, &desc, desc.length);
     } else {
         memcpy(&req->rsp_upiu.qr.data, &u->lus[lun]->unit_desc,
                sizeof(u->lus[lun]->unit_desc));
@@ -3196,6 +3204,27 @@ bool ufs_hc_realize(UfsHc *u, DeviceState *dev, uint32_t min_mmio_size,
     ufs_init_wlu(&u->dev_wlu, UFS_UPIU_UFS_DEVICE_WLUN);
     ufs_init_wlu(&u->boot_wlu, UFS_UPIU_BOOT_WLUN);
     ufs_init_wlu(&u->rpmb_wlu, UFS_UPIU_RPMB_WLUN);
+
+    if (u->params.rpmb_seed) {
+        g_autofree char *contents = NULL;
+        gsize len = 0;
+        GError *gerr = NULL;
+
+        if (!g_file_get_contents(u->params.rpmb_seed, &contents, &len,
+                                 &gerr)) {
+            error_setg(errp, "rpmb-seed: %s", gerr->message);
+            g_error_free(gerr);
+            return false;
+        }
+        if (len > UFS_RPMB_REGION_SIZE) {
+            error_setg(errp, "rpmb-seed: %zu bytes exceeds region size",
+                       len);
+            return false;
+        }
+        u->rpmb[0].data = g_malloc0(UFS_RPMB_REGION_SIZE);
+        memcpy(u->rpmb[0].data, contents, len);
+        u->params.rpmb_enable = true;
+    }
 
     return true;
 }

@@ -210,6 +210,14 @@ static const QuirkInfo r8q_quirks[] = {
       "deliver MSI doorbell writes to the MBI SPI alias "
       "range; run171 ECABAP/MSI IOVAs faulted unmapped "
       "without it; opt-in only, in no preset" },
+    { "ufs-rpmb-wlun", "soc:sm8250", "ufs-rpmb",
+      "UFS RPMB well-known LU enabled (lu_enable=1, SECURITY "
+      "PROTOCOL IN/OUT 0xa2/0xb5 protocol 0xec, HMAC-SHA256 "
+      "frames, key/counter/auth read/write); upstream stub "
+      "reports lu_enable=0 and refuses frames.  DeviceInfo "
+      "backing hypothesis (stage 207/208): seed/accept-any-key "
+      "are separate explicit -global properties, never implied "
+      "by this quirk; opt-in only, in no preset" },
     { "pdc-gpio-wake", "soc:sm8250", "pdc",
       "Wake-GPIO IRQ delivery for mdm2ap errfatal/status: "
       "DT irqdomain-map pin1->PDC84, pin3->PDC82, "

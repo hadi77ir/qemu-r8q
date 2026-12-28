@@ -133,7 +133,35 @@ typedef struct UfsParams {
      * CRYPTOCAP) the qcom driver requires before it will probe.
      */
     uint32_t qcom_hw_version;
+    /*
+     * RPMB well-known LU (JEDEC UFS, SECURITY PROTOCOL IN/OUT
+     * 0xa2/0xb5, protocol 0xec, 512-byte HMAC-SHA256 frames).
+     * Off by default: descriptor reports lu_enable=0 and frame
+     * commands fail INVALID OPCODE, as upstream.  rpmb_seed
+     * names a host file loaded into region 0 at realize
+     * (hypothesis arms: DeviceInfo blob); rpmb_accept_any_key
+     * is a labelled simulation deviation -- auth reads/writes
+     * succeed without the provisioned key matching, so a
+     * seeded blob is readable by guest TZ/ABL whose real key
+     * is unknown.  Never enable either silently.
+     */
+    bool rpmb_enable;
+    bool rpmb_accept_any_key;
+    char *rpmb_seed;
 } UfsParams;
+
+#define UFS_RPMB_REGIONS 4
+#define UFS_RPMB_REGION_SIZE (128 * 1024)
+#define UFS_RPMB_FRAME_SIZE 512
+
+typedef struct UfsRpmbRegion {
+    uint8_t key[32];
+    bool key_set;
+    uint32_t write_counter;
+    uint8_t *data; /* UFS_RPMB_REGION_SIZE, allocated at realize */
+    uint8_t result[UFS_RPMB_FRAME_SIZE];
+    bool result_valid;
+} UfsRpmbRegion;
 
 /*
  * MCQ Properties
@@ -209,6 +237,7 @@ typedef struct UfsHc {
     UfsLu dev_wlu;
     UfsLu boot_wlu;
     UfsLu rpmb_wlu;
+    UfsRpmbRegion rpmb[UFS_RPMB_REGIONS];
     DeviceDescriptor device_desc;
     GeometryDescriptor geometry_desc;
     Attributes attributes;
@@ -387,7 +416,11 @@ static inline bool is_wlun(uint8_t lun)
     DEFINE_PROP_UINT32("hci-version", _state,                             \
                        hc.params.hci_version, 0),                         \
     DEFINE_PROP_UINT32("qcom-hw-version", _state,                         \
-                       hc.params.qcom_hw_version, 0),
+                       hc.params.qcom_hw_version, 0),                     \
+    DEFINE_PROP_BOOL("rpmb", _state, hc.params.rpmb_enable, false),       \
+    DEFINE_PROP_BOOL("rpmb-accept-any-key", _state,                       \
+                     hc.params.rpmb_accept_any_key, false),               \
+    DEFINE_PROP_STRING("rpmb-seed", _state, hc.params.rpmb_seed),
 
 /*
  * Common realize/unrealize/class-init for the wrappers.  The wrapper

@@ -8387,6 +8387,9 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
          * reading 0 made it claim the ICE window as
          * dev_ref_clk_ctrl so crypto init failed -16).
          */
+        if (quirks_enabled("ufs-rpmb-wlun")) {
+            qdev_prop_set_bit(ufs, "rpmb", true);
+        }
         qdev_prop_set_uint32(ufs, "hci-version", 0x210);
         qdev_prop_set_uint32(ufs, "qcom-hw-version", 3U << 28);
         if (s->secure) {

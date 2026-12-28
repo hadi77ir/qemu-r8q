@@ -19,6 +19,7 @@
 #include "qemu/cutils.h"
 #include "trace.h"
 #include "ufs.h"
+#include "crypto/hmac.h"
 
 #define SCSI_COMMAND_FAIL (-1)
 
@@ -309,6 +310,265 @@ static int ufs_emulate_wlun_inquiry(UfsRequest *req, uint8_t *outbuf,
     return SCSI_INQUIRY_LEN;
 }
 
+/*
+ * RPMB well-known LU frame machine (JEDEC UFS / eMMC RPMB
+ * frame, 512 bytes: stuff[196], key_mac[32], data[256],
+ * nonce[16], write_counter be32, address be16, block_count
+ * be16, result be16, req_resp be16).  Reached only via
+ * SECURITY PROTOCOL OUT (0xb5, request frame) then IN
+ * (0xa2, result frame), protocol 0xec, CDB[2]=region,
+ * CDB[3]=1.  MAC is HMAC-SHA256 over data..end (284 bytes)
+ * per frame, chained over frames for multi-block writes.
+ * Result codes and request types match hw/sd/sdmmc-internal.h.
+ */
+#define RPMB_OFF_KEY_MAC 196
+#define RPMB_OFF_DATA 228
+#define RPMB_OFF_NONCE 484
+#define RPMB_OFF_COUNTER 500
+#define RPMB_OFF_ADDR 504
+#define RPMB_OFF_BLKCNT 506
+#define RPMB_OFF_RESULT 508
+#define RPMB_OFF_REQRESP 510
+#define RPMB_MAC_LEN 284
+
+static bool ufs_rpmb_hmac(UfsRpmbRegion *r, const uint8_t *frames,
+                          int nframes, uint8_t mac[32])
+{
+    QCryptoHmac *hmac;
+    Error *err = NULL;
+    uint8_t *digest = NULL;
+    size_t mac_len = 0;
+    int i;
+
+    hmac = qcrypto_hmac_new(QCRYPTO_HASH_ALGO_SHA256, r->key, 32, &err);
+    if (!hmac) {
+        error_free(err);
+        return false;
+    }
+    for (i = 0; i < nframes; i++) {
+        const uint8_t *f = frames + i * UFS_RPMB_FRAME_SIZE;
+
+        if (qcrypto_hmac_bytes(hmac, f + RPMB_OFF_DATA, RPMB_MAC_LEN,
+                               NULL, NULL, &err) < 0) {
+            error_free(err);
+            qcrypto_hmac_free(hmac);
+            return false;
+        }
+    }
+    if (qcrypto_hmac_bytes(hmac, NULL, 0, &digest, &mac_len, &err) < 0) {
+        error_free(err);
+        qcrypto_hmac_free(hmac);
+        return false;
+    }
+    qcrypto_hmac_free(hmac);
+    if (mac_len != 32) {
+        g_free(digest);
+        return false;
+    }
+    memcpy(mac, digest, 32);
+    g_free(digest);
+    return true;
+}
+
+static void ufs_rpmb_set_result(UfsRpmbRegion *r, const uint8_t *req,
+                                uint16_t req_type, uint16_t result)
+{
+    memset(r->result, 0, sizeof(r->result));
+    memcpy(r->result + RPMB_OFF_NONCE, req + RPMB_OFF_NONCE, 16);
+    stw_be_p(r->result + RPMB_OFF_RESULT, result);
+    stw_be_p(r->result + RPMB_OFF_REQRESP, req_type << 8);
+    stl_be_p(r->result + RPMB_OFF_COUNTER, r->write_counter);
+    r->result_valid = true;
+}
+
+static void ufs_rpmb_exec_inner(UfsHc *u, UfsRpmbRegion *r,
+                                const uint8_t *frames, int nframes)
+{
+    const uint8_t *f = frames;
+    uint16_t req = lduw_be_p(f + RPMB_OFF_REQRESP);
+    uint16_t addr = lduw_be_p(f + RPMB_OFF_ADDR);
+    uint16_t blkcnt = lduw_be_p(f + RPMB_OFF_BLKCNT);
+    bool any_key = u->params.rpmb_accept_any_key;
+    uint8_t mac[32];
+    int i;
+
+    if (req == 5) { /* READ_RESULT: keep current result register */
+        if (!r->result_valid) {
+            ufs_rpmb_set_result(r, f, req, 1);
+        }
+        return;
+    }
+    ufs_rpmb_set_result(r, f, req, 0);
+    stw_be_p(r->result + RPMB_OFF_ADDR, addr);
+    stw_be_p(r->result + RPMB_OFF_BLKCNT, blkcnt);
+
+    if (!r->key_set && req != 1 && !any_key) {
+        stw_be_p(r->result + RPMB_OFF_RESULT, 7); /* NO_AUTH_KEY */
+        return;
+    }
+    switch (req) {
+    case 1: /* PROGRAM_AUTH_KEY: once only */
+        if (r->key_set && !any_key) {
+            stw_be_p(r->result + RPMB_OFF_RESULT, 5);
+            break;
+        }
+        memcpy(r->key, f + RPMB_OFF_KEY_MAC, 32);
+        r->key_set = true;
+        break;
+    case 2: /* READ_WRITE_COUNTER */
+        break;
+    case 3: /* AUTH_DATA_WRITE */
+        if (blkcnt == 0 || blkcnt != nframes ||
+            (uint32_t)addr + blkcnt > UFS_RPMB_REGION_SIZE / 256) {
+            stw_be_p(r->result + RPMB_OFF_RESULT, 4);
+            break;
+        }
+        if (!any_key &&
+            (!ufs_rpmb_hmac(r, frames, nframes, mac) ||
+             memcmp(frames + (nframes - 1) * UFS_RPMB_FRAME_SIZE +
+                    RPMB_OFF_KEY_MAC, mac, 32) != 0)) {
+            stw_be_p(r->result + RPMB_OFF_RESULT, 2);
+            break;
+        }
+        if (!any_key &&
+            ldl_be_p(f + RPMB_OFF_COUNTER) != r->write_counter) {
+            stw_be_p(r->result + RPMB_OFF_RESULT, 3);
+            break;
+        }
+        for (i = 0; i < blkcnt; i++) {
+            memcpy(r->data + (addr + i) * 256,
+                   frames + i * UFS_RPMB_FRAME_SIZE + RPMB_OFF_DATA, 256);
+        }
+        r->write_counter++;
+        stl_be_p(r->result + RPMB_OFF_COUNTER, r->write_counter);
+        if (r->key_set) {
+            /* Result MAC over the result frame tail. */
+            uint8_t tmp[UFS_RPMB_FRAME_SIZE];
+
+            memcpy(tmp, r->result, sizeof(tmp));
+            if (ufs_rpmb_hmac(r, tmp, 1, mac)) {
+                memcpy(r->result + RPMB_OFF_KEY_MAC, mac, 32);
+            }
+        }
+        break;
+    case 4: /* AUTH_DATA_READ: data + MAC in result frame(s) */
+        if (blkcnt == 0 ||
+            (uint32_t)addr + blkcnt > UFS_RPMB_REGION_SIZE / 256) {
+            stw_be_p(r->result + RPMB_OFF_RESULT, 4);
+            break;
+        }
+        /*
+         * Single result register holds one frame; multi-block
+         * reads are served frame-by-frame by repeated result
+         * reads advancing the address (eMMC model behaviour).
+         * Store the read window in result data + address so
+         * SECURITY PROTOCOL IN can walk it.
+         */
+        memcpy(r->result + RPMB_OFF_DATA, r->data + addr * 256, 256);
+        if (r->key_set && ufs_rpmb_hmac(r, r->result, 1, mac)) {
+            memcpy(r->result + RPMB_OFF_KEY_MAC, mac, 32);
+        }
+        break;
+    default:
+        stw_be_p(r->result + RPMB_OFF_RESULT, 1);
+        break;
+    }
+}
+
+static void ufs_rpmb_exec(UfsHc *u, UfsRpmbRegion *r, const uint8_t *frames,
+                          int nframes)
+{
+    ufs_rpmb_exec_inner(u, r, frames, nframes);
+    /* Metadata only: never key, data or nonce. */
+    trace_ufs_rpmb_frame(r - u->rpmb,
+                         lduw_be_p(frames + RPMB_OFF_REQRESP),
+                         lduw_be_p(frames + RPMB_OFF_ADDR),
+                         lduw_be_p(frames + RPMB_OFF_BLKCNT),
+                         ldl_be_p(frames + RPMB_OFF_COUNTER),
+                         lduw_be_p(r->result + RPMB_OFF_RESULT),
+                         r->key_set, u->params.rpmb_accept_any_key);
+}
+
+/*
+ * SECURITY PROTOCOL IN/OUT on the RPMB W-LUN.  Returns false
+ * when the command is not a well-formed RPMB transfer (caller
+ * answers INVALID OPCODE/FIELD truthfully).
+ */
+static bool ufs_rpmb_scsi(UfsLu *lu, UfsRequest *req, int *len_out)
+{
+    UfsHc *u = req->hc;
+    uint8_t *cdb = req->req_upiu.sc.cdb;
+    uint8_t region = cdb[2];
+    uint32_t xfer = ldl_be_p(&cdb[6]);
+    UfsRpmbRegion *r;
+    g_autofree uint8_t *buf = NULL;
+    int nframes;
+
+    *len_out = 0;
+    if (!u->params.rpmb_enable || cdb[1] != 0xec || cdb[3] != 1 ||
+        region >= UFS_RPMB_REGIONS || xfer == 0 ||
+        xfer % UFS_RPMB_FRAME_SIZE != 0 ||
+        xfer > 128 * UFS_RPMB_FRAME_SIZE || xfer > req->data_len) {
+        return false;
+    }
+    r = &u->rpmb[region];
+    if (!r->data) {
+        r->data = g_malloc0(UFS_RPMB_REGION_SIZE);
+    }
+    nframes = xfer / UFS_RPMB_FRAME_SIZE;
+    buf = g_malloc(xfer);
+
+    if (cdb[0] == 0xb5) { /* SECURITY PROTOCOL OUT: guest -> device */
+        if (dma_buf_write(buf, xfer, NULL, req->sg,
+                          MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+            return false;
+        }
+        ufs_rpmb_exec(u, r, buf, nframes);
+        *len_out = xfer;
+        return true;
+    }
+    /* SECURITY PROTOCOL IN: result frame(s) device -> guest. */
+    if (!r->result_valid) {
+        memset(buf, 0, xfer);
+        stw_be_p(buf + RPMB_OFF_RESULT, 1);
+    } else if (lduw_be_p(r->result + RPMB_OFF_REQRESP) == (4 << 8) &&
+               lduw_be_p(r->result + RPMB_OFF_RESULT) == 0 &&
+               nframes > 1) {
+        /* Walk the auth-read window frame by frame. */
+        uint16_t addr = lduw_be_p(r->result + RPMB_OFF_ADDR);
+        uint16_t blkcnt = lduw_be_p(r->result + RPMB_OFF_BLKCNT);
+        int i;
+
+        for (i = 0; i < nframes; i++) {
+            uint8_t *fr = buf + i * UFS_RPMB_FRAME_SIZE;
+            uint8_t mac[32];
+
+            memcpy(fr, r->result, UFS_RPMB_FRAME_SIZE);
+            if (i < blkcnt) {
+                memcpy(fr + RPMB_OFF_DATA,
+                       r->data + (addr + i) * 256, 256);
+                stw_be_p(fr + RPMB_OFF_ADDR, addr + i);
+            }
+            if (r->key_set && ufs_rpmb_hmac(r, fr, 1, mac)) {
+                memcpy(fr + RPMB_OFF_KEY_MAC, mac, 32);
+            }
+        }
+    } else {
+        int i;
+
+        for (i = 0; i < nframes; i++) {
+            memcpy(buf + i * UFS_RPMB_FRAME_SIZE, r->result,
+                   UFS_RPMB_FRAME_SIZE);
+        }
+    }
+    if (dma_buf_read(buf, xfer, NULL, req->sg,
+                     MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+        return false;
+    }
+    *len_out = xfer;
+    return true;
+}
+
 static UfsReqResult ufs_emulate_scsi_cmd(UfsLu *lu, UfsRequest *req)
 {
     uint8_t lun = lu->lun;
@@ -316,6 +576,7 @@ static UfsReqResult ufs_emulate_scsi_cmd(UfsLu *lu, UfsRequest *req)
     uint8_t sense_buf[UFS_SENSE_SIZE];
     uint8_t scsi_status;
     int len = 0;
+    bool dma_done = false;
 
     switch (req->req_upiu.sc.cdb[0]) {
     case REPORT_LUNS:
@@ -346,6 +607,17 @@ static UfsReqResult ufs_emulate_scsi_cmd(UfsLu *lu, UfsRequest *req)
                                    true);
         scsi_status = GOOD;
         break;
+    case 0xa2: /* SECURITY PROTOCOL IN */
+    case 0xb5: /* SECURITY PROTOCOL OUT */
+        if (lun == UFS_UPIU_RPMB_WLUN &&
+            ufs_rpmb_scsi(lu, req, &len)) {
+            scsi_status = GOOD;
+            dma_done = true;
+            break;
+        }
+        scsi_build_sense(sense_buf, SENSE_CODE(INVALID_OPCODE));
+        scsi_status = CHECK_CONDITION;
+        break;
     case START_STOP:
         /* TODO: Revisit it when Power Management is implemented */
         if (lun == UFS_UPIU_UFS_DEVICE_WLUN) {
@@ -359,7 +631,7 @@ static UfsReqResult ufs_emulate_scsi_cmd(UfsLu *lu, UfsRequest *req)
     }
 
     len = MIN(len, (int)req->data_len);
-    if (scsi_status == GOOD && len > 0 &&
+    if (!dma_done && scsi_status == GOOD && len > 0 &&
         dma_buf_read(outbuf, len, NULL, req->sg, MEMTXATTRS_UNSPECIFIED) !=
             MEMTX_OK) {
         return UFS_REQUEST_FAIL;

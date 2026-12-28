@@ -1899,6 +1899,114 @@ static void ufstest_hid(void *obj, void *data, QGuestAllocator *alloc)
     ufs_exit(ufs, alloc);
 }
 
+/*
+ * RPMB W-LUN (rpmb=true): key provisioning once, write
+ * counter, authenticated write/read with HMAC-SHA256 over
+ * frame data..end, bad-MAC rejection, descriptor lu_enable.
+ */
+static void rpmb_frame_mac(const uint8_t *key, uint8_t *frame)
+{
+    GHmac *hmac = g_hmac_new(G_CHECKSUM_SHA256, key, 32);
+    gsize len = 32;
+
+    g_hmac_update(hmac, frame + 228, 284);
+    g_hmac_get_digest(hmac, frame + 196, &len);
+    g_hmac_unref(hmac);
+}
+
+static void rpmb_send(QUfs *ufs, uint8_t *frame, uint8_t *result)
+{
+    uint8_t out_cdb[16] = { 0xb5, 0xec, 0, 1 };
+    uint8_t in_cdb[16] = { 0xa2, 0xec, 0, 1 };
+    UtpUpiuRsp rsp;
+
+    stl_be_p(&out_cdb[6], 512);
+    stl_be_p(&in_cdb[6], 512);
+    g_assert_cmpuint(ufs_send_scsi_command(ufs, UFS_UPIU_RPMB_WLUN, out_cdb,
+                                           frame, 512, NULL, 0, &rsp),
+                     ==, UFS_OCS_SUCCESS);
+    g_assert_cmpuint(rsp.header.scsi_status, ==, GOOD);
+    g_assert_cmpuint(ufs_send_scsi_command(ufs, UFS_UPIU_RPMB_WLUN, in_cdb,
+                                           NULL, 0, result, 512, &rsp),
+                     ==, UFS_OCS_SUCCESS);
+    g_assert_cmpuint(rsp.header.scsi_status, ==, GOOD);
+}
+
+static void ufstest_rpmb(void *obj, void *data, QGuestAllocator *alloc)
+{
+    QUfs *ufs = obj;
+    uint8_t frame[512], result[512], key[32];
+    UtpUpiuRsp rsp;
+    int i;
+
+    ufs_init(ufs, alloc);
+    for (i = 0; i < 32; i++) {
+        key[i] = i + 1;
+    }
+
+    /* Descriptor: lu_enable=1 with rpmb=true. */
+    g_assert_cmpuint(ufs_send_query(ufs,
+                                    UFS_UPIU_QUERY_FUNC_STANDARD_READ_REQUEST,
+                                    UFS_UPIU_QUERY_OPCODE_READ_DESC,
+                                    UFS_QUERY_DESC_IDN_UNIT,
+                                    UFS_UPIU_RPMB_WLUN, 0, 0, &rsp),
+                     ==, UFS_OCS_SUCCESS);
+    g_assert_cmpuint(rsp.qr.data[3], ==, 1);
+
+    /* Counter read before key: NO_AUTH_KEY (7). */
+    memset(frame, 0, sizeof(frame));
+    stw_be_p(frame + 510, 2);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 7);
+    g_assert_cmpuint(lduw_be_p(result + 510), ==, 2 << 8);
+
+    /* Program key, then again: second is WRITE_FAILURE (5). */
+    memset(frame, 0, sizeof(frame));
+    memcpy(frame + 196, key, 32);
+    stw_be_p(frame + 510, 1);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 0);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 5);
+
+    /* Auth write addr 0, one block, counter 0. */
+    memset(frame, 0, sizeof(frame));
+    memset(frame + 228, 0xa5, 256);
+    memcpy(frame + 228, "ANDROID-BOOT!", 13);
+    frame[228 + 13] = 1; /* is_unlocked hypothesis byte */
+    stw_be_p(frame + 506, 1);
+    stw_be_p(frame + 510, 3);
+    rpmb_frame_mac(key, frame);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 0);
+    g_assert_cmpuint(ldl_be_p(result + 500), ==, 1);
+
+    /* Auth read back. */
+    memset(frame, 0, sizeof(frame));
+    memset(frame + 484, 0x5a, 16);
+    stw_be_p(frame + 506, 1);
+    stw_be_p(frame + 510, 4);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 0);
+    g_assert_cmpmem(result + 228, 14, "ANDROID-BOOT!\x01", 14);
+    g_assert_cmpuint(result[484], ==, 0x5a);
+
+    /* Bad MAC write: AUTH_FAILURE (2), counter unchanged. */
+    memset(frame, 0, sizeof(frame));
+    memset(frame + 228, 0x11, 256);
+    stl_be_p(frame + 500, 1);
+    stw_be_p(frame + 506, 1);
+    stw_be_p(frame + 510, 3);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 2);
+    memset(frame, 0, sizeof(frame));
+    stw_be_p(frame + 510, 2);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(ldl_be_p(result + 500), ==, 1);
+
+    ufs_exit(ufs, alloc);
+}
+
 static void ufs_register_nodes(void)
 {
     const char *arch;
@@ -1962,6 +2070,11 @@ static void ufs_register_nodes(void)
     qos_add_test("wb-init", "ufs", ufstest_wb_init, &wb_test_opts);
     qos_add_test("wb-read-write", "ufs", ufstest_wb_read_write, &wb_test_opts);
     qos_add_test("hid", "ufs", ufstest_hid, &io_test_opts);
+    QOSGraphTestOptions rpmb_test_opts = {
+        .before = ufs_blk_test_setup,
+        .edge.extra_device_opts = "mcq=false,nutrs=32,nutmrs=8,rpmb=true"
+    };
+    qos_add_test("rpmb", "ufs", ufstest_rpmb, &rpmb_test_opts);
 }
 
 libqos_init(ufs_register_nodes);
