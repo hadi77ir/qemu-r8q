@@ -4756,3 +4756,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     stage148 unchanged.  Next audit candidate: IN exact-
     multiple ZLP/LST termination and ENDTRANSFER mid-chain
     reclaim after SET_CONFIG/MTP.
+153. IN ZLP/LST termination; ENDTRANSFER reclaim proven.
+    Audit stage152 candidate vs mainline gadget.c:
+    dwc3_needs_extra_trb (zero-flag exact-maxpacket-
+    multiple IN gets chained size-0 extra TRB, data CHN,
+    extra terminal IOC; dwc3_prepare_last_sg) and LST
+    only stream_capable && is_last.  Model deliver_in
+    walked past both into the next queued request, so a
+    poll exactly consuming the data got the next
+    transfer's bytes instead of the terminating ZLP,
+    and a wide poll merged data+ZLP+next.  Fix: stop
+    the poll after a zero-size or LST TRB; helper TRBs
+    now IOC only (LST is not a bulk terminal bit).
+    ENDTRANSFER mid-chain was already reclaim-correct
+    (stock guest forceRM-ends and skips TRBs itself):
+    HWO/remaining untouched, no XferComplete, held OUT
+    never lands in the ended chain, UPDATE cannot
+    resume it, held packet drains into next START only.
+    One defect fixed there: held status token
+    (pend_setup=2) survived ENDTRANSFER, NAKing the
+    next SETUP behind an abandoned ep0 status and
+    suppressing ep1 NRDY for the next two-stage
+    transfer; it now clears, held SETUP survives.
+    qtest dwc3-virtual-host: exact poll then ZLP then
+    next request, wide poll stops at ZLP, LST stop,
+    ENDTRANSFER chain reclaim + guest skip + held
+    drain, ep1 NRDY re-arm, ep0 SETUP after abandoned
+    status; dwc3-gadget-core too, both PASS local,
+    test_usb_peer.py 5 OK.  Container probes
+    2026-12-28 06:41+06:46 Tehran: banner timeout
+    exit255 x2; container build/run238 still owed,
+    return order stage148 unchanged.  Next audit
+    candidate: OUT unaligned alignment extra TRB
+    (maxp-rem bounce terminal) reclaim/actual after
+    short packet, and short_not_ok ISP completion.

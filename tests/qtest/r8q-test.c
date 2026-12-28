@@ -3216,8 +3216,10 @@ static void vh_trb_ctrl(uint64_t trb, uint64_t buf, uint32_t size,
 static void vh_trb(uint64_t trb, uint64_t buf, uint32_t size,
                    uint32_t type)
 {
-    /* Guest terminal TRB: IOC|LST (ep0 and bulk alike). */
-    vh_trb_ctrl(trb, buf, size, type, BIT(10) | BIT(1));
+    /* Guest terminal TRB: IOC only.  LST is set solely on
+     * the last TRB of a stream transfer (and EP0 TRBs), not
+     * on plain bulk/interrupt terminals. */
+    vh_trb_ctrl(trb, buf, size, type, BIT(10));
 }
 
 static void vh_start(uint64_t trb, unsigned phys_ep)
@@ -3746,6 +3748,176 @@ static void test_dwc3_virtual_host(void)
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 1) & 0x1f, ==, 11);
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
+    /* IN exact-multiple ZLP + LST termination.  A zero-flag
+     * request whose length is an exact maxpacket multiple
+     * gets a chained zero-length extra TRB (data CHN, extra
+     * size 0 IOC); the ZLP must terminate the poll, never
+     * merge the next queued request into it.  LST (last
+     * stream TRB) terminates likewise. */
+    {
+        uint32_t want;
+
+        for (i = 0; i < 8; i++) {
+            writeb(xbuf + i, 'a' + i);
+        }
+        for (i = 0; i < 4; i++) {
+            writeb(xbuf + 0x800 + i, 'W' + i);
+        }
+        vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2)); /* CHN data */
+        vh_trb(trb + 16, xbuf + 0x400, 0, 1); /* ZLP extra */
+        vh_trb(trb + 32, xbuf + 0x800, 4, 1); /* next request */
+        writel(trb + 48 + 12, 0);
+        vh_start(trb, 11);
+        want = cpu_to_le32(8); /* poll exactly consumes data */
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 8);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0); /* ZLP, not next request */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 11);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 44) & BIT(0), ==, BIT(0));
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 4);
+        g_assert_cmpuint(memcmp(buf, "WXYZ", 4), ==, 0);
+        vh_expect_event();
+
+        /* One wide poll spanning data+ZLP+next stops at the
+         * ZLP: data only, one event, next request untouched. */
+        vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2));
+        vh_trb(trb + 16, xbuf + 0x400, 0, 1);
+        vh_trb(trb + 32, xbuf + 0x800, 4, 1);
+        writel(trb + 48 + 12, 0);
+        vh_start(trb, 11);
+        want = cpu_to_le32(64);
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 8);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 44) & BIT(0), ==, BIT(0));
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(len, ==, 4);
+        g_assert_cmpuint(memcmp(buf, "WXYZ", 4), ==, 0);
+        vh_expect_event();
+
+        /* LST terminal: wide poll stops at the stream end. */
+        vh_trb_ctrl(trb, xbuf, 4, 1, BIT(10) | BIT(1));
+        vh_trb(trb + 16, xbuf + 0x800, 4, 1);
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 11);
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 4);
+        g_assert_cmpuint(memcmp(buf, "abcd", 4), ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(len, ==, 4);
+        g_assert_cmpuint(memcmp(buf, "WXYZ", 4), ==, 0);
+        vh_expect_event();
+    }
+
+    /* ENDTRANSFER mid-chain reclaim (bulk OUT, guest order
+     * for dequeue/disable after SET_CONFIG): the chain is
+     * left exactly as it stands for the guest cleanup walk
+     * (HWO/remaining untouched, no XferComplete), held OUT
+     * data never lands in the ended chain, UPDATETRANSFER
+     * cannot resume it, and the held packet drains only
+     * into the next START_TRANSFER after the guest skips
+     * the cancelled TRB. */
+    {
+        uint64_t dep6 = DWC3_BASE + 0xc800 + 6 * 0x10;
+
+        vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2) | BIT(3)); /* CHN|CSP */
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
+                    BIT(10) | BIT(3)); /* IOC|CSP */
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcd",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        /* ENDTRANSFER with CMDIOC (guest forceRM rides
+         * BIT(9); resource index rides the param). */
+        writel(dep6 + 0xc, 8 | BIT(8) | BIT(9) | (7U << 16));
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 7); /* EPCmdCmplt */
+        g_assert_cmpuint((ev >> 24) & 0xf, ==, 8);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 24) & 0xffffff, ==, 8);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"zzzz",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
+        g_assert_cmpuint(readl(xbuf + 0x400), !=, 0x7a7a7a7aU);
+        writel(dep6 + 4, 0);
+        writel(dep6 + 8, 0);
+        writel(dep6 + 0xc, 7); /* UPDATETRANSFER: no resume */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(xbuf + 0x400), !=, 0x7a7a7a7aU);
+        /* Guest skip: clear HWO on the cancelled TRB, queue
+         * the next request, START drains the held packet. */
+        writel(trb + 28, readl(trb + 28) & ~BIT(0));
+        vh_trb(trb + 32, xbuf + 0x800, 4, 1);
+        writel(trb + 48 + 12, 0);
+        vh_start(trb + 32, 6);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(xbuf + 0x800), ==, 0x7a7a7a7aU);
+    }
+
+    /* ENDTRANSFER re-arms status-stage NRDY: a held status
+     * token belongs to the ended transfer.  ep1: the next
+     * two-stage poll signals NRDY again instead of NAKing
+     * silently behind the stale flag.  ep0: the next SETUP
+     * is held, not NAKed behind the abandoned status. */
+    {
+        uint32_t want = 0;
+
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 8); /* END ep1 */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY again */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        vh_trb(trb, xbuf, 0, 3);
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        vh_expect_event();
+
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* status OUT held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
+        writel(DWC3_BASE + 0xc800 + 0xc, 8); /* ENDTRANSFER ep0 */
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* SETUP held, not NAK */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* CTRL_DATA */
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* XferComplete */
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
     }
 
     /* Detach: DISCONNECT event, link back to SS.Disabled. */

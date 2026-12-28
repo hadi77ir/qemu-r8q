@@ -6181,6 +6181,24 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
             event = true;
         }
         sm8250_dwc3_vh_trb_complete(s, ep, &trb, 0);
+        if (!trb.size || (trb.ctrl & DWC3_TRB_LST)) {
+            /*
+             * Transfer termination, not a merge point.  An
+             * exact-maxpacket-multiple IN request with the
+             * zero flag gets a chained zero-length extra TRB
+             * (dwc3_needs_extra_trb/dwc3_prepare_last_sg:
+             * data TRB CHN, extra TRB size 0 terminal IOC);
+             * LST marks the last TRB of a stream transfer
+             * (only stream_capable && is_last in
+             * __dwc3_prepare_one_trb).  Walking into the next
+             * queued request in the same poll swallowed the
+             * ZLP/stream end: a host poll that exactly
+             * consumed the data then got the next transfer's
+             * bytes instead of the terminating ZLP.  Stop
+             * here; the next poll serves the next request.
+             */
+            break;
+        }
         if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
             break;
         }
@@ -6568,9 +6586,28 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
         s->ep_active &= ~BIT(ep);
         s->vh_ep[ep].active = 0;
         /* Ended ring has no resume point; next queue
-         * START_TRANSFERs with an explicit address. */
+         * START_TRANSFERs with an explicit address.  TRBs
+         * are left exactly as they stand, HWO included:
+         * the stock guest ends transfers with forceRM and
+         * reclaims/skips the chain itself after command
+         * completion, so touching HWO/remaining here would
+         * corrupt its cleanup walk.  Held OUT data stays
+         * held (the peer was told QUEUED) and drains only
+         * into the next START_TRANSFER, never the ended
+         * chain. */
         s->vh_ep[ep].trb_addr = 0;
         s->vh_ep[ep].trb_off = 0;
+        /* A held status-stage token (pend_setup=2, ep0 OUT
+         * or ep1 IN) belongs to the ended transfer: keep
+         * it and the next SETUP NAKs forever behind a
+         * status stage the guest abandoned (ep0), or the
+         * stale flag suppresses XferNotReady for the next
+         * two-stage transfer (ep1, as DEPSTARTCFG above).
+         * A held SETUP (pend_setup=1) is the next
+         * transfer's start and survives. */
+        if (s->vh_ep[ep].pend_setup == 2) {
+            s->vh_ep[ep].pend_setup = 0;
+        }
         break;
     case 4: /* SETSTALL */
         s->vh_ep[ep].stalled = 1;
