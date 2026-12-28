@@ -13748,6 +13748,869 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
                          BIT(0));
     }
+    /* Re-held excess remainder after a CLEARSTALL partial
+     * drain against a SETUP landing directly with a status
+     * TRB queued on ep1 and CLEARSTALL on ep0, SETSTALL
+     * on ep0 again, CLEARSTALL on ep0 again, SETSTALL
+     * on ep0 a third time, CLEARSTALL on ep0 again,
+     * SETSTALL on ep0 a fourth time, CLEARSTALL
+     * on ep0 again, SETSTALL on ep0 a fifth time,
+     * CLEARSTALL on ep0 again, SETSTALL on ep0 a sixth
+     * time, then CLEARSTALL on ep1 before the SETUP, and
+     * UPDATETRANSFER on ep0/ep1 while stalled against a
+     * re-held excess remainder ENDTRANSFERed via ep1
+     * then ep0 with a status TRB queued on ep1 and
+     * CLEARSTALL on ep0, SETSTALL on ep0 again,
+     * CLEARSTALL on ep0 again, SETSTALL on ep0 again,
+     * CLEARSTALL on ep0 again, SETSTALL on ep0 again,
+     * CLEARSTALL on ep0 again, SETSTALL on ep0 again,
+     * then CLEARSTALL on ep0 again, between the
+     * ENDTRANSFERs after a
+     * CLEARSTALL partial drain.  CLEARSTALL and
+     * SETSTALL are per physical endpoint: clearing ep0
+     * re-enters vh_start against the active CONTROL_SETUP
+     * TRB, where the excess (pend_setup=5) drains only
+     * into CONTROL_DATA, so it stays re-held, re-stalling,
+     * re-clearing, re-stalling ep0 a third time,
+     * re-clearing ep0 again, re-stalling ep0 a
+     * fourth time, re-clearing ep0 again,
+     * re-stalling ep0 a fifth time, re-clearing ep0
+     * again and re-stalling ep0 a sixth time neither
+     * drains nor drops it (data behind it STALLs on
+     * the six-times re-stalled ep0), and
+     * clearing ep1 serves nothing (ep1 holds no pend) --
+     * a data IN poll NAKs against the queued status TRB,
+     * and only the status token (dropping the excess at
+     * status) or a superseding SETUP (retiring the
+     * status TRB SETUP_PENDING) resolves it.  ENDTRANSFER is
+     * likewise per physical endpoint and leaves TRBs
+     * exactly as they stand for the guest's reclaim walk,
+     * so ending ep1 first neither drops the re-held ep0
+     * excess nor touches the queued status TRB,
+     * CLEARSTALL on ep0 between the ENDTRANSFERs
+     * re-enters vh_start against the completed drain TRB
+     * (HWO clear) and drains nothing, so data behind the
+     * excess NAKs with ep0 cleared while IN still STALLs
+     * on ep1, re-stalling ep0 then keeps both tokens
+     * STALLing without dropping it, clearing ep0 again
+     * re-enters vh_start against the completed drain
+     * TRB and still drains nothing (OUT NAKs behind
+     * the excess, IN STALLs), re-stalling ep0 again
+     * keeps both tokens STALLing without dropping it,
+     * clearing ep0 again still drains nothing (OUT
+     * NAKs behind the excess, IN STALLs), re-stalling ep0
+     * again keeps both tokens STALLing, clearing ep0
+     * again still drains nothing (OUT NAKs, IN STALLs),
+     * re-stalling ep0 again keeps both tokens STALLing,
+     * clearing ep0 again still drains nothing (OUT
+     * NAKs behind the excess, IN STALLs),
+     * then ending ep0 while cleared again drops the
+     * excess, and
+     * UPDATE while stalled (the bulk-ring resume;
+     * mainline ep0 STARTs every stage, stage179) neither
+     * drains nor resurrects anything after either step.
+     * Distinct TRB addresses are defensive: mainline
+     * reuses one ep0_trb slot. */
+    {
+        uint32_t zero = 0;
+        uint32_t want = 4;
+
+        /* Excess partially drained by CLEARSTALL into a
+         * smaller TRB, both endpoints stalled again, SETUP
+         * TRB on ep0 and status TRB on ep1 queued, then
+         * CLEARSTALL on ep0, SETSTALL on ep0 again,
+         * CLEARSTALL on ep0 again, SETSTALL on ep0 a third
+         * time, CLEARSTALL on ep0 again, SETSTALL on
+         * ep0 a fourth time, CLEARSTALL on ep0 again,
+         * SETSTALL on ep0 a fifth time, CLEARSTALL on
+         * ep0 again, SETSTALL on ep0 a sixth time and
+         * CLEARSTALL on ep1: excess kept,
+         * status TRB unserved, data OUT STALLs behind the
+         * excess on the six-times re-stalled ep0, data
+         * IN NAKs against the status TRB, SETUP lands
+         * directly retiring the status TRB first. */
+        vh_trb(trb, xbuf, 4, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"abcdefgh",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* remainder held */
+        vh_expect_event(); /* data XferComplete ep0 */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 4);
+        /* SETSTALL ep1 */
+        writel(xbuf, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf, 2, 5); /* drain DATA, smaller */
+        vh_start(trb, 0); /* stalled: excess kept */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        ev = vh_expect_event(); /* excess drains, partial */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readb(xbuf + 1), ==, 'f');
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* ep1 still stalled: both stalled, re-held rest */
+        writel(xbuf + 0x400, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf + 0x400, 8, 2); /* CONTROL_SETUP */
+        vh_start(trb, 0); /* excess kept: no drain */
+        vh_trb(trb + 16, xbuf + 0x800, 0, 3);
+        /* CONTROL_STATUS2 IN */
+        vh_start(trb + 16, 1); /* stalled: not served */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 first re-enters vh_start against
+         * the active SETUP TRB: excess drains only into
+         * CONTROL_DATA, so no drain and no event, and ep1
+         * is still stalled with its status TRB unserved. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x2e2e2e2eU);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* Re-stalling ep0 after its CLEARSTALL: excess
+         * still re-held, nothing drained or dropped. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again re-enters vh_start against
+         * the active SETUP TRB: excess still re-held, no
+         * event, ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x2e2e2e2eU);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* SETSTALL ep0 a third time: excess still re-held,
+         * nothing drained or dropped, both stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again re-enters vh_start against
+         * the active SETUP TRB: excess still re-held, no
+         * event, ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x2e2e2e2eU);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* SETSTALL ep0 a fourth time: excess still re-held,
+         * nothing drained or dropped, both stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again re-enters vh_start against
+         * the active SETUP TRB: excess still re-held, no
+         * event, ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x2e2e2e2eU);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* SETSTALL ep0 a fifth time: excess still re-held,
+         * nothing drained or dropped, both stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again after the fifth SETSTALL
+         * re-enters vh_start against the active SETUP TRB:
+         * excess still re-held, no event, ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x2e2e2e2eU);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* SETSTALL ep0 a sixth time: excess still re-held,
+         * nothing drained or dropped, both stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 5);
+        /* CLEARSTALL ep1: ep1 holds no pend, so no drain,
+         * no event, status TRB still queued unserved. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x2e2e2e2eU);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL behind excess, ep0 six-times re-stalled */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* data poll vs status */
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* lands, bypassing stall */
+        ev = vh_expect_event(); /* status retired ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 16 + 8), ==, 2U << 28);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==, 0);
+        ev = vh_expect_event(); /* SETUP complete ep0 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf + 0x400 + 1), ==, 0x06);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e'); /* drain kept */
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* fresh holds alone */
+        writel(xbuf, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 60);
+        g_assert_cmpuint(readl(xbuf), ==, 0x7478656eU);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, retry */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        vh_expect_event();
+
+        /* Same re-held excess and queued SETUP/status TRBs,
+         * CLEARSTALL on ep0, SETSTALL on ep0 again,
+         * CLEARSTALL on ep0 again, SETSTALL on ep0 a third
+         * time, CLEARSTALL on ep0 again, SETSTALL on
+         * ep0 a fourth time, CLEARSTALL on ep0 again,
+         * SETSTALL on ep0 a fifth time, CLEARSTALL on
+         * ep0 again, SETSTALL on ep0 a sixth time and
+         * CLEARSTALL on ep1, but the host
+         * sends the status token before the SETUP: it
+         * serves the status TRB normally (no
+         * SETUP_PENDING) and drops the re-held excess at
+         * status, so data STALLs on the six-times
+         * re-stalled ep0 against the active SETUP TRB,
+         * a DATA TRB STARTed
+         * as probe drains nothing, and the SETUP then
+         * lands with no retire event ahead of its own
+         * completion. */
+        vh_trb(trb, xbuf, 4, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"abcdefgh",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* remainder held */
+        vh_expect_event(); /* data XferComplete ep0 */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 4);
+        /* SETSTALL ep1 */
+        writel(xbuf, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf, 2, 5); /* drain DATA, smaller */
+        vh_start(trb, 0); /* stalled: excess kept */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        ev = vh_expect_event(); /* excess drains, partial */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readb(xbuf + 1), ==, 'f');
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* ep1 still stalled: both stalled, re-held rest */
+        writel(xbuf + 0x400, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf + 0x400, 8, 2); /* CONTROL_SETUP */
+        vh_start(trb, 0); /* excess kept: no drain */
+        vh_trb(trb + 16, xbuf + 0x800, 0, 3);
+        /* CONTROL_STATUS2 IN */
+        vh_start(trb + 16, 1); /* stalled: not served */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 first: active SETUP TRB, no drain,
+         * ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* Re-stalling ep0: excess still re-held. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again: active SETUP TRB, no drain,
+         * ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* SETSTALL ep0 a third time: excess still re-held,
+         * nothing drained or dropped, both stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again: active SETUP TRB, no drain,
+         * ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* SETSTALL ep0 a fourth time: excess still re-held,
+         * nothing drained or dropped, both stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again: active SETUP TRB, no drain,
+         * ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* SETSTALL ep0 a fifth time: excess still re-held,
+         * nothing drained or dropped, both stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again after the fifth SETSTALL:
+         * active SETUP TRB, no drain, ep1 still stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* SETSTALL ep0 a sixth time: excess still re-held,
+         * nothing drained or dropped, both stalled. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 5);
+        /* CLEARSTALL ep1: nothing served on its own. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* status token serves */
+        g_assert_cmpuint(len, ==, 0);
+        ev = vh_expect_event(); /* status complete ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 16 + 8), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL vs SETUP TRB, ep0 six-times re-stalled */
+        writel(xbuf, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA probe */
+        vh_start(trb, 0);
+        /* Excess dropped at status: nothing drains. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 64);
+        g_assert_cmpuint(readl(xbuf), ==, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf + 0x400, 8, 2); /* CONTROL_SETUP */
+        vh_start(trb, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0); /* lands directly */
+        ev = vh_expect_event(); /* SETUP complete, no retire */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf + 0x400 + 1), ==, 0x06);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* fresh holds alone */
+        writel(xbuf, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 60);
+        g_assert_cmpuint(readl(xbuf), ==, 0x7478656eU);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, retry */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        vh_expect_event();
+
+        /* Excess partially drained by CLEARSTALL into a
+         * smaller TRB, re-held rest stalled again with a
+         * status TRB queued on ep1, then ENDTRANSFERed via
+         * ep1, CLEARSTALL on ep0, SETSTALL on ep0 again,
+         * CLEARSTALL on ep0 again, SETSTALL on ep0 again,
+         * CLEARSTALL on ep0 again, SETSTALL on ep0 again,
+         * CLEARSTALL on ep0 again, SETSTALL on ep0 again,
+         * CLEARSTALL on ep0 again, then ENDTRANSFERed via
+         * ep0: UPDATE ep0/ep1 while
+         * stalled neither drains nor drops it after ep1,
+         * CLEARSTALL on ep0 re-enters vh_start against the
+         * completed drain TRB and drains nothing (OUT NAKs
+         * behind the excess with ep0 cleared, IN still
+         * STALLs on ep1), UPDATE again resurrects nothing,
+         * re-stalling ep0 keeps both tokens STALLing
+         * without dropping it, clearing ep0 again still
+         * drains nothing (OUT NAKs behind the excess, IN
+         * STALLs) and UPDATE resurrects nothing,
+         * re-stalling ep0 again keeps both tokens
+         * STALLing, clearing ep0 again still drains
+         * nothing (OUT NAKs, IN STALLs) and UPDATE
+         * resurrects nothing, re-stalling ep0 again
+         * keeps both tokens STALLing and UPDATE still
+         * resurrects nothing, clearing ep0 again still
+         * drains nothing (OUT NAKs behind the excess, IN
+         * STALLs) and UPDATE resurrects nothing,
+         * re-stalling ep0 again keeps both tokens
+         * STALLing and UPDATE still resurrects nothing,
+         * clearing ep0 again still drains nothing (OUT
+         * NAKs behind the excess, IN STALLs) and UPDATE
+         * resurrects nothing,
+         * ENDTRANSFER on ep0 while cleared again drops
+         * the excess and UPDATE neither
+         * drains nor resurrects it, the queued
+         * status TRB stays HWO untouched for the guest's
+         * reclaim through both ENDTRANSFERs, all UPDATEs
+         * and all CLEARSTALLs, and fresh data then holds
+         * alone. */
+        vh_trb(trb, xbuf, 4, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"abcdefgh",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* remainder held */
+        vh_expect_event(); /* data XferComplete ep0 */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 4);
+        /* SETSTALL ep1 */
+        writel(xbuf, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf, 2, 5); /* drain DATA, smaller */
+        vh_start(trb, 0); /* stalled: excess kept */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        ev = vh_expect_event(); /* excess drains, partial */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readb(xbuf + 1), ==, 'f');
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* ep1 still stalled: both stalled, re-held rest */
+        vh_trb(trb + 16, xbuf + 0x800, 0, 3);
+        /* CONTROL_STATUS2 IN */
+        vh_start(trb + 16, 1); /* stalled: not served */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 8);
+        /* ENDTRANSFER ep1 while stalled: per-endpoint, so
+         * the re-held ep0 excess is not dropped, the
+         * completed drain TRB is not revived and the queued
+         * status TRB stays HWO for the guest's reclaim. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        g_assert_cmpuint(readl(trb + 16 + 8) & 0xffffff, ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1, both still stalled */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 between the ENDTRANSFERs:
+         * re-enters vh_start against the completed drain
+         * TRB (HWO clear), so the excess drains nowhere
+         * and is not dropped; ep1 stays stalled with its
+         * ended status TRB unrevived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind excess */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 after ep0 CLEARSTALL, ep1 stalled:
+         * neither drains the excess nor revives status. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* Re-stalling ep0 between the ENDTRANSFERs: excess
+         * neither drained nor dropped, both tokens STALL. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL: ep0 re-stalled */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1, both stalled again: nothing revived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again between the ENDTRANSFERs:
+         * re-enters vh_start against the completed drain
+         * TRB (HWO clear), excess neither drained nor
+         * dropped; ep1 stays stalled, status unrevived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind excess */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 after ep0 re-CLEARSTALL: nothing
+         * drained, dropped or revived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* Re-stalling ep0 again between the ENDTRANSFERs:
+         * excess neither drained nor dropped, both tokens
+         * STALL. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL: ep0 re-stalled */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1, both stalled again: nothing revived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again between the ENDTRANSFERs:
+         * re-enters vh_start against the completed drain
+         * TRB (HWO clear), excess neither drained nor
+         * dropped; ep1 stays stalled, status unrevived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind excess */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 after ep0 re-CLEARSTALL: nothing
+         * drained, dropped or revived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* Re-stalling ep0 again between the ENDTRANSFERs:
+         * excess neither drained nor dropped, both tokens
+         * STALL. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL: ep0 re-stalled */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1, both stalled again: nothing revived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again between the ENDTRANSFERs:
+         * re-enters vh_start against the completed drain
+         * TRB (HWO clear), excess neither drained nor
+         * dropped; ep1 stays stalled, status unrevived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind excess */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 after ep0 re-CLEARSTALL: nothing
+         * drained, dropped or revived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        /* Re-stalling ep0 again between the ENDTRANSFERs:
+         * excess neither drained nor dropped, both tokens
+         * STALL. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL: ep0 re-stalled */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1, both stalled again: nothing revived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0 again between the ENDTRANSFERs:
+         * re-enters vh_start against the completed drain
+         * TRB (HWO clear), excess neither drained nor
+         * dropped; ep1 stays stalled, status unrevived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind excess */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* ep1 still STALLs */
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 after ep0 re-CLEARSTALL: nothing
+         * drained, dropped or revived. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 8);
+        /* ENDTRANSFER ep0 while cleared again: re-held excess
+         * dropped with its ended transfer, completed drain
+         * TRB and queued ep1 status TRB untouched. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1, ep1 stalled after ep0 ENDTRANSFER */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        /* CLEARSTALL ep0: already cleared on the ended
+         * transfer, excess already dropped, no drain and
+         * no event. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 'e');
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        writel(DWC3_BASE + 0xc800 + 0xc, 7); /* UPDATE ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 7);
+        /* UPDATE ep1 after CLEARSTALL: still nothing */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"next",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* fresh data holds */
+        writel(xbuf, 0x2e2e2e2eU);
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 60);
+        g_assert_cmpuint(readl(xbuf), ==, 0x7478656eU);
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 5);
+        /* CLEARSTALL ep1: ended status TRB at trb+16
+         * still HWO untouched, nothing served. */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, retry */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep1 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readl(trb + 16 + 12) & BIT(0), ==,
+                         BIT(0));
+    }
     /* EP0 chained extra TRB, exact-fill data stage (mainline
      * ep0.c __dwc3_ep0_do_control_data): unaligned OUT is
      * data CHN|ISP + bounce extra maxpacket-rem IOC|LST|ISP;
