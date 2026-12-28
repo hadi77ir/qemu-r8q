@@ -7178,3 +7178,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     no input surface (touch UNKNOWN, no shell). Next:
     RPMB W-LUN model + DeviceInfo blob hypothesis, or
     ABL seclog dump on the loop to name its refusal.
+208. RPMB W-LUN model + ABL seclog refusal named
+    (2026-12-29). Model c0cc152c3f: quirk ufs-rpmb-wlun
+    opt-in, no preset; SECURITY PROTOCOL OUT/IN
+    0xb5/0xa2 protocol 0xec, HMAC-SHA256 frames,
+    program-key once, counter, auth read/write; seed +
+    accept-any-key separate explicit -global properties,
+    never implied. Container qtest ufs-tests/rpmb PASS.
+    ABL seclog (run245-247): IsUnlocked (0), Oem unlock
+    value 0, vbmeta HASH_MISMATCH, SamsungVerifyOnBoot
+    failed(setOEMFlags), RPMB/USEWP check, Odin wait.
+    XBL RWDeviceState uses devinfo; GPT devinfo flip did
+    not change IsUnlocked. Arms, fresh ABL capture,
+    adb-disk, CPUs 10-11: run246 quirk unseeded:
+    ReadRPMBFromBK rpmb isn't provision -14,
+    RPMB_CHECK_PROV status 0x7 RpmbResult 0xFFFFFF07.
+    run247 seeded DeviceInfo byte13/14=1 +
+    accept-any-key: VaultKeeper loaded, MAC
+    authentication error, RpmbResult 0xFFFFFF0C,
+    IsUnlocked (0), no kernel. run248 frame trace:
+    guest sends only req 2 READ_WRITE_COUNTER frames
+    (x4, key_set 0); never req 1 PROGRAM_AUTH_KEY, so
+    no guest-programmed key exists for the model to MAC
+    with. bksecapp_send_cmd cmd_id=37 status varies by
+    arm (-2/-14/-9); LoadBKSecApp success, BKSecAppId=4.
+    Exact stop: RPMB key held by TZ/BKSecApp; ABL gates
+    provisioning + MAC before DeviceInfo content; guest
+    real key unknown, no key material logged. Next:
+    SCM/QSEECOM surface trace for cmd 37, TZ/BKSecApp
+    response simulation quirk-gated, or Augustus
+    decision on labelled ABL deviation.
