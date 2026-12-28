@@ -6713,14 +6713,42 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
     if (e->pend_len || e->pend_setup) {
         uint32_t len = e->pend_len;
         bool setup = e->pend_setup == 1;
-        uint8_t *tmp = g_malloc(len);
+        uint8_t *tmp;
         uint8_t status;
 
+        if (e->stalled && !setup) {
+            /*
+             * Held data/status accepted before its TRB (the
+             * peer was told QUEUED) and the guest then
+             * SETSTALLed before START_TRANSFER: draining now
+             * would clear pend and deliver_out would return
+             * STALL, silently dropping a packet the host
+             * believes delivered, with no event and the TRB
+             * left HWO awaiting it.  Keep it held across the
+             * stalled START; CLEARSTALL below drains it into
+             * this already-started TRB.  A held SETUP is the
+             * exception: it bypasses the stall check and its
+             * drain clears the halt (stage165).  A packet
+             * arriving on the wire while stalled still
+             * STALLs in deliver_out and is never held.
+             */
+            return;
+        }
+        tmp = g_malloc(len);
         memcpy(tmp, e->pend, len);
         e->pend_len = 0;
         e->pend_setup = 0;
         status = sm8250_dwc3_vh_deliver_out(s, ep, tmp, len,
                                             setup);
+        if ((status == VH_STALL || status == VH_NAK) &&
+            !e->pend_len && !e->pend_setup) {
+            /* Refused drain consumed nothing: restore the
+             * held packet instead of dropping it. */
+            memcpy(e->pend, tmp, len);
+            e->pend_len = len;
+            /* len 0 here entered the drain on pend_setup=2. */
+            e->pend_setup = setup ? 1 : (len ? 0 : 2);
+        }
         g_free(tmp);
         if (setup && (status == VH_OK || status == VH_QUEUED)) {
             /*
@@ -7074,6 +7102,11 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
          * next two-stage transfer, and held data would drain
          * into the fresh SETUP buffer. */
         s->vh_ep[1].pend_setup = 0;
+        /* Snapshot-only held ep1 bytes likewise: ep1 is IN,
+         * so they cannot arrive on the wire, but left held
+         * they would drain as OUT data into its next
+         * CONTROL_DATA TRB. */
+        s->vh_ep[1].pend_len = 0;
         if (s->vh_ep[0].pend_setup == 2) {
             s->vh_ep[0].pend_setup = 0;
         } else if (!s->vh_ep[0].pend_setup) {
@@ -7142,12 +7175,32 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
              * held for the next START, as before. */
             s->vh_ep[ep].pend_len = 0;
         }
+        if (ep == 1) {
+            /* Snapshot-only held ep1 bytes, as DEPSTARTCFG. */
+            s->vh_ep[ep].pend_len = 0;
+        }
         break;
     case 4: /* SETSTALL */
         s->vh_ep[ep].stalled = 1;
         break;
     case 5: /* CLEARSTALL */
         s->vh_ep[ep].stalled = 0;
+        /*
+         * A held OUT packet kept across a stalled
+         * START_TRANSFER (see vh_start) drains now into
+         * the already-started TRB; the guest need not
+         * re-START after clearing the halt, and the peer
+         * was told QUEUED so it will not retry.  No active
+         * TRB: it stays held for the next START.  A held
+         * status IN token (ep1 pend_setup=2) is kept by
+         * vh_start for the peer's retry poll.
+         */
+        if (s->vh_enabled && s->vh_ep[ep].active &&
+            s->vh_ep[ep].trb_addr &&
+            (s->vh_ep[ep].pend_len ||
+             s->vh_ep[ep].pend_setup)) {
+            sm8250_dwc3_vh_start(s, ep, s->vh_ep[ep].trb_addr);
+        }
         break;
     case 7: /* UPDATETRANSFER */
         /*

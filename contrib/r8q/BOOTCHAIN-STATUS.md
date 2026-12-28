@@ -5175,3 +5175,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (pend cleared before deliver_out returns STALL, held
     packet silently dropped), and DEPSTARTCFG/
     ENDTRANSFER ep1 pend_len snapshot staleness.
+166. Held OUT packet survives stalled START, drains on
+    CLEARSTALL.
+    Audit stage165 candidates: proven defect.  Held
+    control data, held status OUT and held bulk OUT
+    accepted before their TRB (peer told QUEUED) were
+    silently dropped when the guest SETSTALLed and then
+    START_TRANSFERed: vh_start cleared pend before
+    deliver_out returned STALL, no event fired, and the
+    TRB stayed HWO awaiting data the host believed
+    delivered.  Fix: a non-SETUP held packet stays held
+    across the stalled START (held SETUP still bypasses
+    and clears the halt, stage165) and CLEARSTALL drains
+    it into the already-started TRB, since the guest need
+    not re-START after clearing halt and the peer will
+    not retry; a refused drain restores pend.  Wire
+    packets while stalled still STALL, never held.
+    Snapshot-only held ep1 pend_len now clears on
+    DEPSTARTCFG/ENDTRANSFER like its pend_setup.
+    qtest dwc3-virtual-host: held ep0 data/status OUT
+    and bulk OUT + SETSTALL + START no event +
+    CLEARSTALL drain/complete, wire-while-stalled STALL
+    negative; failed pre-fix (no event after CLEARSTALL),
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (ninja via qemu-build-venv), test_usb_peer.py 5 OK.
+    Container probe 2026-12-28 ~10:21 Tehran: banner
+    timeout exit255; container build/run238 still owed,
+    return order stage148 unchanged.  Next audit
+    candidate: held zero-length OUT data packet
+    (pend_len=0/pend_setup=0 never drains on START),
+    and stalls surviving DEPSTARTCFG.

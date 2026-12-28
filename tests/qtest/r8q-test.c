@@ -4957,6 +4957,68 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* Held OUT drain while stalled: a packet accepted and
+     * held before its TRB (peer told QUEUED) must not be
+     * silently dropped when the guest SETSTALLs and then
+     * START_TRANSFERs the TRB; vh_start cleared pend before
+     * deliver_out returned STALL, so the bytes vanished, no
+     * event fired, and the TRB stayed HWO awaiting data the
+     * host believed delivered.  The held packet stays held
+     * across the stalled START and drains on CLEARSTALL
+     * into the already-started TRB, for control data, the
+     * status OUT token, and bulk OUT alike.  A packet that
+     * arrives on the wire while stalled still STALLs and
+     * is never held. */
+    {
+        static const uint8_t data4[4] = { 0xa1, 0xa2, 0xa3, 0xa4 };
+
+        status = vh_cmd(5, 0x00, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* held, no TRB */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        vh_trb(trb, xbuf, 8, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf), ==, 0xa1);
+        g_assert_cmpuint(readb(xbuf + 3), ==, 0xa4);
+        g_assert_cmpuint(readl(trb + 8), ==, 4); /* remaining */
+
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* held status OUT */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* NRDY */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS OUT */
+        vh_start(trb, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* held bulk OUT */
+        writel(DWC3_BASE + 0xc800 + 6 * 0x10 + 0xc, 4);
+        vh_trb(trb, xbuf, 8, 1); /* NORMAL, ep3out phys6 */
+        vh_start(trb, 6);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 6 * 0x10 + 0xc, 5);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf), ==, 0xa1);
+        g_assert_cmpuint(readl(trb + 8), ==, 4);
+
+        /* Wire packet while stalled: STALL, never held, so
+         * CLEARSTALL drains nothing stale. */
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        status = vh_cmd(5, 0x00, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 2); /* STALL */
+        writel(DWC3_BASE + 0xc800 + 0xc, 5); /* CLEARSTALL */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
