@@ -3081,7 +3081,7 @@ static void test_dwc3_gadget_core(void)
     writel(base + 0xc800 + 6 * 0x10 + 0xc, 8 | BIT(8));
     g_assert_cmpuint(readl(base + 0xc40c), ==, 4);
     v = readl(SCRATCH);
-    g_assert_cmpuint(v & 1, ==, 1);
+    g_assert_cmpuint(v & 1, ==, 0); /* endpoint event, is_devspec=0 */
     g_assert_cmpuint((v >> 1) & 0x1f, ==, 6);
     g_assert_cmpuint((v >> 6) & 0xf, ==, 7); /* EPCmdCmplt */
     g_assert_cmpuint((v >> 24) & 0xf, ==, 8); /* ENDTRANSFER */
