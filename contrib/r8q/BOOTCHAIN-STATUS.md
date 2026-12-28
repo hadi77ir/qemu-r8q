@@ -7034,3 +7034,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     SET_ADDRESS; if container still down, audit a
     non-toggle surface (e.g. OEM-unlock state via stock
     Settings path evidence) rather than more toggles.
+203. Container return + live EP0 enumeration complete
+    (2026-12-29 00:26 Tehran race). EliteDesk container
+    back up (SSH 2222, load 0.29); container pre-sync
+    diff backed up /work/container-geni-fix-pre-stage202
+    .patch, local stage202 rsynced delta-only (8 files,
+    612KB sent), rebuilt, container r8q-test 47/47 PASS.
+    run238 outcome read: boot_completed guest t=217.2,
+    pullup, then guest RUN_STOP off t=222, SET_ADDRESS
+    status not-attached (old container build).
+    run239 (same config, stage202 build, CPUs 10-11):
+    pullup BP wall 1650s, BOOT_COMPLETED wall 1652s,
+    usb-peer enumeration complete: VID 04e8 PID 6860,
+    device/config descriptors, strings SAMSUNG /
+    SAMSUNG_Android / 00000000afafaf00, config_value 1,
+    interfaces MTP, CDC ACM control+data, vendor
+    ff/40/02. return-check.py enum: complete=true, all
+    steps seen (boot_completed, pullup, device_desc,
+    set_address, config_desc, strings, set_config),
+    stall_point null. No adb interface in mtp,conn_gadget
+    config (truthful absent, adb shell not claimed);
+    camera/voice still owed. Exact stop moves: EP0
+    enumeration gate passed; next adb-bearing config
+    (mtp,adb) or CDC/vendor path, then W1.5 hardware
+    exercise (camera/voice deepest), then OEM-unlock
+    state-diff. qemu-r8q pushed even 2e81d3e60f.
