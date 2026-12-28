@@ -4790,3 +4790,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     candidate: OUT unaligned alignment extra TRB
     (maxp-rem bounce terminal) reclaim/actual after
     short packet, and short_not_ok ISP completion.
+154. OUT alignment extra TRB completion; ISP SHORT status.
+    Audit stage153 candidate vs mainline gadget.c
+    (dwc3_prepare_one_trb_linear/_sg: unaligned OUT gets
+    data CHN|CSP + terminal bounce maxp-rem IOC|CSP,
+    req->unaligned; reclaim leaves extra pending HWO for
+    guest manual clear, actual excludes bounce): model
+    exact-fill of the data TRB retired it with no event
+    and left the bounce live, so the request never
+    completed and the next host packet landed in the
+    bounce buffer.  Fix: track retired CHN chain bytes,
+    recognise the bounce by exact size equation vs the
+    speed bulk maxpacket (DEPCFG maxpacket not captured;
+    interrupt ep with other maxpacket misses, labelled),
+    event XferComplete(SHORT), leave bounce HWO/remaining
+    untouched, advance ring past it to the next request.
+    short_not_ok: ISP short-packet event carried status
+    0, so guest -EREMOTEIO keyed on DEPEVT_STATUS_SHORT
+    never fired; ISP events now carry SHORT, CSP chain
+    stays live.  qtest dwc3-virtual-host: 500+12 HS exact
+    fill SHORT, bounce pending, manual clear, next packet
+    in next request; SG exact-fill negative; ISP short
+    SHORT + chain continue; dwc3-gadget-core too, both
+    PASS local, test_usb_peer.py 5 OK.  Container probes
+    2026-12-28 06:55+07:07 Tehran: banner timeout
+    exit255 x2, push reset by network; container
+    build/run238 still owed, return order stage148
+    unchanged.  Next audit candidate: capture DEPCFG
+    maxpacket (verify param0 layout from guest trace on
+    return) replacing speed-bulk assumption, and
+    XferComplete IOC/LST status bits generally.

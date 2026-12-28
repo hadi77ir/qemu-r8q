@@ -3920,6 +3920,89 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
     }
 
+    /* OUT alignment extra TRB + short_not_ok ISP.  An
+     * unaligned OUT request (500 bytes at HS maxpacket 512)
+     * is data TRB CHN|CSP + bounce terminal 12 IOC|CSP; a
+     * host transfer of exactly 500 completes SHORT with the
+     * bounce left pending HWO for the guest manual clear,
+     * and the next packet lands in the next request, never
+     * the bounce buffer. */
+    {
+        memset(buf, 'u', 500);
+        vh_trb_ctrl(trb, xbuf, 500, 1, BIT(2) | BIT(3));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 12, 1,
+                    BIT(10) | BIT(3)); /* bounce IOC|CSP */
+        vh_trb(trb + 32, xbuf + 0x800, 4, 1); /* next request */
+        writel(trb + 48 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, buf, 500, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1)); /* SHORT */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        /* Bounce untouched: HWO set, size intact. */
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 24) & 0xffffff, ==, 12);
+        /* Guest manual clear, then next packet: next request. */
+        writel(trb + 28, readl(trb + 28) & ~BIT(0));
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"zzzz",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(xbuf + 0x800), ==, 0x7a7a7a7aU);
+        g_assert_cmpuint(readl(xbuf + 0x400), !=, 0x7a7a7a7aU);
+
+        /* SG negative: exact fill of a CHN TRB whose terminal
+         * is not the alignment size events nothing and the
+         * terminal still receives the next packet. */
+        vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2) | BIT(3));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
+                    BIT(10) | BIT(3));
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcdefgh",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"ijklmnop",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x6c6b6a69U);
+
+        /* short_not_ok: ISP on every TRB; a short packet
+         * inside the chained TRB events XferComplete(SHORT)
+         * and the CSP chain stays live for the remainder. */
+        vh_trb_ctrl(trb, xbuf, 8, 1,
+                    BIT(2) | BIT(3) | BIT(9)); /* CHN|CSP|ISP */
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
+                    BIT(10) | BIT(3) | BIT(9)); /* IOC|CSP|ISP */
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"xy",
+                        2, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1)); /* SHORT */
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 6);
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"12345678",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x34333231U);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);

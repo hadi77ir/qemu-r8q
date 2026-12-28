@@ -5534,6 +5534,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sm8250Dwc3State, SM8250_DWC3)
 typedef struct Sm8250Dwc3VhEp {
     uint64_t trb_addr; /* current TRB in guest DMA */
     uint32_t trb_off; /* bytes consumed in current TRB */
+    /* Sum of CHN TRB sizes retired in the current OUT chain
+     * (not migrated: a snapshot mid-chain loses it and the
+     * alignment-extra check below simply misses once). */
+    uint32_t chain_bytes;
     uint32_t pend_len; /* held OUT bytes, no TRB yet */
     uint8_t active;
     uint8_t stalled;
@@ -5630,6 +5634,7 @@ enum {
 /* Endpoint events. */
 #define DWC3_DEPEVT_XFERCOMPLETE 1
 #define DWC3_DEPEVT_XFERNOTREADY 3
+#define DWC3_DEPEVT_STATUS_SHORT BIT(1) /* core.h DEPEVT_STATUS_* */
 #define DWC3_DEPEVT_STATUS_CONTROL_DATA 0
 #define DWC3_DEPEVT_STATUS_CONTROL_STATUS 2
 /* TRB ctrl bits/types (mainline core.h). */
@@ -6011,6 +6016,7 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
     Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
     Sm8250Dwc3Trb trb;
     bool event = false;
+    uint32_t event_status = 0;
     uint32_t done = 0;
 
     if (e->stalled && !setup) {
@@ -6073,7 +6079,69 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
             (short_pkt && (trb.ctrl & DWC3_TRB_ISP))) {
             event = true;
         }
+        if (short_pkt && (trb.ctrl & DWC3_TRB_ISP)) {
+            /* short_not_ok: the guest keys its -EREMOTEIO
+             * giveback on DEPEVT_STATUS_SHORT; an ISP event
+             * with status 0 reads as a plain completion and
+             * the short transfer is silently accepted. */
+            event_status |= DWC3_DEPEVT_STATUS_SHORT;
+        }
         sm8250_dwc3_vh_trb_complete(s, ep, &trb, cap - take);
+        if (trb.ctrl & DWC3_TRB_CHN) {
+            e->chain_bytes += trb.size;
+        } else {
+            e->chain_bytes = 0;
+        }
+        if (done >= len && take == cap && ep >= 2 &&
+            (trb.ctrl & DWC3_TRB_CHN) &&
+            (trb.ctrl & DWC3_TRB_CSP)) {
+            /*
+             * OUT alignment extra TRB: an unaligned request
+             * (length % maxpacket != 0) is prepared as data
+             * TRB(s) CHN|CSP plus a terminal bounce TRB of
+             * maxpacket - rem, IOC|CSP, so the descriptor is
+             * maxpacket-aligned (dwc3_prepare_one_trb_linear
+             * / _sg, req->unaligned).  A host transfer of
+             * exactly the request length fills the data TRB
+             * and ends in a short packet: hardware completes
+             * with XferComplete(SHORT) and leaves the extra
+             * TRB pending HWO for the guest to clear by hand
+             * (dwc3_gadget_ep_reclaim_completed_trb).  The
+             * model instead left the extra live with no
+             * event, so the request never completed and the
+             * next host packet landed in the bounce buffer.
+             * Recognise the extra by its exact size equation
+             * against the speed's bulk maxpacket (the model
+             * does not capture DEPCFG maxpacket; an interrupt
+             * endpoint with a different maxpacket simply
+             * misses).  Leave HWO/remaining untouched for the
+             * guest clear, but advance the ring past it: the
+             * next packet belongs to the next request.
+             */
+            static const uint32_t bulk_maxp[4] = {
+                1024, 512, 64, 0 /* SS, HS, FS, LS */
+            };
+            uint32_t maxp = bulk_maxp[s->vh_speed & 3];
+            uint32_t raw[4];
+
+            if (maxp && e->active && e->trb_addr &&
+                e->chain_bytes % maxp) {
+                sm8250_dwc3_dma_rw(e->trb_addr, raw,
+                                   sizeof(raw), false);
+                if ((le32_to_cpu(raw[3]) & DWC3_TRB_HWO) &&
+                    !(le32_to_cpu(raw[3]) & DWC3_TRB_CHN) &&
+                    (le32_to_cpu(raw[3]) & DWC3_TRB_IOC) &&
+                    (le32_to_cpu(raw[3]) & DWC3_TRB_CSP) &&
+                    (le32_to_cpu(raw[2]) & 0xffffffU) ==
+                        maxp - e->chain_bytes % maxp) {
+                    event = true;
+                    event_status |= DWC3_DEPEVT_STATUS_SHORT;
+                    e->trb_addr += 16;
+                    e->chain_bytes = 0;
+                    break;
+                }
+            }
+        }
         if (short_pkt && (trb.ctrl & DWC3_TRB_CHN) &&
             !(trb.ctrl & DWC3_TRB_CSP)) {
             /*
@@ -6088,6 +6156,7 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
              * live and the next packet continues it, above.
              */
             event = true;
+            e->chain_bytes = 0;
             while (sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
                 bool chained = trb.ctrl & DWC3_TRB_CHN;
 
@@ -6106,7 +6175,8 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
     }
     if (event) {
         sm8250_dwc3_vh_push_ep_event(s, ep,
-                                     DWC3_DEPEVT_XFERCOMPLETE, 0);
+                                     DWC3_DEPEVT_XFERCOMPLETE,
+                                     event_status);
     }
     if (done < len) {
         /* Packet outran the TRB chain; hold the remainder. */
@@ -6548,6 +6618,7 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
              * a stray UPDATETRANSFER must not resume stale
              * DMA.  The guest START_TRANSFERs afresh. */
             s->vh_ep[i].trb_addr = 0;
+            s->vh_ep[i].chain_bytes = 0;
         }
         /* Held SETUP (ep0) survives above; a held status IN
          * token (ep1) does not: after config restart the
@@ -6574,6 +6645,7 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
              * SETUP queued forever).  ep_par index is
              * reg/4: DEPPAR2=0, DEPPAR1=1, DEPPAR0=2.
              */
+            s->vh_ep[ep].chain_bytes = 0;
             sm8250_dwc3_vh_start(s, ep,
                 s->ep_par[ep * 3 + 1] |
                 ((uint64_t)s->ep_par[ep * 3 + 2] << 32));
@@ -6597,6 +6669,7 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
          * chain. */
         s->vh_ep[ep].trb_addr = 0;
         s->vh_ep[ep].trb_off = 0;
+        s->vh_ep[ep].chain_bytes = 0;
         /* A held status-stage token (pend_setup=2, ep0 OUT
          * or ep1 IN) belongs to the ended transfer: keep
          * it and the next SETUP NAKs forever behind a
