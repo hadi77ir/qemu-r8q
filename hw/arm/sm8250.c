@@ -5634,7 +5634,11 @@ enum {
 #define DWC3_DEPEVT_STATUS_CONTROL_STATUS 2
 /* TRB ctrl bits/types (mainline core.h). */
 #define DWC3_TRB_HWO  BIT(0)
+#define DWC3_TRB_LST  BIT(1)
 #define DWC3_TRB_CHN  BIT(2)
+#define DWC3_TRB_CSP  BIT(3) /* continue on short packet */
+#define DWC3_TRB_ISP  BIT(9) /* interrupt on short packet */
+#define DWC3_TRB_IOC  BIT(10) /* interrupt on complete */
 #define DWC3_TRB_TYPE(ctrl) (((ctrl) >> 4) & 0xf)
 #define DWC3_TRB_LINK 8
 #define DWC3_DSTS_CONNECTSPD_MASK 0x7
@@ -6006,7 +6010,7 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
 {
     Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
     Sm8250Dwc3Trb trb;
-    bool completed = false;
+    bool event = false;
     uint32_t done = 0;
 
     if (e->stalled && !setup) {
@@ -6044,6 +6048,7 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
         uint32_t cap = trb.size > e->trb_off ?
                        trb.size - e->trb_off : 0;
         uint32_t take = MIN(cap, len - done);
+        bool short_pkt = done + take >= len && take < cap;
 
         if (take) {
             sm8250_dwc3_dma_rw(trb.buf + e->trb_off,
@@ -6051,14 +6056,55 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
         }
         e->trb_off += take;
         done += take;
+        /*
+         * XferComplete grouping (mainline dwc3_prepare_one_trb:
+         * IOC only on the terminal/non-chained TRB, ISP only
+         * for short_not_ok; EP0 sets IOC+LST+ISP): retiring a
+         * chained TRB is not a transfer completion.  Eventing
+         * on every retired TRB let guest cleanup reclaim a
+         * request whose chain was still live (first-TRB HWO
+         * clear), after which the next packet landed in the
+         * freed chain remainder.  One grouped event per packet
+         * when any retired TRB asked for it; a packet spanning
+         * pipelined requests still completes them all in the
+         * guest's cleanup walk.
+         */
+        if ((trb.ctrl & DWC3_TRB_IOC) ||
+            (short_pkt && (trb.ctrl & DWC3_TRB_ISP))) {
+            event = true;
+        }
         sm8250_dwc3_vh_trb_complete(s, ep, &trb, cap - take);
-        completed = true;
+        if (short_pkt && (trb.ctrl & DWC3_TRB_CHN) &&
+            !(trb.ctrl & DWC3_TRB_CSP)) {
+            /*
+             * Short packet ends a chain without CSP (mainline
+             * sets CSP on non-stream OUT, so this is the
+             * stream-capable shape): skip the rest of the
+             * chain, retiring each TRB untouched (remaining =
+             * full size, so guest actual stays exact), and
+             * stop at the next request.  Leaving the chain
+             * live merged the next host transfer into this
+             * request's remainder.  With CSP the chain stays
+             * live and the next packet continues it, above.
+             */
+            event = true;
+            while (sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
+                bool chained = trb.ctrl & DWC3_TRB_CHN;
+
+                sm8250_dwc3_vh_trb_complete(s, ep, &trb,
+                                            trb.size);
+                if (!chained) {
+                    break;
+                }
+            }
+            break;
+        }
         if (done >= len ||
             !sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
             break;
         }
     }
-    if (completed) {
+    if (event) {
         sm8250_dwc3_vh_push_ep_event(s, ep,
                                      DWC3_DEPEVT_XFERCOMPLETE, 0);
     }
@@ -6077,7 +6123,7 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
 {
     Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
     Sm8250Dwc3Trb trb;
-    bool completed = false;
+    bool event = false;
 
     *out_len = 0;
     if (e->stalled) {
@@ -6110,8 +6156,10 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
                        trb.size - e->trb_off : 0;
 
         sm8250_dwc3_vh_trb_complete(s, ep, &trb, cap);
-        sm8250_dwc3_vh_push_ep_event(s, ep,
-                                     DWC3_DEPEVT_XFERCOMPLETE, 0);
+        if (trb.ctrl & DWC3_TRB_IOC) {
+            sm8250_dwc3_vh_push_ep_event(
+                s, ep, DWC3_DEPEVT_XFERCOMPLETE, 0);
+        }
         return VH_OK;
     }
     while (*out_len < wanted) {
@@ -6128,13 +6176,16 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
         if (e->trb_off < trb.size) {
             break; /* partial TRB; offset persists */
         }
+        /* IOC-only grouping, as in deliver_out. */
+        if (trb.ctrl & DWC3_TRB_IOC) {
+            event = true;
+        }
         sm8250_dwc3_vh_trb_complete(s, ep, &trb, 0);
-        completed = true;
         if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
             break;
         }
     }
-    if (completed) {
+    if (event) {
         sm8250_dwc3_vh_push_ep_event(s, ep,
                                      DWC3_DEPEVT_XFERCOMPLETE, 0);
     }

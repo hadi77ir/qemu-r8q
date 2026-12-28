@@ -3204,13 +3204,20 @@ static uint32_t vh_expect_event(void)
     return ev;
 }
 
-static void vh_trb(uint64_t trb, uint64_t buf, uint32_t size,
-                   uint32_t type)
+static void vh_trb_ctrl(uint64_t trb, uint64_t buf, uint32_t size,
+                        uint32_t type, uint32_t ctrl)
 {
     writel(trb, (uint32_t)buf);
     writel(trb + 4, (uint32_t)(buf >> 32));
     writel(trb + 8, size);
-    writel(trb + 12, BIT(0) | (type << 4)); /* HWO + type */
+    writel(trb + 12, BIT(0) | (type << 4) | ctrl); /* HWO + type */
+}
+
+static void vh_trb(uint64_t trb, uint64_t buf, uint32_t size,
+                   uint32_t type)
+{
+    /* Guest terminal TRB: IOC|LST (ep0 and bulk alike). */
+    vh_trb_ctrl(trb, buf, size, type, BIT(10) | BIT(1));
 }
 
 static void vh_start(uint64_t trb, unsigned phys_ep)
@@ -3634,6 +3641,111 @@ static void test_dwc3_virtual_host(void)
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 1) & 0x1f, ==, 11);
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+    }
+
+    /* Chained TRBs, short OUT, IOC-only grouping.  Mainline
+     * dwc3_prepare_one_trb: CSP on non-stream OUT, IOC only
+     * on the terminal TRB.  Retiring a chained TRB must not
+     * event (guest cleanup would reclaim a live chain), a
+     * short packet continues a CSP chain, and ends a chain
+     * without CSP, skipping its remainder so the next host
+     * transfer lands in the next request. */
+    {
+        uint32_t want;
+
+        /* CSP chain ep3out: short packet retires TRB1 only,
+         * no event; next packet continues into TRB2. */
+        vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2) | BIT(3)); /* CHN|CSP */
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
+                    BIT(10) | BIT(1) | BIT(3)); /* IOC|LST|CSP */
+        writel(trb + 32 + 12, 0); /* next slot HWO clear */
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcd",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"efghijkl",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(xbuf), ==, 0x64636261U); /* abcd */
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x68676665U);
+        g_assert_cmpuint(readl(trb + 24) & 0xffffff, ==, 0);
+
+        /* No-CSP chain: short packet ends the transfer,
+         * remainder retired untouched, one event; the next
+         * packet lands in the following request, not the
+         * skipped chain remainder. */
+        vh_trb_ctrl(trb, xbuf, 8, 1, BIT(2)); /* CHN, no CSP/IOC */
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 1,
+                    BIT(10) | BIT(1)); /* IOC|LST */
+        vh_trb(trb + 32, xbuf + 0x800, 4, 1); /* next request */
+        writel(trb + 48 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"xy",
+                        2, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 6);
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, 0);
+        g_assert_cmpuint(readl(trb + 24) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(trb + 44) & BIT(0), ==, BIT(0));
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"zzzz",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(xbuf + 0x800), ==, 0x7a7a7a7aU);
+        g_assert_cmpuint(readl(xbuf + 0x400), !=, 0x7a7a7a7aU);
+
+        /* IOC-only: no-IOC (no_interrupt) OUT request retires
+         * silently; the following IOC request events once and
+         * guest cleanup completes both. */
+        vh_trb_ctrl(trb, xbuf, 4, 1, BIT(3)); /* CSP, no IOC */
+        vh_trb(trb + 16, xbuf + 0x400, 4, 1);
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"aa",
+                        2, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 2);
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"bb",
+                        2, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+
+        /* IN chain ep5: draining the chained TRB events
+         * nothing; the IOC terminal TRB events once. */
+        for (i = 0; i < 4; i++) {
+            writeb(xbuf + i, 'a' + i);
+            writeb(xbuf + 0x400 + i, 'e' + i);
+        }
+        vh_trb_ctrl(trb, xbuf, 4, 1, BIT(2)); /* CHN, no IOC */
+        vh_trb(trb + 16, xbuf + 0x400, 4, 1);
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 11);
+        want = cpu_to_le32(4);
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 4);
+        g_assert_cmpuint(memcmp(buf, "abcd", 4), ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(memcmp(buf, "efgh", 4), ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 11);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
     /* Detach: DISCONNECT event, link back to SS.Disabled. */

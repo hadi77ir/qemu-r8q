@@ -4729,3 +4729,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     owed, return order stage148 unchanged.  Next audit
     candidate: short OUT packet on CHN chain without
     CSP, and IOC-only XferComplete grouping.
+152. Short OUT on CHN chain + IOC-only XferComplete grouping.
+    Audit stage151 candidate vs mainline dwc3_prepare_one_trb
+    (CSP on non-stream OUT, IOC only terminal/non-chained,
+    ISP only short_not_ok; EP0 IOC+LST+ISP): model evented
+    XferComplete on every retired TRB, so a short packet
+    retiring a chained TRB let guest cleanup reclaim a live
+    chain (first-TRB HWO clear) and the next packet landed
+    in the freed remainder; a short packet on a CHN chain
+    without CSP (stream shape) left the remainder live,
+    merging the next host transfer into that request.
+    Fix: grouped event only when a retired TRB has IOC, or
+    ISP on short packet (IN and OUT; pipelined requests in
+    one packet still one event, cleanup walks all); short
+    OUT without CSP skips the chain remainder retiring each
+    TRB untouched (remaining=full size, actual exact) and
+    stops at the next request; CSP chain stays live for the
+    next packet with no event.  qtest dwc3-virtual-host
+    guest order: CSP chain short/no-event/continue, no-CSP
+    chain skip + next packet in next request, no-IOC OUT
+    silent then IOC event, IN chain IOC-only; helper TRBs
+    now carry guest IOC|LST.  dwc3-gadget-core too, both
+    PASS local, test_usb_peer.py 5 OK.  Container probes
+    2026-12-28 06:27+06:32 Tehran: banner timeout exit255
+    x2; container build/run238 still owed, return order
+    stage148 unchanged.  Next audit candidate: IN exact-
+    multiple ZLP/LST termination and ENDTRANSFER mid-chain
+    reclaim after SET_CONFIG/MTP.
