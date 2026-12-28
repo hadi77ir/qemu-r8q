@@ -6646,6 +6646,26 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
         return VH_STALL;
     }
     if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
+        if (ep == 1 && !wanted && !e->pend_setup &&
+            s->vh_ep[0].pend_len && !s->vh_ep[0].pend_setup) {
+            /*
+             * Status IN token behind held control OUT data:
+             * the peer was told QUEUED for the data stage, so
+             * moving to status is legitimate host behaviour
+             * (usb-peer control_out), not an abandoned stage.
+             * Raising NRDY(STATUS) here dropped the held
+             * bytes in early_status and retired the DATA TRB
+             * the guest queued next empty, silently losing
+             * the transfer data.  NAK with no event and no
+             * dedupe mark; the peer retries, the guest's
+             * DATA START drains the held bytes, and only
+             * then does the retry raise NRDY(STATUS).  A
+             * guest that never queues data leaves the peer
+             * retrying bounded, and a superseding SETUP
+             * still clears the held bytes.
+             */
+            return VH_NAK;
+        }
         if (ep == 1 && !wanted && !e->pend_setup) {
             /*
              * Status IN token before its TRB: mirror of the

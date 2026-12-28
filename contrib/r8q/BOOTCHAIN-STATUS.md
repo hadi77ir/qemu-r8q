@@ -5459,3 +5459,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next audit candidate: held control OUT data before its
     DATA TRB against an early status IN token, and bulk IN
     exact-multiple zero-flag ZLP termination.
+175. Held control OUT data kept across early status IN.
+    Audit stage174 candidates: bulk IN exact-multiple
+    zero-flag ZLP termination already pinned stage153
+    (exact poll, ZLP poll, wide poll, LST).  Proven
+    defect in the other candidate, correcting the
+    stage160 assumption: held control OUT data was
+    treated as an abandoned stage when the status IN
+    token arrived before the DATA TRB, but the peer was
+    told QUEUED for the data, so moving to status is
+    legitimate host behaviour (usb-peer control_out).
+    NRDY(STATUS) there dropped the held bytes in
+    early_status and the status retry retired the DATA
+    TRB queued next empty, silently losing the transfer
+    data.  Fix: the first status IN token behind held
+    ep0 data NAKs with no event and no dedupe mark;
+    the guest DATA START drains the held bytes, then
+    the retry raises NRDY(STATUS).  A guest that never
+    queues data leaves bounded peer retries, and a
+    superseding SETUP still clears the held bytes.
+    qtest dwc3-virtual-host failed pre-fix (event
+    pending 4, NRDY raised) and passes with the fix
+    (NAK/no event twice, drain remaining 60 with bytes,
+    NRDY on retry, status completes); dwc3-gadget-core
+    too, full r8q-test 47/47 PASS local (ninja via
+    qemu-build-venv), test_usb_peer.py 5 OK.  Container
+    probe 2026-12-28 ~13:53 Tehran: banner timeout
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    status IN token held first, then data OUT held
+    behind it against the status retry, and held ep0
+    remainder beyond a completed DATA TRB against
+    status IN.
