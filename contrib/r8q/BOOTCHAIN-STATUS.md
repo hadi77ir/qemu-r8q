@@ -4586,3 +4586,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     stock Settings developer OEM-unlock toggle, observe
     persistent/param/TZ state diff, replicate in emulator,
     unsigned vbmeta GSI.  Push ahead 1 (346bc403e3).
+146. OEM unlock is two transitions, container still down.
+    Research correction to stage145 next step: Settings
+    OEM-unlock toggle only sets unlock ability (AOSP PDB
+    last byte / OemLock HAL, sys.oem_unlock_allowed);
+    device stays LOCKED/green and flags=3 vbmeta still
+    fatally rejected.  Samsung Download-mode long-press
+    Vol-Up is the LOCKED->UNLOCKED transition (wipe,
+    orange, PUBLIC_KEY_REJECTED non-fatal per libavb).
+    Diff both separately in stock guest: S0 toggle off,
+    S1 toggle on+reboot, S2 Download ON(U), S3 confirm
+    unlock through wipe, S4 orange/OFF(U), S5 flags=3
+    acceptance.  Snapshot/hash frp/persistent (ro.frp.pst),
+    param, steady, sec_efs, misc, metadata, persist,
+    vbmeta, RPMB, modelled eFuse/TZ store each point;
+    controls abl/xbl/tz/hyp/boot/dtbo must not change.
+    Transplant S3 changed partitions one at a time into
+    GSI image; if only RPMB/TZ/eFuse flips state, model
+    unlocked device at that layer, labelled.  Exact r8q
+    device_state storage unverified in open sources.
+    Container probes 2026-12-28 04:29-04:44 Tehran:
+    banner timeout / proxy broken pipe, run238 still
+    unread, no rerun launched.  qemu-r8q even with
+    remote at f9ef03da06 (parallel push landed).
