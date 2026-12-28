@@ -5529,3 +5529,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     DEPSTARTCFG (handled, only ENDTRANSFER pinned), and
     data packet behind excess remainder retrying after
     status.
+177. Excess remainder across stall/config commands pinned.
+    Audit stage176 candidates: ruled out as defects, no
+    model change.  SETSTALL keeps the excess (packet
+    behind STALLs), CLEARSTALL neither drains nor drops
+    it (no active TRB, the DATA TRB completed), so the
+    packet behind still NAKs until status drops the
+    excess; its retry before status completes NAKs
+    behind the held status token, and after status it
+    holds and drains fresh with the excess nowhere ahead
+    of it (remaining 60, fresh head).  Same retry pinned
+    after the status-TRB-serve drop with no NRDY first.
+    DEPSTARTCFG issued on ep1 (config restart is global)
+    drops excess with its mark: fresh data holds QUEUED
+    instead of NAKing behind the mark and drains alone.
+    qtest dwc3-virtual-host pins all three;
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (ninja via qemu-build-venv), test_usb_peer.py 5 OK.
+    Container probe 2026-12-28 ~14:19 Tehran: banner
+    timeout exit255; container build/run238 still owed,
+    return order stage148 unchanged.  Next audit
+    candidate: excess remainder draining via a DATA
+    STARTed while stalled then CLEARSTALL, and excess
+    against UPDATETRANSFER on the completed DATA TRB.
