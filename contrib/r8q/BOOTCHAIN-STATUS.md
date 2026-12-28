@@ -5633,3 +5633,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     while an ep1 CONTROL_DATA TRB is active, and
     UPDATETRANSFER ep0/ep1 while stalled against a held
     SETUP/status token.
+181. Direct-SETUP excess vs ep1 DATA and stalled UPDATE
+    held state pinned.
+    Audit stage180 candidates: ruled out as defects, no
+    model change.  Excess remainder against a SETUP
+    landing directly in a queued SETUP TRB while a
+    partially consumed ep1 CONTROL_DATA TRB is active:
+    the DATA TRB retires SETUP_PENDING with its
+    unconsumed remainder (60 of 64) ahead of the SETUP
+    completion, buffer untouched, excess and mark drop,
+    fresh data holds and drains alone (distinct TRB
+    addresses defensive; mainline reuses one ep0_trb
+    slot).  UPDATETRANSFER on ep0/ep1 while stalled
+    neither drains nor drops held control state: a held
+    SETUP with both endpoints stalled keeps tokens
+    STALLing until its START drain clears the halt; a
+    held status OUT token with its status TRB STARTed
+    stalled STALLs on retry and drains on CLEARSTALL;
+    a held status IN token with a DATA TRB queued on ep0
+    and ep1 stalled STALLs on retry without retiring
+    that TRB or repeating NRDY(STATUS), and CLEARSTALL
+    lets the retry retire it.  qtest dwc3-virtual-host
+    pins all four; dwc3-gadget-core too, full r8q-test
+    47/47 PASS local (ninja via qemu-build-venv),
+    test_usb_peer.py 5 OK.  Container probe 2026-12-28
+    ~15:14 Tehran: banner timeout exit255; container
+    build/run238 still owed, return order stage148
+    unchanged, exact stop EP0 enumeration.  Next audit
+    candidate: excess against a SETUP landing directly
+    while an ep1 CONTROL_DATA chain extra is pending,
+    and UPDATETRANSFER ep0/ep1 while stalled against an
+    excess remainder with its drain DATA TRB STARTed
+    stalled.
