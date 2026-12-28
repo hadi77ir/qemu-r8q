@@ -5539,6 +5539,10 @@ typedef struct Sm8250Dwc3VhEp {
      * alignment-extra check below simply misses once). */
     uint32_t chain_bytes;
     uint32_t pend_len; /* held OUT bytes, no TRB yet */
+    /* DEPCFG maxpacket, 0 = uncaptured (not migrated, as
+     * chain_bytes: a snapshot loses it and the speed-bulk
+     * fallback below applies until the guest re-DEPCFGs). */
+    uint16_t maxpacket;
     uint8_t active;
     uint8_t stalled;
     uint8_t pend_setup;
@@ -6111,17 +6115,20 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
              * event, so the request never completed and the
              * next host packet landed in the bounce buffer.
              * Recognise the extra by its exact size equation
-             * against the speed's bulk maxpacket (the model
-             * does not capture DEPCFG maxpacket; an interrupt
-             * endpoint with a different maxpacket simply
-             * misses).  Leave HWO/remaining untouched for the
+             * against the endpoint maxpacket captured from
+             * DEPCFG (below), falling back to the speed's
+             * bulk maxpacket when uncaptured (labelled: an
+             * interrupt endpoint that never DEPCFGed, or a
+             * snapshot that lost the capture, simply misses).
+             * Leave HWO/remaining untouched for the
              * guest clear, but advance the ring past it: the
              * next packet belongs to the next request.
              */
             static const uint32_t bulk_maxp[4] = {
                 1024, 512, 64, 0 /* SS, HS, FS, LS */
             };
-            uint32_t maxp = bulk_maxp[s->vh_speed & 3];
+            uint32_t maxp = e->maxpacket ? e->maxpacket :
+                            bulk_maxp[s->vh_speed & 3];
             uint32_t raw[4];
 
             if (maxp && e->active && e->trb_addr &&
@@ -6707,8 +6714,26 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
             sm8250_dwc3_vh_start(s, ep, s->vh_ep[ep].trb_addr);
         }
         break;
-    case 1: /* SETEPCONFIG */
+    case 1: { /* SETEPCONFIG (DEPCFG) */
+        /*
+         * Capture the endpoint maxpacket for the OUT
+         * alignment-extra recognition in deliver_out.
+         * Mainline dwc3_gadget_set_ep_config composes
+         * param0 = DEPCFG_EP_TYPE(type) |
+         * DEPCFG_MAX_PACKET_SIZE(usb_endpoint_maxp(desc)) |
+         * burst/fifo/action, and dwc3_send_gadget_ep_cmd
+         * writes param0 to DEPCMDPAR0 (ep_par index 2,
+         * offset +8; PAR2/PAR1/PAR0 at +0/+4/+8).  The
+         * param0 MPS field is bits [13:3] (mask 0x3ff8,
+         * shift 3; EP type [2:1], TX FIFO [21:17], burst
+         * [25:22] -- DWC_usb3 EPCFG0 field definitions).
+         * A zero field clears the capture back to the
+         * labelled speed-bulk fallback.
+         */
+        s->vh_ep[ep].maxpacket =
+            (s->ep_par[ep * 3 + 2] >> 3) & 0x7ff;
         break;
+    }
     default:
         status = 1;
         break;

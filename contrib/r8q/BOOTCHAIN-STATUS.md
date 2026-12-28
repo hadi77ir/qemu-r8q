@@ -4820,3 +4820,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     maxpacket (verify param0 layout from guest trace on
     return) replacing speed-bulk assumption, and
     XferComplete IOC/LST status bits generally.
+155. DEPCFG maxpacket capture replaces speed-bulk assumption.
+    Stage154 limitation removed.  Encoding evidence-backed
+    open-source: mainline dwc3_gadget_set_ep_config puts
+    DEPCFG_MAX_PACKET_SIZE(usb_endpoint_maxp(desc)) in
+    param0, dwc3_send_gadget_ep_cmd writes param0 to
+    DEPCMDPAR0 (+8, ep_par index 2); DWC_usb3 EPCFG0 field
+    definitions give MPS bits [13:3] mask 0x3ff8 shift 3
+    (EP type [2:1], TX FIFO [21:17], burst [25:22]).
+    SETEPCONFIG now captures per-endpoint maxpacket;
+    alignment-extra recognition uses it, speed-bulk only
+    as labelled fallback when uncaptured/zero/snapshot-
+    lost (not migrated, as chain_bytes).  qtest
+    dwc3-virtual-host: DEPCFG maxpacket 64 at HS, 50+14
+    exact fill SHORT + bounce pending + next request;
+    negative DEPCFG 128 same shape no event, terminal
+    receives next packet; DEPCFG MPS 0 restores HS bulk
+    500+12 fallback.  dwc3-gadget-core too, both PASS
+    local (compile_commands compile + relink, no ninja
+    on PATH), test_usb_peer.py 5 OK.  Container probes
+    2026-12-28 07:11+07:22 Tehran: banner timeout
+    exit255 x2; container build/run238 still owed,
+    return order stage148 unchanged.  Next audit
+    candidate: XferComplete IOC/LST status bits
+    generally, and SETUP superseding an active ep0
+    data/status TRB.

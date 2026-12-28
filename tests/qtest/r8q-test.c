@@ -4003,6 +4003,80 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x34333231U);
     }
 
+    /* DEPCFG maxpacket capture (stage155): an interrupt-
+     * shaped OUT endpoint (maxpacket 64 at HS, where the
+     * speed-bulk fallback is 512) gets its alignment extra
+     * recognised by the captured field, param0 MPS bits
+     * [13:3] in DEPCMDPAR0 (+8).  A differing DEPCFG
+     * maxpacket changes recognition (negative), and a zero
+     * field restores the speed-bulk fallback unchanged. */
+    {
+        uint64_t dep6 = DWC3_BASE + 0xc800 + 6 * 0x10;
+
+        /* DEPCFG ep6: type interrupt (3<<1), maxpacket 64. */
+        writel(dep6 + 8, (3U << 1) | (64U << 3));
+        writel(dep6 + 0xc, 1); /* SETEPCONFIG */
+        memset(buf, 'v', 50);
+        vh_trb_ctrl(trb, xbuf, 50, 1, BIT(2) | BIT(3));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 14, 1,
+                    BIT(10) | BIT(3)); /* bounce 64-50 */
+        vh_trb(trb + 32, xbuf + 0x800, 4, 1);
+        writel(trb + 48 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, buf, 50, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1)); /* SHORT */
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 24) & 0xffffff, ==, 14);
+        writel(trb + 28, readl(trb + 28) & ~BIT(0));
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"zzzz",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readl(xbuf + 0x800), ==, 0x7a7a7a7aU);
+        g_assert_cmpuint(readl(xbuf + 0x400), !=, 0x7a7a7a7aU);
+
+        /* Negative: DEPCFG maxpacket 128, same 50+14 shape
+         * is not the alignment extra (128-50=78): no event,
+         * the next packet lands in the terminal TRB. */
+        writel(dep6 + 8, (3U << 1) | (128U << 3));
+        writel(dep6 + 0xc, 1);
+        vh_trb_ctrl(trb, xbuf, 50, 1, BIT(2) | BIT(3));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 14, 1,
+                    BIT(10) | BIT(3));
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, buf, 50, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        memset(buf, 'w', 14);
+        status = vh_cmd(5, 0x03, 0, buf, 14, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x77777777U);
+
+        /* Uncaptured fallback unchanged: DEPCFG MPS 0
+         * clears the capture, HS bulk 500+12 completes. */
+        writel(dep6 + 8, 3U << 1);
+        writel(dep6 + 0xc, 1);
+        memset(buf, 'u', 500);
+        vh_trb_ctrl(trb, xbuf, 500, 1, BIT(2) | BIT(3));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 12, 1,
+                    BIT(10) | BIT(3));
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, buf, 500, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1)); /* SHORT */
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
