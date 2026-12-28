@@ -4613,6 +4613,91 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
     }
 
+    /* EP0 chained extra TRB, exact-fill data stage (mainline
+     * ep0.c __dwc3_ep0_do_control_data): unaligned OUT is
+     * data CHN|ISP + bounce extra maxpacket-rem IOC|LST|ISP;
+     * aligned zero-flag OUT is data CHN|ISP + maxpacket
+     * extra.  Exactly the request length must XferComplete
+     * SHORT|IOC|LST with the extra left HWO for
+     * complete_data's manual clear, or the guest never
+     * leaves the data phase.  A chained terminal that is
+     * not that shape events nothing (negative). */
+    {
+        uint32_t zero = 0;
+
+        memset(buf, 'c', 50);
+        vh_trb_ctrl(trb, xbuf, 50, 5, BIT(2) | BIT(10));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 14, 5,
+                    BIT(11) | BIT(1) | BIT(10)); /* IOC|LST|ISP */
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, buf, 50, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==,
+                         BIT(1) | BIT(2) | BIT(3));
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        g_assert_cmpuint(readb(xbuf + 49), ==, 'c');
+        /* Extra untouched pending the guest manual clear. */
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 24) & 0xffffff, ==, 14);
+        writel(trb + 28, readl(trb + 28) & ~BIT(0));
+        /* Status IN then a fresh SETUP: no stale extra
+         * completion ahead of either. */
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+
+        /* Aligned zero-flag OUT: 64 + 64 extra. */
+        memset(buf, 'd', 64);
+        vh_trb_ctrl(trb, xbuf, 64, 5, BIT(2) | BIT(10));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 64, 5,
+                    BIT(11) | BIT(1) | BIT(10));
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, buf, 64, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==,
+                         BIT(1) | BIT(2) | BIT(3));
+        g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 24) & 0xffffff, ==, 64);
+        writel(trb + 28, readl(trb + 28) & ~BIT(0));
+
+        /* Negative: terminal still CHN is not the extra;
+         * exact fill events nothing, next packet lands in
+         * the terminal TRB. */
+        vh_trb_ctrl(trb, xbuf, 8, 5, BIT(2) | BIT(10));
+        vh_trb_ctrl(trb + 16, xbuf + 0x400, 8, 5,
+                    BIT(2) | BIT(11) | BIT(10));
+        writel(trb + 32 + 12, 0);
+        vh_start(trb, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"abcdefgh",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"ijklmnop",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x6c6b6a69U);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);

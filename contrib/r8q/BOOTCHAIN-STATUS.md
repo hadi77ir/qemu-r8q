@@ -5047,3 +5047,35 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     candidate: chained extra TRB (alignment/ZLP) left
     HWO on supersede/early-status vs complete_data's
     manual clear, and delayed_status supersede.
+162. EP0 chained extra TRB completes on exact-fill data stage.
+    Audit stage161 candidate vs mainline ep0.c (v6.12.54):
+    __dwc3_ep0_do_control_data prepares unaligned OUT as
+    data CHN|ISP + bounce extra maxpacket-rem and aligned
+    zero-flag as data CHN|ISP + maxpacket extra, both
+    terminal CONTROL_DATA IOC|LST|ISP, no CSP;
+    dwc3_ep0_complete_data clears the extra HWO by hand
+    (ep0_bounced / aligned-zero).  Proven defect: a data
+    stage of exactly the request length filled the chained
+    TRB (no IOC, packet not short against it) and model
+    evented nothing, leaving the guest in the data phase,
+    status NRDY ignored, extra live for a later SETUP to
+    retire as a second completion.  Fix: recognise the
+    extra by shape (HWO, !CHN, IOC, CONTROL_DATA) on
+    exact fill, XferComplete SHORT|IOC|LST, extra
+    HWO/remaining untouched for the guest clear, endpoint
+    deactivated (no EP0 ring).  Supersede/early-status
+    chained extra: complete_data SETUP_PENDING returns
+    before its manual clear, so HWO left there is guest
+    state, not walked into.  qtest dwc3-virtual-host:
+    50+14 and 64+64 exact fill complete + extra pending +
+    status/SETUP clean, CHN-terminal negative no event
+    then terminal receives; dwc3-gadget-core too, full
+    r8q-test 47/47 PASS local (compile_commands compile +
+    relink, no ninja on PATH; local VM has no CPUs 10-11),
+    test_usb_peer.py 5 OK.  Container probes 2026-12-28
+    08:55+09:24 Tehran: banner timeout exit255; container
+    build/run238 still owed, return order stage148
+    unchanged.  Next audit candidate: delayed_status
+    supersede (SETUP while delayed status pending vs
+    stall_and_restart clearing it), and ep0 STALL
+    SETSTALL/CLEAR_STALL recovery on SETUP.

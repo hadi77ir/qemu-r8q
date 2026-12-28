@@ -6347,6 +6347,55 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
         } else {
             e->chain_bytes = 0;
         }
+        if (ep < 2 && done >= len && take == cap && cap &&
+            (trb.ctrl & DWC3_TRB_CHN) &&
+            DWC3_TRB_TYPE(trb.ctrl) ==
+                DWC3_TRBCTL_CONTROL_DATA && e->trb_addr) {
+            /*
+             * EP0 chained extra TRB (mainline ep0.c
+             * __dwc3_ep0_do_control_data): an unaligned OUT
+             * request is data TRB CHN|ISP plus a bounce extra
+             * of maxpacket - rem, and an aligned zero-flag
+             * request is data CHN|ISP plus a maxpacket extra,
+             * both terminal CONTROL_DATA IOC|LST|ISP, no CSP.
+             * A host data stage of exactly the request length
+             * fills the data TRB and ends the transfer short
+             * of the descriptor: hardware XferCompletes and
+             * leaves the extra pending HWO for
+             * dwc3_ep0_complete_data to clear by hand (its
+             * ep0_bounced / aligned-zero branch).  The model
+             * evented nothing (the chained TRB has no IOC and
+             * the packet is not short against it), so the
+             * guest never left the data phase, its status
+             * stage was ignored as NRDY-before-complete, and
+             * the extra stayed live for a later SETUP to
+             * retire as a second completion.  Recognise the
+             * extra by shape, complete SHORT with its IOC/LST
+             * status, leave its HWO/remaining untouched for
+             * the guest clear, and deactivate: EP0 has no
+             * ring to advance into.
+             */
+            uint32_t raw[4];
+            uint32_t ctrl;
+
+            sm8250_dwc3_dma_rw(e->trb_addr, raw, sizeof(raw),
+                               false);
+            ctrl = le32_to_cpu(raw[3]);
+            if ((ctrl & DWC3_TRB_HWO) &&
+                !(ctrl & DWC3_TRB_CHN) &&
+                (ctrl & DWC3_TRB_IOC) &&
+                DWC3_TRB_TYPE(ctrl) ==
+                    DWC3_TRBCTL_CONTROL_DATA) {
+                event = true;
+                event_status |= DWC3_DEPEVT_STATUS_SHORT |
+                    sm8250_dwc3_vh_event_status(ctrl);
+                e->active = 0;
+                e->trb_off = 0;
+                e->chain_bytes = 0;
+                s->ep_active &= ~BIT(ep);
+                break;
+            }
+        }
         if (done >= len && take == cap && ep >= 2 &&
             (trb.ctrl & DWC3_TRB_CHN) &&
             (trb.ctrl & DWC3_TRB_CSP)) {
