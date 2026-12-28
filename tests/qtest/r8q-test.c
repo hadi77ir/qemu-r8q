@@ -3447,7 +3447,7 @@ static void test_dwc3_virtual_host(void)
     ev = vh_expect_event();
     g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
     g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
-    g_assert_cmpuint((ev >> 12) & 0xf, ==, 1); /* CONTROL_DATA */
+    g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* CONTROL_SETUP */
     /* DEPSTARTCFG (USBRESET/CONNDONE config restart) must not
      * drop the held SETUP packet (run221 deadlock). */
     writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG ep0 */
@@ -3919,7 +3919,7 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(status, ==, 6); /* SETUP held, not NAK */
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 1); /* CTRL_DATA */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* CTRL_SETUP */
         vh_trb(trb, xbuf, 8, 2);
         vh_start(trb, 0);
         ev = vh_expect_event();
@@ -4109,6 +4109,79 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
         g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(2)); /* IOC */
         g_assert_cmpuint(readl(xbuf + 0x400), ==, 0x21636f69U);
+    }
+
+    /* SETUP superseding an active ep0/ep1 data/status TRB
+     * (host aborts the control transfer): the packet is
+     * held, the old TRB retires untouched with
+     * trbsts=SETUP_PENDING (2 << 28 in the size word), and
+     * XferNotReady(CONTROL_SETUP=0) makes the guest queue
+     * a fresh SETUP TRB, which drains it.  Negative: a
+     * queued CONTROL_SETUP TRB still takes it directly. */
+    {
+        uint32_t want = cpu_to_le32(64);
+
+        /* ep0 CONTROL_DATA OUT (control-write data stage). */
+        for (i = 0; i < 64; i++) {
+            writeb(xbuf + i, 0x5a);
+        }
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA */
+        vh_start(trb, 0);
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* SETUP */
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmphex(readl(trb + 8), ==, (2U << 28) | 64);
+        g_assert_cmpuint(readb(xbuf), ==, 0x5a); /* untouched */
+        vh_trb(trb, xbuf, 8, 2); /* CONTROL_SETUP */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+        g_assert_cmphex(readl(trb + 8), ==, 0); /* trbsts OK */
+
+        /* ep1 CONTROL_DATA IN: no stale descriptor after. */
+        vh_trb(trb, xbuf, 18, 5); /* CONTROL_DATA */
+        vh_start(trb, 1);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0);
+        g_assert_cmphex(readl(trb + 8), ==, (2U << 28) | 18);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, not stale IN */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+
+        /* ep1 CONTROL_STATUS2 IN, size 0. */
+        vh_trb(trb, xbuf, 0, 3);
+        vh_start(trb, 1);
+        status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0);
+        g_assert_cmphex(readl(trb + 8), ==, 2U << 28);
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
+
+        /* Negative: SETUP TRB queued, packet lands, no NRDY. */
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* Complete */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
     /* Detach: DISCONNECT event, link back to SS.Disabled. */

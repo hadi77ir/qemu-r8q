@@ -4870,3 +4870,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     Next audit candidate: SETUP superseding an active
     ep0 data/status TRB (SETUP_PENDING TRB status,
     dwc3_ep0_xfer_complete/setup_packet_pending).
+157. SETUP supersedes active ep0 data/status TRB; NRDY phase fixed.
+    Audit stage156 candidate vs mainline core.h/ep0.c:
+    DEPEVT_STATUS_CONTROL_SETUP 0, DATA 1, STATUS 2;
+    TRBCTL_CONTROL_SETUP 2, STATUS2 3, STATUS3 4, DATA 5;
+    TRB size word length[23:0], trbsts[31:28],
+    TRBSTS_SETUP_PENDING 2.  Model landed a superseding
+    SETUP in the active CONTROL_DATA buffer (guest gives
+    it back as data, waits for an abandoned status stage)
+    or status TRB, served stale ep1 data IN after it, and
+    stage156 held-SETUP NRDY named CONTROL_DATA, which
+    ep0.c reads as waiting-for-XferComplete.  Fix: SETUP
+    retires any ep0/ep1 data/status TRB untouched (HWO
+    clear, remaining kept, trbsts=SETUP_PENDING), holds
+    the packet, raises NRDY(CONTROL_SETUP); ep0.c
+    stall-and-restarts if awaiting XferComplete and
+    queues the SETUP TRB directly if awaiting NotReady,
+    either START drains it.  Queued CONTROL_SETUP TRB
+    still takes the packet directly (negative).  Exact
+    HW XferComplete-vs-NRDY sequence unconfirmed live;
+    NRDY(SETUP) is the path ep0.c handles in both states,
+    verify on container return.  qtest dwc3-virtual-host:
+    supersede ep0 data OUT / ep1 data IN (stale IN then
+    NAKs) / ep1 status2 IN, buffer untouched, drain on
+    SETUP TRB, direct negative; dwc3-gadget-core too,
+    both PASS local, test_usb_peer.py 5 OK.  Container
+    probes 2026-12-28 07:41+07:52 Tehran: banner timeout
+    exit255 x2; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    data-stage token before its TRB (NRDY CONTROL_DATA
+    on ep0/ep1, held/NAK dedupe) after SETUP inspect.

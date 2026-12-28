@@ -5643,8 +5643,14 @@ enum {
 #define DWC3_DEPEVT_STATUS_SHORT BIT(1)
 #define DWC3_DEPEVT_STATUS_IOC   BIT(2)
 #define DWC3_DEPEVT_STATUS_LST   BIT(3)
+#define DWC3_DEPEVT_STATUS_CONTROL_SETUP 0
 #define DWC3_DEPEVT_STATUS_CONTROL_DATA 1
 #define DWC3_DEPEVT_STATUS_CONTROL_STATUS 2
+/* TRB size word: length [23:0], trbsts [31:28] (core.h
+ * struct dwc3_trb); SETUP_PENDING marks a TRB the core
+ * ignored because a SETUP packet superseded it. */
+#define DWC3_TRBSTS_SETUP_PENDING (2U << 28)
+#define DWC3_TRBCTL_CONTROL_SETUP 2
 /* TRB ctrl bits/types (mainline core.h). */
 #define DWC3_TRB_HWO  BIT(0)
 #define DWC3_TRB_LST  BIT(1)
@@ -6037,6 +6043,48 @@ static bool sm8250_dwc3_vh_pend(Sm8250Dwc3State *s, unsigned ep,
     return true;
 }
 
+/*
+ * Retire an ep0/ep1 data/status TRB superseded by a SETUP
+ * packet: buffer untouched, HWO cleared, remaining bytes
+ * kept, trbsts=SETUP_PENDING (core.h DWC3_TRBSTS_*; the
+ * core ignores the TRB and reports setup-pending, then the
+ * guest starts a fresh SETUP TRB).  Returns true when a
+ * CONTROL_SETUP TRB is queued on ep0 and may take the
+ * packet directly.
+ */
+static bool sm8250_dwc3_vh_setup_supersede(Sm8250Dwc3State *s)
+{
+    bool setup_trb = false;
+    unsigned ep;
+
+    for (ep = 0; ep <= 1; ep++) {
+        Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
+        Sm8250Dwc3Trb trb;
+        uint32_t remaining, raw[2];
+
+        if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
+            continue;
+        }
+        if (ep == 0 &&
+            DWC3_TRB_TYPE(trb.ctrl) == DWC3_TRBCTL_CONTROL_SETUP) {
+            setup_trb = true;
+            continue;
+        }
+        remaining = trb.size > e->trb_off ?
+                    trb.size - e->trb_off : 0;
+        raw[0] = cpu_to_le32(remaining |
+                             DWC3_TRBSTS_SETUP_PENDING);
+        raw[1] = cpu_to_le32(trb.ctrl & ~DWC3_TRB_HWO);
+        sm8250_dwc3_dma_rw(e->trb_addr + 8, raw, sizeof(raw),
+                           true);
+        e->active = 0;
+        e->trb_off = 0;
+        e->chain_bytes = 0;
+        s->ep_active &= ~BIT(ep);
+    }
+    return setup_trb;
+}
+
 static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
                                           unsigned ep,
                                           const uint8_t *data,
@@ -6058,6 +6106,30 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
          * overwrite the held packet or land in the status TRB. */
         return VH_NAK;
     }
+    if (setup && ep == 0 &&
+        !sm8250_dwc3_vh_setup_supersede(s)) {
+        /*
+         * SETUP superseding an active ep0/ep1 data or
+         * status TRB (or none queued): the packet must not
+         * land in the data/status buffer, where the guest
+         * would give it back as transfer data and wait for
+         * a status stage the host has abandoned.  Hold it
+         * and raise XferNotReady(CONTROL_SETUP): dwc3
+         * ep0.c stall-and-restarts when it awaited
+         * XferComplete, and queues the SETUP TRB directly
+         * when it awaited a NotReady; either START drains
+         * the held packet.  (Stage156 named this phase
+         * CONTROL_DATA=1; core.h CONTROL_SETUP is 0, and
+         * DATA is read as "waiting for XferComplete".)
+         */
+        if (!sm8250_dwc3_vh_pend(s, ep, data, len, true)) {
+            return VH_OVERFLOW;
+        }
+        sm8250_dwc3_vh_push_ep_event(
+            s, ep, DWC3_DEPEVT_XFERNOTREADY,
+            DWC3_DEPEVT_STATUS_CONTROL_SETUP);
+        return VH_QUEUED;
+    }
     if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
         if (!setup && !len && ep == 0) {
             /* Status stage arrived before its TRB: the guest
@@ -6075,7 +6147,7 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
         if (setup) {
             sm8250_dwc3_vh_push_ep_event(
                 s, ep, DWC3_DEPEVT_XFERNOTREADY,
-                DWC3_DEPEVT_STATUS_CONTROL_DATA);
+                DWC3_DEPEVT_STATUS_CONTROL_SETUP);
         }
         return VH_QUEUED;
     }
