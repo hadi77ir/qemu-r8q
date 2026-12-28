@@ -5012,3 +5012,38 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     has no case in mainline dwc3_ep0_xfernotready, vs
     XferComplete(SETUP_PENDING) + NRDY(STATUS) stall-
     and-restart path; verify guest flavour on return.
+161. SETUP supersede completes SETUP_PENDING, NRDY(STATUS).
+    Audit stage160 candidate vs mainline ep0.c: proven
+    defect.  dwc3_ep0_xfernotready has only DATA/STATUS
+    cases, so model NRDY(CONTROL_SETUP) was ignored; and
+    the superseded TRB retired silently, so the guest
+    stayed BUSY awaiting XferComplete and the held SETUP
+    never drained.  ep0.c complete_data keys on
+    trbsts=SETUP_PENDING (giveback -ECONNRESET,
+    ep0_next_event=NRDY_STATUS), complete_status
+    out_starts; the databook sequence then queues a
+    CONTROL_STATUS TRB that completes right away before
+    returning to SETUP phase.  Fix: every superseded
+    data/status TRB retires SETUP_PENDING with
+    XferComplete (SHORT if remaining, IOC/LST from TRB);
+    NRDY(CONTROL_STATUS) on the status endpoint after a
+    data retire, on ep1 with no TRB queued (two-stage
+    status IN; other states ignore/accept), none after a
+    status retire or direct SETUP landing; a data/status
+    TRB STARTed while a SETUP is held (late gadget queue
+    or the NRDY status TRB) retires SETUP_PENDING at
+    once, data re-raising NRDY(STATUS).  No NRDY(SETUP)
+    remains.  Exact HW event flavour unconfirmed live;
+    guest-visible order is ep0.c-backed.  qtest
+    dwc3-virtual-host: ep0/ep1 data supersede complete+
+    NRDY+status-TRB retire+drain, status supersede
+    complete-only, late data/status START retire, direct
+    negative; dwc3-gadget-core too, both PASS local
+    (compile_commands compile + relink, no ninja on
+    PATH; local VM has no CPUs 10-11), test_usb_peer.py
+    5 OK.  Container probe 2026-12-28 08:53 Tehran:
+    banner timeout exit255; container build/run238 still
+    owed, return order stage148 unchanged.  Next audit
+    candidate: chained extra TRB (alignment/ZLP) left
+    HWO on supersede/early-status vs complete_data's
+    manual clear, and delayed_status supersede.

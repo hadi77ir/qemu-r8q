@@ -3440,14 +3440,17 @@ static void test_dwc3_virtual_host(void)
     g_assert_cmpuint(len, ==, 16);
     vh_expect_event();
 
-    /* SETUP with no TRB queued: held + XferNotReady, delivered
-     * when the guest queues the setup TRB. */
+    /* SETUP with no TRB queued: held + NRDY(CONTROL_STATUS)
+     * on ep1 (mainline dwc3_ep0_xfernotready has no
+     * CONTROL_SETUP case; two-stage status is IN and other
+     * guest states ignore it), delivered when the guest
+     * queues the setup TRB. */
     status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
     g_assert_cmpuint(status, ==, 6); /* QUEUED */
     ev = vh_expect_event();
-    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+    g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
     g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* XferNotReady */
-    g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* CONTROL_SETUP */
+    g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* CONTROL_STATUS */
     /* DEPSTARTCFG (USBRESET/CONNDONE config restart) must not
      * drop the held SETUP packet (run221 deadlock). */
     writel(DWC3_BASE + 0xc800 + 0xc, 9); /* DEPSTARTCFG ep0 */
@@ -3918,8 +3921,9 @@ static void test_dwc3_virtual_host(void)
         status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
         g_assert_cmpuint(status, ==, 6); /* SETUP held, not NAK */
         ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
         g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* CTRL_SETUP */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
         vh_trb(trb, xbuf, 8, 2);
         vh_start(trb, 0);
         ev = vh_expect_event();
@@ -4112,11 +4116,17 @@ static void test_dwc3_virtual_host(void)
     }
 
     /* SETUP superseding an active ep0/ep1 data/status TRB
-     * (host aborts the control transfer): the packet is
-     * held, the old TRB retires untouched with
-     * trbsts=SETUP_PENDING (2 << 28 in the size word), and
-     * XferNotReady(CONTROL_SETUP=0) makes the guest queue
-     * a fresh SETUP TRB, which drains it.  Negative: a
+     * (host aborts the control transfer): the old TRB
+     * retires untouched with trbsts=SETUP_PENDING and an
+     * XferComplete (mainline ep0.c complete_data/status
+     * key on trbsts; xfernotready has no CONTROL_SETUP
+     * case, so NRDY(SETUP) was ignored and the guest hung
+     * BUSY).  After a data retire, NRDY(CONTROL_STATUS) on
+     * the status endpoint makes the guest queue a status
+     * TRB, which STARTs straight into a SETUP_PENDING
+     * complete; complete_status then out_starts the SETUP
+     * TRB that drains the held packet.  A superseded
+     * status TRB completes with no NRDY.  Negative: a
      * queued CONTROL_SETUP TRB still takes it directly. */
     {
         uint32_t want = cpu_to_le32(64);
@@ -4131,11 +4141,23 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
         ev = vh_expect_event();
         g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
-        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* SETUP */
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* Complete */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==,
+                         BIT(1) | BIT(2)); /* SHORT|IOC */
         g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
         g_assert_cmphex(readl(trb + 8), ==, (2U << 28) | 64);
         g_assert_cmpuint(readb(xbuf), ==, 0x5a); /* untouched */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
+        /* Status TRB START retires SETUP_PENDING at once. */
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 */
+        vh_start(trb, 1);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmphex(readl(trb + 8), ==, 2U << 28);
         vh_trb(trb, xbuf, 8, 2); /* CONTROL_SETUP */
         vh_start(trb, 0);
         ev = vh_expect_event();
@@ -4149,26 +4171,39 @@ static void test_dwc3_virtual_host(void)
         status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
         g_assert_cmpuint(status, ==, 6);
         ev = vh_expect_event();
-        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3);
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0);
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* Complete */
         g_assert_cmphex(readl(trb + 8), ==, (2U << 28) | 18);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3); /* NRDY */
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
         status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
                         buf, &len);
         g_assert_cmpuint(status, ==, 1); /* NAK, not stale IN */
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 OUT */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmphex(readl(trb + 8), ==, 2U << 28);
         vh_trb(trb, xbuf, 8, 2);
         vh_start(trb, 0);
         vh_expect_event();
         g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
 
-        /* ep1 CONTROL_STATUS2 IN, size 0. */
+        /* ep1 CONTROL_STATUS2 IN, size 0: complete only,
+         * no NRDY (complete_status out_starts directly). */
         vh_trb(trb, xbuf, 0, 3);
         vh_start(trb, 1);
         status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
         g_assert_cmpuint(status, ==, 6);
         ev = vh_expect_event();
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0);
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* Complete */
         g_assert_cmphex(readl(trb + 8), ==, 2U << 28);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
         vh_trb(trb, xbuf, 8, 2);
         vh_start(trb, 0);
         vh_expect_event();
@@ -4308,19 +4343,36 @@ static void test_dwc3_virtual_host(void)
         vh_expect_event();
         g_assert_cmpuint(readb(xbuf + 1), ==, 0x05);
 
-        /* Held SETUP is not drained into a DATA TRB; it
+        /* Held SETUP is not drained into a DATA TRB: a data
+         * TRB STARTed while it is pending (gadget queued
+         * late) retires SETUP_PENDING with XferComplete +
+         * NRDY(STATUS), buffer untouched; the status TRB
+         * then retires the same way, and the held SETUP
          * survives ENDTRANSFER and drains into SETUP. */
         status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
         g_assert_cmpuint(status, ==, 6);
         ev = vh_expect_event();
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* SETUP */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
         for (i = 0; i < 8; i++) {
             writeb(xbuf + i, 0x5a);
         }
-        vh_trb(trb, xbuf, 8, 5); /* CONTROL_DATA, wrong stage */
+        vh_trb(trb, xbuf, 8, 5); /* CONTROL_DATA, late queue */
         vh_start(trb, 0);
-        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1); /* Complete */
+        g_assert_cmphex(readl(trb + 8), ==, (2U << 28) | 8);
         g_assert_cmpuint(readb(xbuf), ==, 0x5a);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 */
+        vh_start(trb, 1);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmphex(readl(trb + 8), ==, 2U << 28);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
         writel(DWC3_BASE + 0xc800 + 0xc, 8); /* ENDTRANSFER */
         vh_trb(trb, xbuf, 8, 2);
         vh_start(trb, 0);
@@ -4422,8 +4474,8 @@ static void test_dwc3_virtual_host(void)
         status = vh_cmd(4, 0, 0, setup_addr, 8, buf, &len);
         g_assert_cmpuint(status, ==, 6); /* SETUP held */
         ev = vh_expect_event();
-        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
-        g_assert_cmpuint((ev >> 12) & 0xf, ==, 0); /* SETUP */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
         vh_trb(trb, xbuf, 8, 2);
         vh_start(trb, 0);
         vh_expect_event();
