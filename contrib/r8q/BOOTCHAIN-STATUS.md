@@ -5404,3 +5404,37 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     short packet plus following packet merging into one
     request when it exactly fills), and held bytes plus
     ZLP across SETSTALL/CLEARSTALL drain order.
+173. Held short bulk packet boundary kept, next NAKs.
+    Audit stage172 candidates: held bytes+ZLP across
+    SETSTALL/CLEARSTALL ruled out as a defect -- the
+    stalled START keeps both held and CLEARSTALL drains
+    through vh_start, bytes first, ZLP completing the
+    next queued request; qtest now pins that order.
+    Proven defect in the other candidate: a held bulk
+    packet ending short of maxpacket ends its transfer,
+    but nothing marked the boundary, so a following
+    packet coalesced into pend and two transfers merged
+    into one request (held 4 + 4 exactly filling an
+    8-byte TRB completed as one 8-byte request instead
+    of completing at 4; pre-fix qtest packet behind
+    held short returned QUEUED 6, not NAK 1).  Fix:
+    pend_setup=4 marks held bytes ending short (judged
+    on the whole packet against the DEPCFG maxpacket
+    capture or labelled speed-bulk fallback, shared
+    helper with alignment-extra recognition); packets
+    behind NAK or drain-first when a TRB is loadable,
+    a re-held remainder keeps the mark, a refused
+    drain restores it, and a ZLP behind held short
+    bytes still holds QUEUED as mark 3, which already
+    encodes that boundary.  qtest dwc3-virtual-host:
+    CLEARSTALL order, held short + NAK + drain
+    remaining 4 + retry in next request, remainder
+    boundary; dwc3-gadget-core too, full r8q-test
+    47/47 PASS local (ninja via qemu-build-venv),
+    test_usb_peer.py 5 OK.  Container probes
+    2026-12-28 ~12:19+12:31 Tehran: banner timeout
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    held control OUT data before its DATA TRB against
+    an early status IN token, and bulk IN exact-
+    multiple zero-flag ZLP termination.

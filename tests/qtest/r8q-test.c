@@ -5343,6 +5343,93 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* Held bytes+ZLP across SETSTALL/CLEARSTALL: the
+     * stalled START keeps both held, CLEARSTALL drains
+     * the bytes first and the ZLP completes the next
+     * queued request, in order (stage172 drain order
+     * holds on the CLEARSTALL entry too). */
+    {
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"12345678",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
+        status = vh_cmd(5, 0x03, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held ZLP */
+        writel(DWC3_BASE + 0xc800 + 6 * 0x10 + 0xc, 4);
+        vh_trb(trb, xbuf, 8, 1);
+        vh_trb(trb + 16, xbuf + 0x400, 8, 1);
+        writel(trb + 32 + 12, 0); /* no third ring request */
+        vh_start(trb, 6); /* stalled: nothing drains */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        writel(DWC3_BASE + 0xc800 + 6 * 0x10 + 0xc, 5);
+        ev = vh_expect_event(); /* bytes, exact fill */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        ev = vh_expect_event(); /* ZLP, next request empty */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 16 + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
+    /* Held short bulk packet boundary: a held packet
+     * ending short of maxpacket ends its transfer, so a
+     * following packet must not coalesce into pend and
+     * merge two transfers into one request (held 4 + 4
+     * exactly filling an 8-byte TRB completed as one
+     * 8-byte request).  It NAKs until the held transfer
+     * drains, then lands in the next request; a re-held
+     * remainder keeps the boundary behind it. */
+    {
+        static const uint8_t data4[4] = { 0xe1, 0xe2, 0xe3, 0xe4 };
+
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcd",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held short */
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind short */
+        vh_trb(trb, xbuf, 8, 1);
+        writel(trb + 16 + 12, 0); /* no next ring request */
+        vh_start(trb, 6); /* drains the short transfer */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readl(xbuf), ==, 0x64636261U);
+        /* Retry lands in the next request, not merged. */
+        vh_trb(trb, xbuf + 0x400, 8, 1);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readb(xbuf + 0x400), ==, 0xe1);
+
+        /* Remainder: held short-ending packet outruns the
+         * first TRB; the boundary stays behind the
+         * re-held remainder. */
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcdefghijkl",
+                        12, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
+        vh_trb(trb, xbuf, 8, 1);
+        writel(trb + 16 + 12, 0);
+        vh_start(trb, 6); /* 8 drain, 4 re-held */
+        ev = vh_expect_event();
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind remainder */
+        vh_trb(trb, xbuf, 8, 1);
+        writel(trb + 16 + 12, 0);
+        vh_start(trb, 6); /* remainder drains short */
+        ev = vh_expect_event();
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readl(xbuf), ==, 0x6c6b6a69U);
+        vh_trb(trb, xbuf + 0x400, 8, 1);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 0x400), ==, 0xe1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
