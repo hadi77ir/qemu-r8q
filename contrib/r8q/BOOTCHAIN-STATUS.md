@@ -4562,3 +4562,27 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     adb/camera/voice unchanged (no adb iface in
     mtp,conn_gadget, ril client absent).  Push proxy
     down, ahead 6.
+145. Runs233-237 TRB PAR, is_devspec, descriptor fetched.
+    Run233 trb ep0 addr=0xefffa00000000000: model composed
+    TRB addr par0|par1<<32, guest puts high in PAR0 low in
+    PAR1.  Fix b6bc1ad11f, qtest vh_start same swap fixed.
+    Run234 SETUP delivered status=0 into queued TRB
+    ctrl=0xc23, events consumed, no data stage, pullup
+    off t222.3.  Both event classes had bit0 inverted:
+    is_devspec device=1 endpoint=0, type bits11:8.  Fix
+    95ee138789, qtest expectations fixed, pushed.
+    Runs235/236 sysmon panic (wall1462/748).  Run237
+    boot_completed, pullup wall1503 t214.2, device
+    descriptor fetched: EP1 CONTROL_DATA TRB size0x12,
+    then SET_ADDRESS stalled, pullup off t218.3 "timed
+    out waiting for SETUP phase".  Status stage zero-len
+    OUT arrived before its TRB, model held it silently;
+    guest queues status TRB only on XferNotReady
+    CONTROL_STATUS.  Fix 346bc403e3 pend_setup=2 + NRDY.
+    Run238 launched with fix; container link lost during
+    boot (proxy broken pipe), outcome unread, run
+    continues container-side.  Next: read run238 usb log
+    (enumeration JSON/adb truth), then Augustus path:
+    stock Settings developer OEM-unlock toggle, observe
+    persistent/param/TZ state diff, replicate in emulator,
+    unsigned vbmeta GSI.  Push ahead 1 (346bc403e3).
