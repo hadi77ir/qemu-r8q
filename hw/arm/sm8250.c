@@ -5545,10 +5545,13 @@ typedef struct Sm8250Dwc3VhEp {
     uint16_t maxpacket;
     uint8_t active;
     uint8_t stalled;
-    /* Held zero-length token: 1 = SETUP (ep0), 2 = status
+    /* Held-token/boundary mark: 1 = SETUP (ep0), 2 = status
      * stage (ep0/ep1) or bulk ZLP (ep >= 2, pend_len 0),
      * 3 = bulk ZLP behind held bytes (ep >= 2), 4 = held
-     * bulk bytes ending in a short packet (ep >= 2). */
+     * bulk bytes ending in a short packet (ep >= 2), 5 =
+     * held ep0 remainder beyond a completed CONTROL_DATA
+     * TRB (excess past the guest request, not data awaiting
+     * its TRB). */
     uint8_t pend_setup;
     uint8_t pend[DWC3_VH_PEND_SIZE];
 } Sm8250Dwc3VhEp;
@@ -6222,8 +6225,17 @@ static void sm8250_dwc3_vh_early_status(Sm8250Dwc3State *s,
     Sm8250Dwc3Trb trb;
     uint32_t remaining, status;
 
-    if (!e->pend_setup) {
-        e->pend_len = 0; /* held data of the abandoned stage */
+    if (!e->pend_setup || e->pend_setup == 5) {
+        /* Held data of the abandoned stage, or excess
+         * remainder (5) past a completed DATA TRB: moving
+         * to status ends the data stage either way, and
+         * left held the excess leaked into the next
+         * transfer's DATA TRB.  Held SETUP/status (1/2)
+         * is not this stage's to drop. */
+        e->pend_len = 0;
+        if (e->pend_setup == 5) {
+            e->pend_setup = 0;
+        }
     }
     if (!sm8250_dwc3_vh_trb_load(s, ep, &trb) ||
         DWC3_TRB_TYPE(trb.ctrl) != DWC3_TRBCTL_CONTROL_DATA) {
@@ -6320,17 +6332,35 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
             return held_status;
         }
     }
-    if (ep == 0 && e->pend_setup) {
+    if (ep == 0 && e->pend_setup &&
+        !(setup && e->pend_setup == 5)) {
         /* Held SETUP (1) or status stage (2) owns EP0 until the
          * guest queues its TRB and START_TRANSFER drains it.
          * A following SETUP must NAK (peer retries), never
          * overwrite the held packet or land in the status TRB.
          * A status retry still retires a data TRB the guest
          * queued after the first token, without repeating
-         * XferNotReady(STATUS). */
+         * XferNotReady(STATUS).  Excess remainder (5) owns
+         * no stage: data behind it NAKs, but a superseding
+         * SETUP falls through and clears it, as it clears
+         * held data awaiting its TRB. */
         if (e->pend_setup == 2 && !setup && !len) {
             sm8250_dwc3_vh_early_status(s, ep);
         }
+        return VH_NAK;
+    }
+    if (ep == 0 && !setup && len &&
+        s->vh_ep[1].pend_setup == 2) {
+        /* Data OUT behind a held status IN token: the host
+         * has already moved to the status stage and the
+         * guest was told so (NRDY(STATUS) on ep1), so this
+         * packet owns no stage.  Held QUEUED, the status
+         * retry dropped it in early_status, or it leaked
+         * into the next transfer's DATA TRB when the status
+         * TRB was queued first.  NAK, mirror of data behind
+         * a held status OUT stage above; the peer retries
+         * after status, and a superseding SETUP is
+         * unaffected. */
         return VH_NAK;
     }
     if (setup && ep == 0) {
@@ -6374,8 +6404,13 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
          * TRB on START, ahead of the host's real data.
          * Held ep1 status is cleared by the SETUP dispatch;
          * held ep1 bytes cannot arrive on the wire (IN
-         * endpoint) but a snapshot could carry them. */
+         * endpoint) but a snapshot could carry them.  Excess
+         * remainder (5) likewise dies with its mark, or the
+         * mark alone NAKed every following packet. */
         e->pend_len = 0;
+        if (e->pend_setup == 5) {
+            e->pend_setup = 0;
+        }
         s->vh_ep[1].pend_len = 0;
     }
     if (!sm8250_dwc3_vh_trb_load(s, ep, &trb)) {
@@ -6621,12 +6656,27 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
                                      event_status);
     }
     if (done < len) {
-        /* Packet outran the TRB chain; hold the remainder. */
-        return sm8250_dwc3_vh_pend(s, ep, data + done, len - done,
-                                   false,
-                                   sm8250_dwc3_vh_short_end(s, ep,
-                                                            len)) ?
-               VH_QUEUED : VH_OVERFLOW;
+        /* Packet outran the TRB chain; hold the remainder.
+         * On ep0 the DATA TRB already completed, so this is
+         * excess past the guest request, not data awaiting
+         * its TRB: unmarked it blocked NRDY(STATUS) behind
+         * the held-data guard in deliver_in, and the guest
+         * queues no second DATA TRB (complete_data awaits
+         * NRDY_STATUS), so enumeration deadlocked on the
+         * status retry.  pend_setup=5 marks it; status,
+         * a superseding SETUP and ENDTRANSFER drop it, a
+         * further DATA START before status still drains it
+         * in order. */
+        if (!sm8250_dwc3_vh_pend(s, ep, data + done, len - done,
+                                 false,
+                                 sm8250_dwc3_vh_short_end(s, ep,
+                                                          len))) {
+            return VH_OVERFLOW;
+        }
+        if (ep == 0) {
+            e->pend_setup = 5;
+        }
+        return VH_QUEUED;
     }
     return VH_OK;
 }
@@ -6741,6 +6791,14 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
         uint32_t cap = trb.size > e->trb_off ?
                        trb.size - e->trb_off : 0;
 
+        if (ep == 1 && s->vh_ep[0].pend_setup == 5) {
+            /* Status TRB queued without NRDY first: excess
+             * remainder (5) dies at status exactly as in
+             * early_status, or it leaked into the next
+             * transfer's DATA TRB. */
+            s->vh_ep[0].pend_len = 0;
+            s->vh_ep[0].pend_setup = 0;
+        }
         sm8250_dwc3_vh_trb_complete(s, ep, &trb, cap);
         if (trb.ctrl & DWC3_TRB_IOC) {
             sm8250_dwc3_vh_push_ep_event(
@@ -6911,6 +6969,8 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
             (e->pend_setup == 2 &&
              type != DWC3_TRBCTL_CONTROL_STATUS2 &&
              type != DWC3_TRBCTL_CONTROL_STATUS3) ||
+            (e->pend_setup == 5 &&
+             type != DWC3_TRBCTL_CONTROL_DATA) ||
             (!e->pend_setup &&
              type != DWC3_TRBCTL_CONTROL_DATA)) {
             return;
@@ -6921,6 +6981,7 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
         bool setup = e->pend_setup == 1;
         bool zlp_behind = e->pend_setup == 3;
         bool short_end = e->pend_setup == 4;
+        bool excess = e->pend_setup == 5;
         uint8_t *tmp;
         uint8_t status;
 
@@ -6957,7 +7018,8 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
             /* len 0 here entered the drain on pend_setup=2. */
             e->pend_setup = setup ? 1 :
                             zlp_behind ? 3 :
-                            short_end ? 4 : (len ? 0 : 2);
+                            short_end ? 4 :
+                            excess ? 5 : (len ? 0 : 2);
         } else if (zlp_behind && status == VH_OK) {
             /* Bytes drained (short or exact): the ZLP behind
              * them is the next transfer, completing the next
@@ -7336,8 +7398,12 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
          * they would drain as OUT data into its next
          * CONTROL_DATA TRB. */
         s->vh_ep[1].pend_len = 0;
-        if (s->vh_ep[0].pend_setup == 2) {
+        if (s->vh_ep[0].pend_setup == 2 ||
+            s->vh_ep[0].pend_setup == 5) {
+            /* Held status (2) or excess remainder (5): both
+             * belong to the previous configuration. */
             s->vh_ep[0].pend_setup = 0;
+            s->vh_ep[0].pend_len = 0;
         } else if (!s->vh_ep[0].pend_setup) {
             s->vh_ep[0].pend_len = 0;
         }
@@ -7419,6 +7485,13 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
              * must not drain it).  Bulk held OUT above stays
              * held for the next START, as before. */
             s->vh_ep[ep].pend_len = 0;
+        }
+        if (ep == 0 && s->vh_ep[ep].pend_setup == 5) {
+            /* Excess remainder likewise belongs to the ended
+             * transfer; left held it drained into the next
+             * DATA TRB or NAKed packets behind its mark. */
+            s->vh_ep[ep].pend_len = 0;
+            s->vh_ep[ep].pend_setup = 0;
         }
         if (ep == 1) {
             /* Snapshot-only held ep1 bytes, as DEPSTARTCFG. */

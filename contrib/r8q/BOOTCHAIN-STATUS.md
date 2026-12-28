@@ -5491,3 +5491,41 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     behind it against the status retry, and held ep0
     remainder beyond a completed DATA TRB against
     status IN.
+176. Data behind held status IN NAKs; excess remainder
+    marked, status proceeds.
+    Audit stage175 candidates: both proven defects.
+    (1) Status IN token held first (NRDY(STATUS) raised),
+    then data OUT: held QUEUED, the status retry dropped
+    it in early_status, or it leaked into the next
+    transfer's DATA TRB when the status TRB was queued
+    first.  Fix: data OUT behind a held status IN token
+    NAKs, mirror of data behind a held status OUT stage;
+    the same data after status completes still holds and
+    drains in order.  (2) Held ep0 remainder beyond a
+    completed DATA TRB against status IN: unmarked, it
+    blocked NRDY(STATUS) behind the stage175 held-data
+    guard, but the guest queues no second DATA TRB
+    (complete_data awaits NRDY_STATUS), so the status
+    retry deadlocked; left held past status it would
+    leak into the next DATA TRB.  Fix: pend_setup=5
+    marks excess remainder; status (early_status and
+    status-TRB serve), a superseding SETUP (held or
+    direct), ENDTRANSFER and DEPSTARTCFG drop it with
+    its mark, data behind it NAKs, and a further DATA
+    START before status still drains it in order
+    (refused drain restores the mark).  qtest
+    dwc3-virtual-host failed pre-fix twice independently
+    (data behind held status QUEUED 6 not NAK 1; then
+    status behind remainder raised no NRDY, event
+    pending 0) and passes with the fix (NAK/no event,
+    drain after status, NRDY once, no leak into next
+    DATA, SETUP supersede, ENDTRANSFER drop); full
+    r8q-test 47/47 PASS local (ninja via
+    qemu-build-venv), test_usb_peer.py 5 OK.  Container
+    probe 2026-12-28 ~14:09 Tehran: banner timeout
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    excess remainder across SETSTALL/CLEARSTALL and
+    DEPSTARTCFG (handled, only ENDTRANSFER pinned), and
+    data packet behind excess remainder retrying after
+    status.
