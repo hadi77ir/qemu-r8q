@@ -5700,3 +5700,44 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     chain extra is pending, and UPDATETRANSFER ep0/ep1
     while stalled against an excess remainder whose
     drain DATA TRB was ENDTRANSFERed while stalled.
+183. Held-SETUP excess vs ep1 chain extra and stalled
+    UPDATE after ENDTRANSFER pinned.
+    Audit stage182 candidates: ruled out as defects, no
+    model change.  Excess remainder against a held (not
+    direct) SETUP while an ep1 CONTROL_DATA chain extra
+    is pending: with the extra current (first TRB
+    consumed exactly by the IN poll) it retires
+    SETUP_PENDING with its full remainder (60), buffer
+    untouched, NRDY(STATUS) raises on ep0, data behind
+    the held SETUP NAKs, the status TRB START retires
+    SETUP_PENDING and the SETUP TRB drains the held
+    packet with the excess and its mark overwritten,
+    fresh data then holds and drains alone; with the
+    chain unconsumed the first TRB retires SETUP_PENDING
+    (remaining 4, SHORT only) and the extra behind it
+    stays HWO untouched through the status retire and
+    the held-SETUP drain for complete_data's manual
+    clear, no second completion, same excess drop and
+    fresh drain (distinct TRB addresses defensive;
+    mainline reuses one ep0_trb slot).  UPDATETRANSFER
+    on ep0/ep1 while both stalled against an excess
+    remainder whose smaller drain DATA TRB was
+    ENDTRANSFERed while stalled neither resurrects the
+    ended TRB (HWO/remaining/buffer untouched for guest
+    cleanup) nor revives the excess ENDTRANSFER dropped
+    with its ended transfer: tokens STALL, CLEARSTALL
+    on ep1 serves nothing, CLEARSTALL on ep0 drains
+    nothing into the ended TRB, UPDATE after CLEARSTALL
+    still resurrects nothing, and fresh data holds and
+    drains alone.  qtest dwc3-virtual-host pins all
+    three; dwc3-gadget-core too, full r8q-test 47/47
+    PASS local (ninja via qemu-build-venv),
+    test_usb_peer.py 5 OK.  Container probe 2026-12-28
+    ~16:10 Tehran: banner timeout exit255; container
+    build/run238 still owed, return order stage148
+    unchanged, exact stop EP0 enumeration.  Next audit
+    candidate: excess against a held SETUP while an ep0
+    CONTROL_DATA chain extra is pending, and
+    UPDATETRANSFER ep0/ep1 while stalled against an
+    excess remainder whose drain DATA TRB was
+    ENDTRANSFERed via ep1.
