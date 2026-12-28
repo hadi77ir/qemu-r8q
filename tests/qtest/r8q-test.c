@@ -4903,6 +4903,60 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* Held SETUP drain clears stalls set after acceptance:
+     * the SETUP is accepted and held (no SETUP TRB queued),
+     * the guest then stall-and-restarts (SETSTALL ep0/ep1,
+     * out_start) before the drain.  Only an accepted SETUP
+     * clears the control-pipe halt, and this one was
+     * accepted on the wire, so its drain into the restarted
+     * SETUP TRB must clear both stalls and supersede the
+     * held status IN dedupe; otherwise the new transfer's
+     * status stage STALLs and its NRDY is suppressed. */
+    {
+        uint32_t zero = 0;
+
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* SETUP held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* NRDY */
+        /* Old status IN poll re-holds its dedupe token. */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        writel(DWC3_BASE + 0xc800 + 0xc, 4); /* SETSTALL ep0 */
+        writel(DWC3_BASE + 0xc800 + 0x10 + 0xc, 4); /* ep1 */
+        vh_trb(trb, xbuf, 8, 2);
+        vh_start(trb, 0); /* drains the held SETUP */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+        /* ep1 stall and held-status dedupe both cleared:
+         * status IN NAKs with a fresh NRDY, never STALL. */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK + NRDY */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        /* ep0 stall cleared too: status OUT holds + NRDY. */
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* held status */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS OUT */
+        vh_start(trb, 0);
+        vh_expect_event();
+        vh_trb(trb, xbuf, 0, 3); /* CONTROL_STATUS2 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);

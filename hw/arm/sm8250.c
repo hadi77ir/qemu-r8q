@@ -6714,12 +6714,34 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
         uint32_t len = e->pend_len;
         bool setup = e->pend_setup == 1;
         uint8_t *tmp = g_malloc(len);
+        uint8_t status;
 
         memcpy(tmp, e->pend, len);
         e->pend_len = 0;
         e->pend_setup = 0;
-        sm8250_dwc3_vh_deliver_out(s, ep, tmp, len, setup);
+        status = sm8250_dwc3_vh_deliver_out(s, ep, tmp, len,
+                                            setup);
         g_free(tmp);
+        if (setup && (status == VH_OK || status == VH_QUEUED)) {
+            /*
+             * Held SETUP drain is the deferred acceptance
+             * dispatch already cleared stalls for on the
+             * wire -- but the guest may have stall-and-
+             * restarted (SETSTALL ep0/ep1, out_start) after
+             * the packet was held and before this drain,
+             * re-setting both stalls and re-holding the
+             * status IN dedupe.  The drained SETUP is the
+             * accepted packet that restart awaits, so it
+             * clears the control-pipe halt and supersedes
+             * the held status token exactly as a wire SETUP
+             * landing directly does; keeping either left
+             * the new transfer's status stage STALLing with
+             * its XferNotReady suppressed.
+             */
+            s->vh_ep[0].stalled = 0;
+            s->vh_ep[1].stalled = 0;
+            s->vh_ep[1].pend_setup = 0;
+        }
     }
 }
 

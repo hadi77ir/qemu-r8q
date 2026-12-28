@@ -5145,3 +5145,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     via vh_start while ep0/ep1 stalled (accepted-SETUP
     stall clear on drain vs dispatch), and ENDTRANSFER
     on ep1 with held bytes.
+165. Held SETUP drain clears stalls set after acceptance.
+    Audit stage164 candidates: ENDTRANSFER on ep1 with
+    held bytes ruled out as wire-reachable -- ep1 is IN,
+    pend_len there is snapshot-carried only (direct SETUP
+    already clears it); DEPSTARTCFG/ENDTRANSFER ep1
+    pend_len staleness stays a snapshot-only candidate.
+    Proven defect: a SETUP accepted and held (no SETUP
+    TRB queued) cleared stalls at dispatch, but a guest
+    stall-and-restart (SETSTALL ep0/ep1, out_start)
+    before the drain re-set both stalls and re-held the
+    status IN dedupe, and vh_start drain cleared neither
+    -- the new transfer's status IN STALLed (pre-fix
+    qtest status 2 vs NAK 1) with NRDY suppressed.  Fix:
+    drain of a held SETUP that lands/re-queues clears
+    ep0/ep1 stalls and held ep1 status, mirroring wire
+    acceptance; the drained packet is the one the restart
+    awaits.  qtest dwc3-virtual-host: held SETUP +
+    re-held status + SETSTALL ep0/ep1 + out_start drain +
+    status IN NAK/fresh NRDY + status OUT held/NRDY +
+    both status stages complete; dwc3-gadget-core too,
+    full r8q-test 47/47 PASS local (compile_commands
+    compile + relink, no ninja on PATH; local VM has no
+    CPUs 10-11), test_usb_peer.py 5 OK.  Container probes
+    2026-12-28 09:56+10:00 Tehran: banner/proxy failure
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    held data/status drain via vh_start while stalled
+    (pend cleared before deliver_out returns STALL, held
+    packet silently dropped), and DEPSTARTCFG/
+    ENDTRANSFER ep1 pend_len snapshot staleness.
