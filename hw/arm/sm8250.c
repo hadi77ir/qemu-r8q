@@ -6088,6 +6088,49 @@ static bool sm8250_dwc3_vh_setup_supersede(Sm8250Dwc3State *s)
     return setup_trb;
 }
 
+/*
+ * Early status token against an active opposite-direction
+ * CONTROL_DATA TRB (host ends the data stage before the TRB
+ * is exhausted): retire the data TRB first, remaining bytes
+ * kept, and only then let the caller raise
+ * XferNotReady(CONTROL_STATUS).  Mainline ep0.c ignores
+ * NRDY(STATUS) unless ep0_next_event is NRDY_STATUS, which
+ * dwc3_ep0_complete_data sets on the data XferComplete (and
+ * inspect_setup sets for two-stage transfers); NRDY alone
+ * left the data TRB live to serve stale bytes and, on ep0,
+ * the held status then NAKed the next SETUP forever.
+ * A chained alignment/zero extra TRB is not walked into:
+ * complete_data clears its HWO itself.
+ */
+static void sm8250_dwc3_vh_early_status(Sm8250Dwc3State *s,
+                                        unsigned status_ep)
+{
+    unsigned ep = status_ep ^ 1;
+    Sm8250Dwc3VhEp *e = &s->vh_ep[ep];
+    Sm8250Dwc3Trb trb;
+    uint32_t remaining, status;
+
+    if (!e->pend_setup) {
+        e->pend_len = 0; /* held data of the abandoned stage */
+    }
+    if (!sm8250_dwc3_vh_trb_load(s, ep, &trb) ||
+        DWC3_TRB_TYPE(trb.ctrl) != DWC3_TRBCTL_CONTROL_DATA) {
+        return;
+    }
+    remaining = trb.size > e->trb_off ? trb.size - e->trb_off : 0;
+    status = sm8250_dwc3_vh_event_status(trb.ctrl);
+    if (remaining) {
+        status |= DWC3_DEPEVT_STATUS_SHORT;
+    }
+    sm8250_dwc3_vh_trb_complete(s, ep, &trb, remaining);
+    e->active = 0;
+    e->trb_off = 0;
+    e->chain_bytes = 0;
+    s->ep_active &= ~BIT(ep);
+    sm8250_dwc3_vh_push_ep_event(s, ep, DWC3_DEPEVT_XFERCOMPLETE,
+                                 status);
+}
+
 static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
                                           unsigned ep,
                                           const uint8_t *data,
@@ -6106,7 +6149,13 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
         /* Held SETUP (1) or status stage (2) owns EP0 until the
          * guest queues its TRB and START_TRANSFER drains it.
          * A following SETUP must NAK (peer retries), never
-         * overwrite the held packet or land in the status TRB. */
+         * overwrite the held packet or land in the status TRB.
+         * A status retry still retires a data TRB the guest
+         * queued after the first token, without repeating
+         * XferNotReady(STATUS). */
+        if (e->pend_setup == 2 && !setup && !len) {
+            sm8250_dwc3_vh_early_status(s, ep);
+        }
         return VH_NAK;
     }
     if (setup && ep == 0 &&
@@ -6159,6 +6208,7 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
              * next SETUP buffer. */
             e->pend_len = 0;
             e->pend_setup = 2;
+            sm8250_dwc3_vh_early_status(s, ep);
             sm8250_dwc3_vh_push_ep_event(
                 s, ep, DWC3_DEPEVT_XFERNOTREADY,
                 DWC3_DEPEVT_STATUS_CONTROL_STATUS);
@@ -6366,9 +6416,14 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
              * (and delayed-status queueing) until delivered.
              */
             e->pend_setup = 2;
+            sm8250_dwc3_vh_early_status(s, ep);
             sm8250_dwc3_vh_push_ep_event(
                 s, ep, DWC3_DEPEVT_XFERNOTREADY,
                 DWC3_DEPEVT_STATUS_CONTROL_STATUS);
+        } else if (ep == 1 && !wanted && e->pend_setup == 2) {
+            /* Status retry: retire a data TRB queued after
+             * the first token, no repeated NRDY(STATUS). */
+            sm8250_dwc3_vh_early_status(s, ep);
         }
         /* Data IN poll before its TRB (wanted > 0): silent
          * NAK, no XferNotReady(DATA), for the reason in

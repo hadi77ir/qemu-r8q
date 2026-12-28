@@ -4975,3 +4975,40 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     ep0 instead of NAK-retry (guest NRDY sequence
     unconfirmed live), and early status token against
     an active opposite-direction data TRB.
+160. Early status retires opposite-direction data TRB first.
+    Audit stage159 candidates vs mainline ep0.c: (1)
+    SETUP against held SETUP/status on ep0 NAK-retry is
+    correct -- the held packet owns EP0 until its TRB
+    START drains it, the peer retries, and the retry
+    lands after the drain (now proven for held status).
+    (2) Early status token against an active opposite-
+    direction CONTROL_DATA TRB was a defect: model raised
+    XferNotReady(CONTROL_STATUS) alone, but ep0.c
+    dwc3_ep0_xfernotready ignores NRDY(STATUS) unless
+    ep0_next_event is NRDY_STATUS, which only
+    dwc3_ep0_complete_data (data XferComplete) or
+    inspect_setup (two-stage) sets.  The data TRB stayed
+    live serving stale bytes and a held ep0 status then
+    NAKed the next SETUP forever.  Fix: status token
+    first retires the opposite data TRB (remaining kept,
+    HWO clear, XferComplete SHORT|IOC/LST from the TRB;
+    chained extra TRB not walked into, complete_data
+    clears its HWO), drops held data of the abandoned
+    stage, then NRDY(STATUS); status retries retire a
+    data TRB queued after the first token without
+    repeating NRDY.  Exact HW event sequence unconfirmed
+    live; guest-visible order is ep0.c-backed.  qtest
+    dwc3-virtual-host: control-IN 18/64 then status OUT
+    (complete ep1 rem46, NRDY ep0, stale IN NAK, SETUP
+    NAK behind held status then lands after drain),
+    held OUT + status IN + late data TRB + retry retire,
+    mirror status-OUT retry; dwc3-gadget-core too, both
+    PASS local (compile_commands compile + relink, no
+    ninja on PATH), test_usb_peer.py 5 OK.  Container
+    probes 2026-12-28 08:26+08:33 Tehran: banner
+    timeout exit255 x2; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    SETUP-supersede event sequence -- model NRDY(SETUP)
+    has no case in mainline dwc3_ep0_xfernotready, vs
+    XferComplete(SETUP_PENDING) + NRDY(STATUS) stall-
+    and-restart path; verify guest flavour on return.

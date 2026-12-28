@@ -4444,6 +4444,123 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
     }
 
+    /* Early status token against an active opposite-
+     * direction CONTROL_DATA TRB: the data TRB must retire
+     * with XferComplete(SHORT|IOC, remaining kept) before
+     * XferNotReady(CONTROL_STATUS), or mainline ep0.c
+     * ignores NRDY(STATUS) (ep0_next_event is COMPLETE
+     * until complete_data), the stale data stays live and
+     * a held ep0 status NAKs the next SETUP forever.  A
+     * following SETUP against held SETUP/status on ep0
+     * still NAKs and retries (candidate audit: correct). */
+    {
+        uint32_t want = cpu_to_le32(18);
+        uint32_t zero = 0;
+
+        /* Control IN: 18 of 64 read, then status OUT. */
+        for (i = 0; i < 64; i++) {
+            writeb(xbuf + i, 0xa0 + i);
+        }
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 18);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* status held */
+        ev = vh_expect_event(); /* data XferComplete first */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1) | BIT(2));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 46);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        ev = vh_expect_event(); /* then NRDY(STATUS) ep0 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 3);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        /* Stale IN data no longer served; SETUP NAKs behind
+         * the held status, then lands after it drains. */
+        want = cpu_to_le32(64);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK */
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, peer retries */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 */
+        vh_start(trb, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        vh_trb(trb, xbuf, 8, 2); /* CONTROL_SETUP */
+        vh_start(trb, 0);
+        status = vh_cmd(4, 0, 0, setup_desc, 8, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        vh_expect_event();
+        g_assert_cmpuint(readb(xbuf + 1), ==, 0x06);
+
+        /* Control OUT: held data, status IN before its TRB,
+         * data TRB queued after it; the status retry
+         * retires that TRB with no repeated NRDY, and the
+         * held bytes never drain into it. */
+        status = vh_cmd(5, 0x00, 0, (const uint8_t *)"held",
+                        4, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, retry */
+        ev = vh_expect_event(); /* NRDY(STATUS) ep1 only */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA OUT */
+        vh_start(trb, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readb(xbuf), ==, 0x80); /* setup byte */
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1);
+        ev = vh_expect_event(); /* data XferComplete ep0 */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, BIT(1) | BIT(2));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 64);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, 0);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 IN */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+
+        /* Mirror retry: status OUT held, IN data TRB
+         * queued after it, status OUT retry retires it. */
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* status held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 12) & 0xf, ==, 2); /* STATUS */
+        vh_trb(trb, xbuf, 32, 5); /* CONTROL_DATA IN */
+        vh_start(trb, 1);
+        status = vh_cmd(5, 0x00, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, held status */
+        ev = vh_expect_event(); /* XferComplete ep1 only */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 32);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        vh_trb(trb, xbuf, 0, 4); /* CONTROL_STATUS3 OUT */
+        vh_start(trb, 0);
+        ev = vh_expect_event(); /* held status drains */
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 0);
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
