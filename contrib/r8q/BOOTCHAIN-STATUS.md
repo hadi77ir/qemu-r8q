@@ -7208,3 +7208,32 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     SCM/QSEECOM surface trace for cmd 37, TZ/BKSecApp
     response simulation quirk-gated, or Augustus
     decision on labelled ABL deviation.
+209. TZ/BKSecApp surface: exact stop + options
+    (2026-12-29). Real TZ/HYP/ABL run in RAM; no SCM/
+    QSEECOM model exists or is needed for load:
+    LoadBKSecApp success BKSecAppId=4, then
+    bksecapp_send_cmd cmd_id=37 fails by arm
+    (-2 stub / -14 unprovisioned / -9 seeded MAC).
+    run248 finished cap, req 2 counter frames only x4,
+    never req 1 key programming; run249 QFPROM
+    first-access trace arm inconclusive (-global
+    overridden at ack create; fuse state likely read
+    via SCM/TZ secure path, SECURITY_CONTROL 0x780000
+    NS ack reads 0 yet ABL reports RPMB fuse blown).
+    Public primary: QTEE generates/holds RPMB key, only
+    QTEE prepares accepted frames (Qualcomm lkml
+    uefisecapp series); QSEE provisioning checks eFuse
+    before programming key (Fukami et al. 2024).
+    Verdict: surface is real TZ app execution with
+    unknown key, not a response surface we can simulate
+    evidence-backed today; accept-any-key result frames
+    carry no valid MAC, ABL correctly rejects.
+    Options for Augustus, undecided: (A) labelled ABL
+    deviation quirk in RAM (IsUnlocked/orange) ->
+    adb/GSI boot proof, explicitly not stock proof;
+    (B) SMC intercept simulation for cmd 37, buffer
+    layout unverified/guessed; (C) QFPROM fuse model
+    arm: identify fuse offset TZ/ABL reads, model
+    not-blown so TZ autoprovision programs key into
+    RPMB model, MAC then real. C is evidence-backed
+    next, A fastest to moon tracks, B weakest.
