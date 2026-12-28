@@ -6604,6 +6604,27 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
          * and a held status token stays held for it. */
         return VH_NAK;
     }
+    if (!wanted &&
+        DWC3_TRB_TYPE(trb.ctrl) !=
+            DWC3_TRBCTL_CONTROL_STATUS2 &&
+        DWC3_TRB_TYPE(trb.ctrl) !=
+            DWC3_TRBCTL_CONTROL_STATUS3 &&
+        trb.size > e->trb_off) {
+        /* Status token (wanted == 0 encodes the control
+         * status stage) against a data TRB with bytes
+         * unsent: a bulk NORMAL TRB, or CONTROL_DATA on
+         * ep1 during a control-read data stage.  Serving
+         * it below completed the TRB with its full
+         * remaining bytes and an IOC event, so the guest
+         * gave the request back as zero bytes sent and
+         * the data was silently lost, the mirror of the
+         * data poll against a STATUS TRB above.  NAK with
+         * the TRB and any held status dedupe untouched;
+         * a real poll (wanted > 0) still serves the data,
+         * and a zero-size DATA TRB still completes as a
+         * ZLP below. */
+        return VH_NAK;
+    }
     e->pend_setup = 0; /* TRB present: held status token served */
     if (!wanted) { /* status stage */
         uint32_t cap = trb.size > e->trb_off ?

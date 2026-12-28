@@ -5270,3 +5270,36 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     STATUS -- needs SETUP wLength/direction phase
     tracking to disambiguate), and bulk IN poll
     wanted=0 against a NORMAL TRB.
+169. Status token NAKs against data TRBs, never completes.
+    Audit stage168 candidates: zero-length control OUT
+    data stage before its DATA TRB ruled out as unproven
+    host behaviour -- a control-write host sends exactly
+    wLength data bytes (the bridge sets wLength to its
+    data length), so a ZLP with wLength > 0 is a host
+    protocol violation, not a phase the model must track;
+    against a queued DATA TRB the ZLP already completes
+    short, and before the TRB it reads as the status
+    stage, which is the only zero-length OUT stage a
+    conforming host sends there.  Proven defect in the
+    other candidate: wanted=0 encodes the control status
+    stage, but deliver_in completed any TRB it found --
+    a bulk NORMAL TRB or ep1 CONTROL_DATA with bytes
+    unsent retired with full remaining and an IOC event,
+    so the guest gave the request back as zero bytes
+    sent and the data was silently lost.  Fix: wanted=0
+    NAKs unless the TRB is CONTROL_STATUS2/3 or zero-size
+    (a ZLP data TRB still completes), TRB and held status
+    dedupe untouched; a real poll then serves the data.
+    qtest dwc3-virtual-host failed pre-fix (bulk wanted=0
+    returned OK 0, not NAK 1) and passes with the fix
+    (bulk and ep1 DATA NAK/no event/HWO/remaining kept,
+    data serves after, zero-size DATA completes);
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (ninja via qemu-build-venv), test_usb_peer.py 5 OK.
+    Container probes 2026-12-28 ~10:56+11:03 Tehran:
+    banner timeout exit255; container build/run238 still
+    owed, return order stage148 unchanged.  Next audit
+    candidate: held bulk OUT/ZLP surviving DEPSTARTCFG
+    config restart (stale drain into re-enumerated
+    config), and DATA_IN poll against a CONTROL_SETUP-
+    type TRB on ep1.

@@ -5111,6 +5111,67 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* Status token (wanted=0) against a data TRB: wanted=0
+     * encodes the control status stage, so against a bulk
+     * NORMAL TRB or an ep1 CONTROL_DATA TRB with bytes
+     * unsent it must NAK like the stage168 mismatches, not
+     * complete the TRB with full remaining and an IOC
+     * event -- the guest would give the request back as
+     * zero bytes sent and the data would be silently lost.
+     * A zero-size DATA TRB still completes as a ZLP. */
+    {
+        uint32_t want16 = cpu_to_le32(16);
+        uint32_t want64 = cpu_to_le32(64);
+        uint32_t zero = 0;
+
+        for (i = 0; i < 64; i++) {
+            writeb(xbuf + i, 0xc0 + i);
+        }
+        vh_trb(trb, xbuf, 16, 1); /* NORMAL, ep5in phys11 */
+        vh_start(trb, 11);
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, not complete */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 16);
+        /* The data still serves on a real poll. */
+        status = vh_cmd(6, 0x85, 0, (uint8_t *)&want16, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 16);
+        g_assert_cmpuint(buf[0], ==, 0xc0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 11);
+
+        vh_trb(trb, xbuf, 64, 5); /* CONTROL_DATA, ep1 */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK, not complete */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        g_assert_cmpuint(readl(trb + 12) & BIT(0), ==, BIT(0));
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 64);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&want64, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 64);
+        g_assert_cmpuint(buf[63], ==, 0xc0 + 63);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+
+        /* Zero-size DATA TRB: ZLP completes on wanted=0. */
+        vh_trb(trb, xbuf, 0, 5); /* CONTROL_DATA size 0 */
+        vh_start(trb, 1);
+        status = vh_cmd(6, 0x80, 0, (uint8_t *)&zero, 4,
+                        buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        g_assert_cmpuint(len, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 1);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
