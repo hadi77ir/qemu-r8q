@@ -5546,7 +5546,8 @@ typedef struct Sm8250Dwc3VhEp {
     uint8_t active;
     uint8_t stalled;
     /* Held zero-length token: 1 = SETUP (ep0), 2 = status
-     * stage (ep0/ep1) or bulk ZLP (ep >= 2). */
+     * stage (ep0/ep1) or bulk ZLP (ep >= 2, pend_len 0),
+     * 3 = bulk ZLP behind held bytes (ep >= 2). */
     uint8_t pend_setup;
     uint8_t pend[DWC3_VH_PEND_SIZE];
 } Sm8250Dwc3VhEp;
@@ -6043,16 +6044,19 @@ static bool sm8250_dwc3_vh_pend(Sm8250Dwc3State *s, unsigned ep,
     if (e->pend_setup || len > DWC3_VH_PEND_SIZE - e->pend_len) {
         return false;
     }
-    if (!len && ep >= 2 && !e->pend_len) {
+    if (!len && ep >= 2) {
         /* Held bulk ZLP: pend_len alone cannot represent it,
          * so it was accepted (QUEUED) and held nowhere --
          * START drained nothing and the TRB stayed HWO
          * awaiting a packet the host believed delivered.
          * pend_setup=2 marks it, as for a held status stage;
          * vh_start/CLEARSTALL drain it as a short packet.
-         * A ZLP behind held bytes needs no mark: the bytes
-         * drain short and complete the request. */
-        e->pend_setup = 2;
+         * Behind held bytes it needs its own mark (3): the
+         * bytes drain short only when the TRB is larger
+         * than pend_len, and on an exact fill the unmarked
+         * ZLP -- a separate zero-length transfer -- was
+         * silently dropped, leaving the next request HWO. */
+        e->pend_setup = e->pend_len ? 3 : 2;
         return true;
     }
     memcpy(e->pend + e->pend_len, data, len);
@@ -6212,25 +6216,49 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
     if (e->stalled && !setup) {
         return VH_STALL;
     }
-    if (ep >= 2 && e->pend_setup == 2 && !setup) {
-        /* Packet behind a held bulk ZLP: coalescing it into
-         * pend would erase the ZLP boundary and merge two
-         * host transfers into one request.  With a TRB
-         * already loadable (snapshot-carried active state;
+    if (ep >= 2 && e->pend_setup >= 2 && !setup) {
+        /* Packet behind a held bulk ZLP (alone, 2, or behind
+         * held bytes, 3): coalescing it into pend would
+         * erase the ZLP boundary and merge two host
+         * transfers into one request.  With a TRB already
+         * loadable (snapshot-carried active state;
          * START/CLEARSTALL drain on their own) deliver the
-         * ZLP first, then this packet in order; otherwise
-         * NAK for the peer to retry after the drain. */
+         * held bytes and ZLP first, then this packet in
+         * order; otherwise NAK for the peer to retry after
+         * the drain. */
         Sm8250Dwc3Trb held_trb;
         uint8_t held_status;
+        uint32_t held_len = e->pend_len;
+        uint8_t *held = NULL;
 
         if (!sm8250_dwc3_vh_trb_load(s, ep, &held_trb)) {
             return VH_NAK;
         }
+        if (held_len) {
+            held = g_malloc(held_len);
+            memcpy(held, e->pend, held_len);
+        }
+        e->pend_len = 0;
         e->pend_setup = 0;
-        held_status = sm8250_dwc3_vh_deliver_out(s, ep, data,
-                                                 0, false);
+        held_status = held_len ?
+            sm8250_dwc3_vh_deliver_out(s, ep, held, held_len,
+                                       false) : VH_OK;
+        if (held_status == VH_OK) {
+            held_status = sm8250_dwc3_vh_deliver_out(s, ep,
+                                                     data, 0,
+                                                     false);
+        } else if (e->pend_len && !e->pend_setup) {
+            e->pend_setup = 3; /* ZLP behind the remainder */
+        }
+        g_free(held);
+        if (e->pend_len || e->pend_setup) {
+            /* Held transfer still owns the endpoint (a
+             * re-held remainder or ZLP); this packet retries
+             * behind it, never ahead of it, and is not
+             * itself held. */
+            return VH_NAK;
+        }
         if (held_status != VH_OK) {
-            e->pend_setup = 2;
             return held_status;
         }
     }
@@ -6626,6 +6654,10 @@ static uint8_t sm8250_dwc3_vh_deliver_in(Sm8250Dwc3State *s,
         return VH_NAK;
     }
     e->pend_setup = 0; /* TRB present: held status token served */
+    /* Snapshot-only held OUT bytes on this IN endpoint
+     * likewise die here: left held, the next vh_start
+     * drained them as OUT data into an IN TRB. */
+    e->pend_len = 0;
     if (!wanted) { /* status stage */
         uint32_t cap = trb.size > e->trb_off ?
                        trb.size - e->trb_off : 0;
@@ -6700,6 +6732,17 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
     }
     e->active = 1;
     s->ep_active |= BIT(ep);
+    if (ep >= 3 && (ep & 1) && (e->pend_len || e->pend_setup)) {
+        /* Snapshot-only held OUT bytes/ZLP on a bulk IN
+         * endpoint (the wire rejects DATA_OUT to an IN
+         * address, and ENDTRANSFER already clears it):
+         * without this guard the drain below delivered it
+         * as OUT data into the IN TRB just STARTed.  Drop
+         * it; the TRB stays active for the IN poll. */
+        e->pend_len = 0;
+        e->pend_setup = 0;
+        return;
+    }
     if (ep < 2 && s->vh_ep[0].pend_setup == 1) {
         /* Held SETUP pending in the FIFO: a data/status TRB
          * STARTed now (gadget queued its request after the
@@ -6797,6 +6840,7 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
     if (e->pend_len || e->pend_setup) {
         uint32_t len = e->pend_len;
         bool setup = e->pend_setup == 1;
+        bool zlp_behind = e->pend_setup == 3;
         uint8_t *tmp;
         uint8_t status;
 
@@ -6831,7 +6875,16 @@ static void sm8250_dwc3_vh_start(Sm8250Dwc3State *s, unsigned ep,
             memcpy(e->pend, tmp, len);
             e->pend_len = len;
             /* len 0 here entered the drain on pend_setup=2. */
-            e->pend_setup = setup ? 1 : (len ? 0 : 2);
+            e->pend_setup = setup ? 1 :
+                            zlp_behind ? 3 : (len ? 0 : 2);
+        } else if (zlp_behind && status == VH_OK) {
+            /* Bytes drained (short or exact): the ZLP behind
+             * them is the next transfer, completing the next
+             * TRB now or held for its START. */
+            sm8250_dwc3_vh_deliver_out(s, ep, tmp, 0, false);
+        } else if (zlp_behind && e->pend_len &&
+                   !e->pend_setup) {
+            e->pend_setup = 3; /* ZLP behind the remainder */
         }
         g_free(tmp);
         if (setup && (status == VH_OK || status == VH_QUEUED)) {

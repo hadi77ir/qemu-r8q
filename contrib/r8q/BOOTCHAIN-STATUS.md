@@ -5368,3 +5368,39 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     pend_len on odd phys draining via vh_start without a
     prior ENDTRANSFER (deliver_in clears pend_setup only),
     and stale maxpacket capture across ENDTRANSFER.
+172. Held ZLP behind held bulk bytes completes next TRB.
+    Audit stage171 candidates: stale maxpacket across
+    ENDTRANSFER ruled out as unproven -- ENDTRANSFER ends
+    a transfer, it does not deconfigure the endpoint, and
+    no evidence says the guest re-DEPCFGs before restarting
+    the same configured endpoint, so clearing the capture
+    there would only degrade recognition to the fallback.
+    Snapshot pend on odd phys is now guarded at vh_start
+    (drop, TRB stays active for the IN poll) and deliver_in
+    clears pend_len with pend_setup, mirror of the stage171
+    ENDTRANSFER clear, not wire-injectable.  Proven defect
+    beside them, correcting the stage167 claim: a ZLP
+    behind held bulk bytes got no mark because the bytes
+    were said to drain short, but on an exact TRB fill the
+    drain is not short and the ZLP -- a separate zero-length
+    transfer the peer was told QUEUED -- was dropped, the
+    next request HWO forever, and a packet behind it
+    coalesced into pend.  Fix: pend_setup=3 marks held
+    bytes plus ZLP behind them; packets behind NAK (or
+    drain held first when a TRB is loadable, snapshot
+    state), vh_start/CLEARSTALL drain bytes then deliver
+    the ZLP to the next TRB or re-hold it, and a re-held
+    remainder keeps the mark.  qtest dwc3-virtual-host
+    failed pre-fix (packet behind held bytes+ZLP returned
+    QUEUED 6, not NAK 1) and passes with the fix (exact
+    fill, ZLP completes next TRB remaining 8, retry in
+    order, remainder re-held then ZLP); full r8q-test
+    47/47 PASS local (compile_commands compile + relink,
+    no ninja on PATH), test_usb_peer.py 5 OK.  Container
+    probes 2026-12-28 ~11:58+12:11 Tehran: banner timeout
+    exit255; container build/run238 still owed, return
+    order stage148 unchanged.  Next audit candidate:
+    short held bulk packet boundary coalescing (held
+    short packet plus following packet merging into one
+    request when it exactly fills), and held bytes plus
+    ZLP across SETSTALL/CLEARSTALL drain order.

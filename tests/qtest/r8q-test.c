@@ -5271,6 +5271,78 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(trb + 28) & BIT(0), ==, BIT(0));
     }
 
+    /* Held bulk ZLP behind held bytes: stage167 held a ZLP
+     * arriving before its TRB, but a ZLP behind held bytes
+     * got no mark on the claim the bytes drain short.  When
+     * the held bytes exactly fill the TRB the drain is not
+     * short and the ZLP -- a separate zero-length transfer
+     * the peer was told QUEUED -- was silently dropped,
+     * leaving the next request HWO forever; a packet behind
+     * it also coalesced into pend, erasing the boundary.
+     * The ZLP must complete the next TRB, in order. */
+    {
+        static const uint8_t data4[4] = { 0xd1, 0xd2, 0xd3, 0xd4 };
+
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"12345678",
+                        8, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
+        status = vh_cmd(5, 0x03, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held ZLP */
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind ZLP */
+        vh_trb(trb, xbuf, 8, 1); /* NORMAL, ep3out phys6 */
+        writel(trb + 16 + 12, 0); /* no next ring request */
+        vh_start(trb, 6); /* drains bytes exactly, ZLP held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        g_assert_cmpuint(readl(xbuf), ==, 0x34333231U);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        /* The ZLP completes the next request empty. */
+        vh_trb(trb, xbuf + 0x400, 8, 1);
+        vh_start(trb, 6);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        /* Retry behind the ZLP lands after it, in order. */
+        vh_trb(trb, xbuf, 8, 1);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readb(xbuf), ==, 0xd1);
+
+        /* Remainder: held bytes outrun the first TRB, the
+         * ZLP stays behind the re-held remainder and still
+         * completes the request after it. */
+        status = vh_cmd(5, 0x03, 0, (const uint8_t *)"abcdefghijkl",
+                        12, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held */
+        status = vh_cmd(5, 0x03, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* QUEUED, held ZLP */
+        vh_trb(trb, xbuf, 8, 1);
+        writel(trb + 16 + 12, 0); /* no next ring request */
+        vh_start(trb, 6); /* 8 drain, 4 + ZLP re-held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 0);
+        vh_trb(trb, xbuf, 8, 1);
+        writel(trb + 16 + 12, 0); /* no next ring request */
+        vh_start(trb, 6); /* remainder drains short, ZLP held */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 4);
+        g_assert_cmpuint(readl(xbuf), ==, 0x6c6b6a69U);
+        vh_trb(trb, xbuf, 8, 1);
+        vh_start(trb, 6); /* ZLP completes empty */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 1) & 0x1f, ==, 6);
+        g_assert_cmpuint(readl(trb + 8) & 0xffffff, ==, 8);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
