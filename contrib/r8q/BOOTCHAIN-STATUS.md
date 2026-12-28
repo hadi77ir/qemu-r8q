@@ -5205,3 +5205,31 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     candidate: held zero-length OUT data packet
     (pend_len=0/pend_setup=0 never drains on START),
     and stalls surviving DEPSTARTCFG.
+167. Held bulk ZLP completes next TRB, order kept.
+    Audit stage166 candidates: proven defect.  A
+    zero-length bulk OUT packet arriving before its TRB
+    was accepted (peer told QUEUED) but held nowhere --
+    pend_len stays 0 with pend_setup clear -- so START
+    drained nothing, no XferComplete fired, the TRB
+    stayed HWO awaiting a packet the host believed
+    delivered, and data behind the ZLP coalesced into
+    pend, erasing the short-packet boundary (pre-fix
+    qtest: data behind held ZLP returned QUEUED 6, not
+    NAK 1).  Fix: pend_setup=2 marks a held bulk ZLP on
+    ep >= 2, as it marks a held status stage on ep0/ep1
+    (no vmstate change); vh_start/CLEARSTALL drain it as
+    a short packet, packets behind it NAK until it
+    drains (drain-first if a snapshot left a TRB
+    loadable), ENDTRANSFER keeps it like held bulk
+    bytes, and a ZLP behind held bytes needs no mark
+    (the bytes drain short).  qtest dwc3-virtual-host:
+    held ZLP + data NAK + START complete remaining 8 +
+    retry in next request, ENDTRANSFER survival;
+    dwc3-gadget-core too, full r8q-test 47/47 PASS local
+    (ninja via qemu-build-venv), test_usb_peer.py 5 OK.
+    Container probes 2026-12-28 ~10:26+10:32 Tehran:
+    banner timeout exit255; container build/run238
+    still owed, return order stage148 unchanged.  Next
+    audit candidate: stalls surviving DEPSTARTCFG
+    (needs databook/mainline evidence, unconfirmed),
+    and ep0 zero-length data-stage vs status ambiguity.

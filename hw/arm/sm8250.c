@@ -5545,6 +5545,8 @@ typedef struct Sm8250Dwc3VhEp {
     uint16_t maxpacket;
     uint8_t active;
     uint8_t stalled;
+    /* Held zero-length token: 1 = SETUP (ep0), 2 = status
+     * stage (ep0/ep1) or bulk ZLP (ep >= 2). */
     uint8_t pend_setup;
     uint8_t pend[DWC3_VH_PEND_SIZE];
 } Sm8250Dwc3VhEp;
@@ -6041,6 +6043,18 @@ static bool sm8250_dwc3_vh_pend(Sm8250Dwc3State *s, unsigned ep,
     if (e->pend_setup || len > DWC3_VH_PEND_SIZE - e->pend_len) {
         return false;
     }
+    if (!len && ep >= 2 && !e->pend_len) {
+        /* Held bulk ZLP: pend_len alone cannot represent it,
+         * so it was accepted (QUEUED) and held nowhere --
+         * START drained nothing and the TRB stayed HWO
+         * awaiting a packet the host believed delivered.
+         * pend_setup=2 marks it, as for a held status stage;
+         * vh_start/CLEARSTALL drain it as a short packet.
+         * A ZLP behind held bytes needs no mark: the bytes
+         * drain short and complete the request. */
+        e->pend_setup = 2;
+        return true;
+    }
     memcpy(e->pend + e->pend_len, data, len);
     e->pend_len += len;
     return true;
@@ -6197,6 +6211,28 @@ static uint8_t sm8250_dwc3_vh_deliver_out(Sm8250Dwc3State *s,
 
     if (e->stalled && !setup) {
         return VH_STALL;
+    }
+    if (ep >= 2 && e->pend_setup == 2 && !setup) {
+        /* Packet behind a held bulk ZLP: coalescing it into
+         * pend would erase the ZLP boundary and merge two
+         * host transfers into one request.  With a TRB
+         * already loadable (snapshot-carried active state;
+         * START/CLEARSTALL drain on their own) deliver the
+         * ZLP first, then this packet in order; otherwise
+         * NAK for the peer to retry after the drain. */
+        Sm8250Dwc3Trb held_trb;
+        uint8_t held_status;
+
+        if (!sm8250_dwc3_vh_trb_load(s, ep, &held_trb)) {
+            return VH_NAK;
+        }
+        e->pend_setup = 0;
+        held_status = sm8250_dwc3_vh_deliver_out(s, ep, data,
+                                                 0, false);
+        if (held_status != VH_OK) {
+            e->pend_setup = 2;
+            return held_status;
+        }
     }
     if (ep == 0 && e->pend_setup) {
         /* Held SETUP (1) or status stage (2) owns EP0 until the
@@ -7165,9 +7201,11 @@ static void sm8250_dwc3_ep_cmd(Sm8250Dwc3State *s, unsigned ep,
          * two-stage transfer (ep1, as DEPSTARTCFG above).
          * A held SETUP (pend_setup=1) is the next
          * transfer's start and survives. */
-        if (s->vh_ep[ep].pend_setup == 2) {
+        if (ep < 2 && s->vh_ep[ep].pend_setup == 2) {
             s->vh_ep[ep].pend_setup = 0;
         }
+        /* A held bulk ZLP (ep >= 2, pend_setup=2) stays held
+         * like held bulk bytes, for the next START. */
         if (ep == 0 && !s->vh_ep[ep].pend_setup) {
             /* Held control data belongs to the ended transfer
              * (stall-and-restart queues a SETUP TRB next, which

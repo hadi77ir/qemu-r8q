@@ -5019,6 +5019,50 @@ static void test_dwc3_virtual_host(void)
         g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
     }
 
+    /* Held zero-length bulk OUT: a ZLP arriving before its
+     * TRB was accepted (QUEUED) but held nowhere --
+     * pend_len stays 0 with pend_setup clear, so START
+     * drained nothing, no completion fired, and the TRB
+     * stayed HWO awaiting a packet the host believed
+     * delivered.  The ZLP is a real short packet: it must
+     * complete the next TRB on START, packets behind it
+     * NAK until it drains (order), and ENDTRANSFER keeps
+     * it like held bulk bytes. */
+    {
+        static const uint8_t data4[4] = { 0xb1, 0xb2, 0xb3, 0xb4 };
+
+        status = vh_cmd(5, 0x03, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* held ZLP, no TRB */
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 1); /* NAK behind ZLP */
+        vh_trb(trb, xbuf, 8, 1); /* NORMAL, ep3out phys6 */
+        vh_start(trb, 6); /* drains the held ZLP */
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8), ==, 8); /* remaining */
+        /* Retry lands in the next request, not the ZLP's. */
+        vh_trb(trb, xbuf, 8, 1);
+        vh_start(trb, 6);
+        status = vh_cmd(5, 0x03, 0, data4, 4, buf, &len);
+        g_assert_cmpuint(status, ==, 0);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readb(xbuf), ==, 0xb1);
+
+        /* ENDTRANSFER keeps the held ZLP for the next START,
+         * as it keeps held bulk bytes. */
+        status = vh_cmd(5, 0x03, 0, NULL, 0, buf, &len);
+        g_assert_cmpuint(status, ==, 6); /* held ZLP again */
+        writel(DWC3_BASE + 0xc800 + 6 * 0x10 + 0xc, 8);
+        vh_trb(trb, xbuf, 8, 1);
+        vh_start(trb, 6);
+        ev = vh_expect_event();
+        g_assert_cmpuint((ev >> 6) & 0xf, ==, 1);
+        g_assert_cmpuint(readl(trb + 8), ==, 8);
+        g_assert_cmpuint(readl(DWC3_BASE + 0xc40c), ==, 0);
+    }
+
     /* Detach: DISCONNECT event, link back to SS.Disabled. */
     status = vh_cmd(2, 0, 0, NULL, 0, buf, &len);
     g_assert_cmpuint(status, ==, 0);
