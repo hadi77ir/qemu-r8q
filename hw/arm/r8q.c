@@ -215,7 +215,7 @@ static const QuirkInfo r8q_quirks[] = {
       "PROTOCOL IN/OUT 0xa2/0xb5 protocol 0xec, HMAC-SHA256 "
       "frames, key/counter/auth read/write); upstream stub "
       "reports lu_enable=0 and refuses frames.  DeviceInfo "
-      "backing hypothesis (stage 207/208): seed/accept-any-key "
+      "backing hypothesis (stage 207/208): seed/accept-any-mac "
       "are separate explicit -global properties, never implied "
       "by this quirk; opt-in only, in no preset" },
     { "qfprom-trace-pc", "soc:sm8250", "qfprom",

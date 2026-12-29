@@ -2007,6 +2007,64 @@ static void ufstest_rpmb(void *obj, void *data, QGuestAllocator *alloc)
     ufs_exit(ufs, alloc);
 }
 
+/*
+ * rpmb-accept-any-mac (path 3, labelled deviation): with no
+ * key programmed, counter reads, auth writes with a bad MAC
+ * and a wrong counter, and auth reads all succeed; the write
+ * counter still increments per accepted write.  Default-off
+ * rejection is covered by ufstest_rpmb above.
+ */
+static void ufstest_rpmb_accept_any_mac(void *obj, void *data,
+                                        QGuestAllocator *alloc)
+{
+    QUfs *ufs = obj;
+    uint8_t frame[512], result[512];
+
+    ufs_init(ufs, alloc);
+
+    /* Counter read with no key: result 0, counter 0. */
+    memset(frame, 0, sizeof(frame));
+    stw_be_p(frame + 510, 2);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 0);
+    g_assert_cmpuint(ldl_be_p(result + 500), ==, 0);
+
+    /* Auth write, garbage MAC, wrong counter: accepted. */
+    memset(frame, 0, sizeof(frame));
+    memset(frame + 196, 0xee, 32);
+    memcpy(frame + 228, "ANDROID-BOOT!", 13);
+    frame[228 + 13] = 1;
+    stl_be_p(frame + 500, 99);
+    stw_be_p(frame + 506, 1);
+    stw_be_p(frame + 510, 3);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 0);
+    g_assert_cmpuint(ldl_be_p(result + 500), ==, 1);
+    /* Result MAC echoes the request MAC (no key known). */
+    g_assert_cmpmem(result + 196, 32, frame + 196, 32);
+
+    /* Auth read back with no key. */
+    memset(frame, 0, sizeof(frame));
+    memset(frame + 484, 0x5a, 16);
+    stw_be_p(frame + 506, 1);
+    stw_be_p(frame + 510, 4);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 0);
+    g_assert_cmpmem(result + 228, 14, "ANDROID-BOOT!\x01", 14);
+
+    /* Second accepted write increments the counter again. */
+    memset(frame, 0, sizeof(frame));
+    memset(frame + 228, 0x22, 256);
+    stw_be_p(frame + 504, 1);
+    stw_be_p(frame + 506, 1);
+    stw_be_p(frame + 510, 3);
+    rpmb_send(ufs, frame, result);
+    g_assert_cmpuint(lduw_be_p(result + 508), ==, 0);
+    g_assert_cmpuint(ldl_be_p(result + 500), ==, 2);
+
+    ufs_exit(ufs, alloc);
+}
+
 static void ufs_register_nodes(void)
 {
     const char *arch;
@@ -2075,6 +2133,15 @@ static void ufs_register_nodes(void)
         .edge.extra_device_opts = "mcq=false,nutrs=32,nutmrs=8,rpmb=true"
     };
     qos_add_test("rpmb", "ufs", ufstest_rpmb, &rpmb_test_opts);
+    QOSGraphTestOptions rpmb_any_mac_test_opts = {
+        .before = ufs_blk_test_setup,
+        .edge.extra_device_opts =
+            "mcq=false,nutrs=32,nutmrs=8,rpmb=true,"
+            "rpmb-accept-any-mac=true"
+    };
+    qos_add_test("rpmb-accept-any-mac", "ufs",
+                 ufstest_rpmb_accept_any_mac,
+                 &rpmb_any_mac_test_opts);
 }
 
 libqos_init(ufs_register_nodes);

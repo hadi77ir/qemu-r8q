@@ -388,7 +388,7 @@ static void ufs_rpmb_exec_inner(UfsHc *u, UfsRpmbRegion *r,
     uint16_t req = lduw_be_p(f + RPMB_OFF_REQRESP);
     uint16_t addr = lduw_be_p(f + RPMB_OFF_ADDR);
     uint16_t blkcnt = lduw_be_p(f + RPMB_OFF_BLKCNT);
-    bool any_key = u->params.rpmb_accept_any_key;
+    bool any_mac = u->params.rpmb_accept_any_mac;
     uint8_t mac[32];
     int i;
 
@@ -402,13 +402,13 @@ static void ufs_rpmb_exec_inner(UfsHc *u, UfsRpmbRegion *r,
     stw_be_p(r->result + RPMB_OFF_ADDR, addr);
     stw_be_p(r->result + RPMB_OFF_BLKCNT, blkcnt);
 
-    if (!r->key_set && req != 1 && !any_key) {
+    if (!r->key_set && req != 1 && !any_mac) {
         stw_be_p(r->result + RPMB_OFF_RESULT, 7); /* NO_AUTH_KEY */
         return;
     }
     switch (req) {
     case 1: /* PROGRAM_AUTH_KEY: once only */
-        if (r->key_set && !any_key) {
+        if (r->key_set && !any_mac) {
             stw_be_p(r->result + RPMB_OFF_RESULT, 5);
             break;
         }
@@ -423,14 +423,14 @@ static void ufs_rpmb_exec_inner(UfsHc *u, UfsRpmbRegion *r,
             stw_be_p(r->result + RPMB_OFF_RESULT, 4);
             break;
         }
-        if (!any_key &&
+        if (!any_mac &&
             (!ufs_rpmb_hmac(r, frames, nframes, mac) ||
              memcmp(frames + (nframes - 1) * UFS_RPMB_FRAME_SIZE +
                     RPMB_OFF_KEY_MAC, mac, 32) != 0)) {
             stw_be_p(r->result + RPMB_OFF_RESULT, 2);
             break;
         }
-        if (!any_key &&
+        if (!any_mac &&
             ldl_be_p(f + RPMB_OFF_COUNTER) != r->write_counter) {
             stw_be_p(r->result + RPMB_OFF_RESULT, 3);
             break;
@@ -473,6 +473,18 @@ static void ufs_rpmb_exec_inner(UfsHc *u, UfsRpmbRegion *r,
         stw_be_p(r->result + RPMB_OFF_RESULT, 1);
         break;
     }
+    if (any_mac && !r->key_set) {
+        /*
+         * No key is known to the model, so no result MAC can
+         * be computed.  Echo the request frame's MAC field:
+         * if the guest MAC'd its request, the result carries
+         * a MAC the guest itself produced.  Storage-layer
+         * deviation only; ABL/TZ verification is untouched
+         * and may still reject on response type or content.
+         */
+        memcpy(r->result + RPMB_OFF_KEY_MAC,
+               f + RPMB_OFF_KEY_MAC, 32);
+    }
 }
 
 static void ufs_rpmb_exec(UfsHc *u, UfsRpmbRegion *r, const uint8_t *frames,
@@ -486,7 +498,9 @@ static void ufs_rpmb_exec(UfsHc *u, UfsRpmbRegion *r, const uint8_t *frames,
                          lduw_be_p(frames + RPMB_OFF_BLKCNT),
                          ldl_be_p(frames + RPMB_OFF_COUNTER),
                          lduw_be_p(r->result + RPMB_OFF_RESULT),
-                         r->key_set, u->params.rpmb_accept_any_key);
+                         r->key_set, u->params.rpmb_accept_any_mac,
+                         !buffer_is_zero(frames + RPMB_OFF_KEY_MAC,
+                                         32));
 }
 
 /*

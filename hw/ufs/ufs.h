@@ -139,14 +139,18 @@ typedef struct UfsParams {
      * Off by default: descriptor reports lu_enable=0 and frame
      * commands fail INVALID OPCODE, as upstream.  rpmb_seed
      * names a host file loaded into region 0 at realize
-     * (hypothesis arms: DeviceInfo blob); rpmb_accept_any_key
-     * is a labelled simulation deviation -- auth reads/writes
-     * succeed without the provisioned key matching, so a
-     * seeded blob is readable by guest TZ/ABL whose real key
-     * is unknown.  Never enable either silently.
+     * (hypothesis arms: DeviceInfo blob); rpmb_accept_any_mac
+     * is a labelled deviation at the storage layer (path 3,
+     * contrib/r8q/RPMB-PROVISIONING.md): request-frame MACs,
+     * the no-key gate and the write-counter check are not
+     * enforced, ABL/TZ untouched.  Result frames are MAC'd
+     * only when a key is known to the model, so a guest
+     * verifying result MACs with an unknown key can still
+     * reject them.  Off by default; never enable silently:
+     * realize logs the deviation and vmstate pins it.
      */
     bool rpmb_enable;
-    bool rpmb_accept_any_key;
+    bool rpmb_accept_any_mac;
     char *rpmb_seed;
 } UfsParams;
 
@@ -418,8 +422,11 @@ static inline bool is_wlun(uint8_t lun)
     DEFINE_PROP_UINT32("qcom-hw-version", _state,                         \
                        hc.params.qcom_hw_version, 0),                     \
     DEFINE_PROP_BOOL("rpmb", _state, hc.params.rpmb_enable, false),       \
+    DEFINE_PROP_BOOL("rpmb-accept-any-mac", _state,                       \
+                     hc.params.rpmb_accept_any_mac, false),               \
+    /* Deprecated alias of rpmb-accept-any-mac (stage 208 name). */       \
     DEFINE_PROP_BOOL("rpmb-accept-any-key", _state,                       \
-                     hc.params.rpmb_accept_any_key, false),               \
+                     hc.params.rpmb_accept_any_mac, false),               \
     DEFINE_PROP_STRING("rpmb-seed", _state, hc.params.rpmb_seed),
 
 /*

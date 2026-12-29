@@ -3224,6 +3224,17 @@ bool ufs_hc_realize(UfsHc *u, DeviceState *dev, uint32_t min_mmio_size,
         u->rpmb[0].data = g_malloc0(UFS_RPMB_REGION_SIZE);
         memcpy(u->rpmb[0].data, contents, len);
         u->params.rpmb_enable = true;
+        warn_report("ufs: rpmb-seed %s loaded into RPMB region 0 "
+                    "(labelled deviation, not device state)",
+                    u->params.rpmb_seed);
+    }
+    if (u->params.rpmb_accept_any_mac) {
+        u->params.rpmb_enable = true;
+        warn_report("ufs: rpmb-accept-any-mac on (labelled deviation "
+                    "at the storage layer, path 3 in "
+                    "contrib/r8q/RPMB-PROVISIONING.md): RPMB "
+                    "request MACs are not verified; stock "
+                    "behaviour is the default");
     }
 
     return true;
@@ -3339,6 +3350,24 @@ static int ufs_hc_post_load(void *opaque, int version_id)
     return 0;
 }
 
+static bool ufs_rpmb_accept_any_mac_needed(void *opaque)
+{
+    UfsHc *u = opaque;
+
+    return u->params.rpmb_accept_any_mac;
+}
+
+static const VMStateDescription vmstate_ufs_rpmb_accept_any_mac = {
+    .name = "ufs/hc/rpmb-accept-any-mac",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ufs_rpmb_accept_any_mac_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(params.rpmb_accept_any_mac, UfsHc),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 const VMStateDescription vmstate_ufs_hc = {
     .name = "ufs/hc",
     .version_id = 1,
@@ -3370,6 +3399,10 @@ const VMStateDescription vmstate_ufs_hc = {
         VMSTATE_UINT32(hid_defrag_total, UfsHc),
         VMSTATE_UINT32(hid_defrag_remaining, UfsHc),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_ufs_rpmb_accept_any_mac,
+        NULL
     }
 };
 

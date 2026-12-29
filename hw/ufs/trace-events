@@ -55,7 +55,7 @@ ufs_err_mcq_delete_cq_not_exists(uint8_t qid) "mcq cqid %"PRIu8 "not exists"
 ufs_err_mcq_delete_cq_sq_not_deleted(uint8_t sqid, uint8_t cqid) "mcq sq %"PRIu8" still has cq %"PRIu8""
 
 # RPMB W-LUN frame metadata only: never key, data or nonce
-ufs_rpmb_frame(uint8_t region, uint16_t req, uint16_t addr, uint16_t blkcnt, uint32_t counter, uint16_t result, bool key_set, bool any_key) "region %"PRIu8" req %"PRIu16" addr %"PRIu16" blkcnt %"PRIu16" counter %"PRIu32" result %"PRIu16" key_set %d any_key %d"
+ufs_rpmb_frame(uint8_t region, uint16_t req, uint16_t addr, uint16_t blkcnt, uint32_t counter, uint16_t result, bool key_set, bool any_mac, bool req_mac_nonzero) "region %"PRIu8" req %"PRIu16" addr %"PRIu16" blkcnt %"PRIu16" counter %"PRIu32" result %"PRIu16" key_set %d any_mac %d req_mac_nonzero %d"
 
 # HID (Host Initiated Defragmentation)
 ufs_hid_defrag_operation(uint8_t op, uint8_t state) "HID defrag operation 0x%"PRIx8", new state 0x%"PRIx8""
