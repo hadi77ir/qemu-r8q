@@ -7432,3 +7432,34 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     ABL cmdline surface), then re-run ACK arms.
     Path4/2 untouched. Push access-blocked, ahead 3
     + ledger, retry owed.
+218. QFPROM secctl trace, RPMB path 2 (2026-12-29).
+    Commit 0f7bcee427: quirk qfprom-secctl-trace-pc
+    puts named ack sm8250-qfprom-secctl at 0x786000
+    (QFPROM+0x6000, outside 0x5000 ack window) with
+    trace-pc; absent by default, vmstate/guest state
+    unchanged, host-side only, no preset. run258
+    control reproduced: provisioning cmd37 -14,
+    secctl 302 reads all 0, TZ blows sec-data rows
+    every fresh boot, ABL raw 0x1e0=0xc0104000
+    TZ-blown. Hypothesis: gate is already-programmed
+    state, not a missing secctl value. Exact stop:
+    no forcing quirk implemented; path 2 stock-
+    faithful provisioning unproven, accept-any-MAC
+    deviation remains adb/GSI route.
+219. DSI panel id + touch state machines (2026-12-29).
+    Commit a1daad29a8: DSI 0xae94000 panel surface
+    quirks dsi-panel-id-stm (lcd_id 0x805080) /
+    dsi-panel-id-zinitix (0x800000, low byte
+    unverified), DCS DA/DB/DC, DMA/RDBK, r8q-dsi
+    trace; STM FTS + Zinitix ZT7650 protocol state
+    machines on SE5 replacing ACK-id, non-fitted
+    truthful NACK, gpio15 IRQ, tsp chardev
+    tap/down/move/up/swipe, hw-sim inject_touch +
+    scenarios/touch-tap.json. Pair tsp-se5-stm with
+    dsi-panel-id-stm, tsp-se5-zinitix with
+    dsi-panel-id-zinitix; opt-in, no preset.
+    r8q-test 52/52, hw-sim tests pass, dead field
+    rpmb_fuse_ns_mask dropped. Exact stop: local
+    proof only; ABL DSI read shape, lcd_id cmdline,
+    sec_touchscreen registration owed to live arms
+    (stage 220).
