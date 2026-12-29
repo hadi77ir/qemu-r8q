@@ -18394,20 +18394,35 @@ static void test_tsp_zinitix_protocol(void)
 
 static uint32_t dsi_read_cmd(uint8_t cmd)
 {
-    /* Embedded packets: set-max-return 1, DCS read cmd. */
-    uint8_t buf[8] = { 0x37, 0x01, 0x00, 0x00,
-                       0x06, cmd, 0x00, 0x80 };
+    /*
+     * Embedded packets, header [data0, data1, type, flags]
+     * (stage 221 XBL trace): set-max-return 1 as its own
+     * DMA, then DCS read with last|BTA flags, ctrl
+     * embedded|LPM exactly as XBL read_ddi_id sends.
+     */
+    uint8_t maxret[4] = { 0x01, 0x00, 0x37, 0x80 };
+    uint8_t readcmd[4] = { cmd, 0x01, 0x06, 0xa0 };
     int i;
 
-    for (i = 0; i < 8; i += 4) {
-        writel(SCRATCH + i, buf[i] | (buf[i + 1] << 8) |
-               (buf[i + 2] << 16) | ((uint32_t)buf[i + 3] << 24));
+    for (i = 0; i < 4; i++) {
+        memwrite(SCRATCH + i, &maxret[i], 1);
+        memwrite(SCRATCH + 4 + i, &readcmd[i], 1);
     }
-    writel(DSI0_BASE + 0x03c, 1u << 28); /* embedded mode */
+    writel(DSI0_BASE + 0x110, 0x1110101); /* status clear */
+    writel(DSI0_BASE + 0x03c, 0x14000000);
     writel(DSI0_BASE + 0x048, SCRATCH);
-    writel(DSI0_BASE + 0x04c, 8);
+    writel(DSI0_BASE + 0x04c, 4);
     writel(DSI0_BASE + 0x090, 1); /* DMA trigger */
     g_assert_cmpuint(readl(DSI0_BASE + 0x110) & 1, ==, 1);
+    g_assert_cmpuint(readl(DSI0_BASE + 0x110) & (1u << 20),
+                     ==, 0); /* no BTA on write packet */
+    writel(DSI0_BASE + 0x110, 1); /* XBL-style clear */
+    writel(DSI0_BASE + 0x048, SCRATCH + 4);
+    writel(DSI0_BASE + 0x04c, 4);
+    writel(DSI0_BASE + 0x090, 1);
+    /* DMA_DONE BIT(0) + BTA_DONE BIT(20) in INT_CTRL. */
+    g_assert_cmpuint(readl(DSI0_BASE + 0x110) &
+                     (1u | (1u << 20)), ==, 1u | (1u << 20));
     g_assert_cmpuint(readl(DSI0_BASE + 0x1d4) >> 16, ==, 4);
     /* RDBK_DATA0 bswap: [0x21, byte, 0, 0] response. */
     return bswap32(readl(DSI0_BASE + 0x06c));
@@ -18434,10 +18449,13 @@ static void test_dsi_panel_id(void)
     id |= (dsi_read_cmd(0xdc) >> 8) & 0xff;
     g_assert_cmphex(id, ==, 0x805080);
     g_assert_cmphex(dsi_read_cmd(0xda) & 0xff, ==, 0x21);
+    /* Header ECC byte: XBL HAL validates it in software
+     * (stage 221 run278); [21 80 00] ECC is 0x3e. */
+    g_assert_cmphex(dsi_read_cmd(0xda) >> 24, ==, 0x3e);
     /* Long read: max-return 11, module-info cmd 0xa1. */
     {
-        uint8_t buf[8] = { 0x37, 0x0b, 0x00, 0x00,
-                           0x06, 0xa1, 0x00, 0x80 };
+        uint8_t buf[8] = { 0x0b, 0x00, 0x37, 0x00,
+                           0xa1, 0x01, 0x06, 0xa0 };
         int i;
 
         for (i = 0; i < 8; i += 4) {
@@ -18466,6 +18484,23 @@ static void test_dsi_panel_id(void)
     writel(DSI0_BASE + 0x090, 1);
     g_assert_cmphex((bswap32(readl(DSI0_BASE + 0x06c)) >> 8) &
                     0xff, ==, 0x80);
+    /* XBL display-on DCS long write (run261 trace):
+     * header wc=2 type 0x29 flags last|payload. */
+    {
+        uint8_t buf[8] = { 0x02, 0x00, 0x29, 0xc0,
+                           0x29, 0x00, 0x00, 0x00 };
+
+        memwrite(SCRATCH, buf, sizeof(buf));
+        writel(DSI0_BASE + 0x110, 0x1110101);
+        writel(DSI0_BASE + 0x03c, 0x14000000);
+        writel(DSI0_BASE + 0x048, SCRATCH);
+        writel(DSI0_BASE + 0x04c, 8);
+        writel(DSI0_BASE + 0x090, 1);
+        g_assert_cmpuint(readl(DSI0_BASE + 0x110) & 1, ==, 1);
+        g_assert_cmpuint(readl(DSI0_BASE + 0x110) &
+                         (1u << 20), ==, 0);
+        g_assert_cmpuint(readl(DSI0_BASE + 0x008), ==, 0);
+    }
     qtest_end();
 
     /* Zinitix variant: DA/DB/DC assemble 0x800000. */
@@ -18475,6 +18510,91 @@ static void test_dsi_panel_id(void)
     id |= ((dsi_read_cmd(0xdb) >> 8) & 0xff) << 8;
     id |= (dsi_read_cmd(0xdc) >> 8) & 0xff;
     g_assert_cmphex(id, ==, 0x800000);
+    qtest_end();
+}
+
+/*
+ * Panel/touch configuration matrix (TOUCH-SURFACE.md):
+ * every evidenced pairing presents its lcd_id over DSI
+ * DA/DB/DC and serves exactly its touch controller on
+ * SE5 (other address NACK).  Invalid pairs are refused
+ * at machine init with a named reason (CLI-verified).
+ */
+static void test_panel_config(void)
+{
+    static const struct {
+        const char *machine;
+        uint32_t lcd_id;
+        int slave; /* 0 none, 1 nack, 2 stm, 3 zinitix */
+    } configs[] = {
+        { "panel=ams646yd01,touch=stm-fts5cu56a",
+          0x805080, 2 },
+        { "panel=ams646yd01,touch=stm-fts5cu56a,"
+          "lcd-id=0x805081", 0x805081, 2 },
+        { "panel=ams646yd01,touch=zinitix-zt7650",
+          0x80000a, 3 },
+        { "panel=ams646yd01,touch=zinitix-zt7650m",
+          0x804000, 3 },
+        { "panel=ams646yb01,touch=zinitix-zt7650",
+          0x800040, 3 },
+        { "panel=ams646yb01,touch=zinitix-zt7650,"
+          "lcd-id=0x800042", 0x800042, 3 },
+        { "panel=ams646yd01,touch=none", 0x805080, 0 },
+        { "panel=pba,touch=nack", 0xffffff, 1 },
+    };
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(configs); i++) {
+        g_autofree char *args = g_strdup_printf(
+            "-machine r8q,quirks=none,%s "
+            "-m 512M -smp 2 -display none",
+            configs[i].machine);
+        uint32_t id;
+        uint8_t rx[8];
+
+        qtest_start(args);
+        id = ((dsi_read_cmd(0xda) >> 8) & 0xff) << 16;
+        id |= ((dsi_read_cmd(0xdb) >> 8) & 0xff) << 8;
+        id |= (dsi_read_cmd(0xdc) >> 8) & 0xff;
+        g_assert_cmphex(id, ==, configs[i].lcd_id);
+        if (configs[i].slave == 0) {
+            g_assert_cmphex(readl(GENI_SE5_BASE + GENI_FW_REV),
+                            ==, 0);
+        } else {
+            g_assert_cmpuint(
+                (readl(GENI_SE5_BASE + GENI_FW_REV) >> 8) &
+                0xff, ==, 3);
+        }
+        if (configs[i].slave == 2) {
+            se5_write_read(0x49, (const uint8_t[]){ 0x22 },
+                           1, rx, 5);
+            g_assert_cmphex(rx[2], ==, 0x48);
+            g_assert_cmpuint(se5_cmd(4, 0x20) & GENI_IRQ_GP1,
+                             ==, GENI_IRQ_GP1);
+        } else if (configs[i].slave == 3) {
+            se5_write_read(0x20,
+                           (const uint8_t[]){ 0x2c, 0x01 },
+                           2, rx, 2);
+            g_assert_cmphex(rx[0], ==, 0xaa);
+            g_assert_cmpuint(se5_cmd(4, 0x49) & GENI_IRQ_GP1,
+                             ==, GENI_IRQ_GP1);
+        } else if (configs[i].slave == 1) {
+            g_assert_cmpuint(se5_cmd(4, 0x20) & GENI_IRQ_GP1,
+                             ==, GENI_IRQ_GP1);
+            writel(GENI_SE5_BASE + GENI_M_IRQ_CLR,
+                   GENI_IRQ_GP1 | GENI_IRQ_FAILURE);
+            g_assert_cmpuint(se5_cmd(4, 0x49) & GENI_IRQ_GP1,
+                             ==, GENI_IRQ_GP1);
+        }
+        qtest_end();
+    }
+
+    /* Default panel=none: no DSI surface, no SE5. */
+    qtest_start("-machine r8q,quirks=none,panel=none,"
+                "touch=none -m 512M -smp 2 -display none");
+    writel(DSI0_BASE + 0x090, 1);
+    g_assert_cmpuint(readl(DSI0_BASE + 0x110) & 1, ==, 0);
+    g_assert_cmphex(readl(GENI_SE5_BASE + GENI_FW_REV), ==, 0);
     qtest_end();
 }
 
@@ -18958,5 +19078,6 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/tsp-zinitix-protocol",
                    test_tsp_zinitix_protocol);
     qtest_add_func("/r8q/dsi-panel-id", test_dsi_panel_id);
+    qtest_add_func("/r8q/panel-config", test_panel_config);
     return g_test_run();
 }

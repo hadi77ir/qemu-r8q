@@ -21,10 +21,12 @@
 #include "hw/arm/sm8250-mhi.h"
 #include "hw/arm/sm8250-cci.h"
 #include "hw/arm/sm8250-geni-i2c.h"
+#include "hw/arm/r8q-panel.h"
 #include "hw/arm/sm8250-geni-uart.h"
 #include "hw/char/pl011.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
+#include "monitor/qdev.h"
 #include "hw/misc/r8q-strict.h"
 #include "hw/quirks.h"
 #include "hw/misc/unimp.h"
@@ -9081,6 +9083,10 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     if (quirks_enabled("max77705-vbus-extcon")) {
         DeviceState *geni = qdev_new(TYPE_SM8250_GENI_I2C);
 
+        /* Stable vmstate id: quirk-dependent device count
+         * must not shift instance mapping between capture
+         * and resume (stage 221 run279 load failure). */
+        qdev_set_id(geni, "geni-se0-max77705", &error_fatal);
         max77705_geni = geni;
         if (quirks_enabled("dwc3-virtual-host")) {
             /* Cable truth owned by usb-peer ATTACH. */
@@ -9111,14 +9117,30 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * (below) for tsp-irq gpio15 in / tsp_ldo_en
      * gpio92 out observation.
      */
-    if (quirks_enabled("tsp-se5-i2c") ||
-        quirks_enabled("tsp-se5-zinitix") ||
-        quirks_enabled("tsp-se5-stm")) {
+    if (r8q_panel_configured() ?
+        r8q_panel_touch_slave() != R8Q_TOUCH_SLAVE_NONE :
+        (quirks_enabled("tsp-se5-i2c") ||
+         quirks_enabled("tsp-se5-zinitix") ||
+         quirks_enabled("tsp-se5-stm"))) {
         DeviceState *geni = qdev_new(TYPE_SM8250_GENI_I2C);
         uint32_t slave_set = GENI_I2C_SLAVES_TSP_NACK;
 
-        if (quirks_enabled("tsp-se5-zinitix") &&
-            quirks_enabled("tsp-se5-stm")) {
+        if (r8q_panel_configured()) {
+            /* panel=/touch= configuration (r8q-panel.c);
+             * ZT7650M shares the ZT7650 protocol machine,
+             * its page-size/fw differences unmodelled. */
+            switch (r8q_panel_touch_slave()) {
+            case R8Q_TOUCH_SLAVE_STM:
+                slave_set = GENI_I2C_SLAVES_TSP_STM;
+                break;
+            case R8Q_TOUCH_SLAVE_ZINITIX:
+                slave_set = GENI_I2C_SLAVES_TSP_ZINITIX;
+                break;
+            default:
+                break;
+            }
+        } else if (quirks_enabled("tsp-se5-zinitix") &&
+                   quirks_enabled("tsp-se5-stm")) {
             error_report("sm8250: both tsp ACK quirks set, "
                          "serving NACK both");
         } else if (quirks_enabled("tsp-se5-zinitix")) {
@@ -9127,6 +9149,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
             slave_set = GENI_I2C_SLAVES_TSP_STM;
         }
         qdev_prop_set_uint32(geni, "slave-set", slave_set);
+        qdev_set_id(geni, "geni-se5-tsp", &error_fatal);
         tsp_geni = geni;
         sysbus_realize_and_unref(SYS_BUS_DEVICE(geni),
                                  &error_fatal);

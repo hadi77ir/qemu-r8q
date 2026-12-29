@@ -1879,9 +1879,13 @@ static const VMStateDescription vmstate_geni_i2c_tsp = {
 };
 
 /* Touch protocol state; separate subsection so stage-217
- * snapshots (v1 only) still load with zeroed state. */
+ * snapshots (v1 only) still load with zeroed state.
+ * Name must not extend the "/tsp" subsection name:
+ * vmstate subsection load prefix-matches the parent
+ * name, so "/tsp2" was claimed by "/tsp" and rejected
+ * (stage 221 run279-282 resume load failure). */
 static const VMStateDescription vmstate_geni_i2c_tsp2 = {
-    .name = TYPE_SM8250_GENI_I2C "/tsp2",
+    .name = TYPE_SM8250_GENI_I2C "/touch",
     .version_id = 1,
     .minimum_version_id = 1,
     .needed = geni_i2c_tsp_needed,

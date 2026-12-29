@@ -17,6 +17,7 @@
 #include "qemu/osdep.h"
 #include "hw/arm/boot.h"
 #include "hw/arm/machines-qom.h"
+#include "hw/arm/r8q-panel.h"
 #include "hw/arm/sm8250.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
@@ -56,6 +57,9 @@ struct R8qMachineState {
     Sm8250State soc;
     bool guest_el2;
     bool stock_boot;
+    char *panel;
+    char *touch;
+    uint64_t lcd_id;
     uint64_t stock_entry;
     uint64_t pbl_sbl1_entry;
     uint64_t strict_poll_limit;
@@ -400,6 +404,41 @@ static void r8q_set_quirks(Object *obj, const char *value,
                            Error **errp)
 {
     quirks_resolve(value, errp);
+}
+
+/*
+ * Panel/touch board configuration (r8q-panel.c): stored
+ * here, validated as a pair in r8q_init so property order
+ * does not matter.
+ */
+static char *r8q_get_panel(Object *obj, Error **errp)
+{
+    return g_strdup(R8Q_MACHINE(obj)->panel ?
+                    R8Q_MACHINE(obj)->panel : "none");
+}
+
+static void r8q_set_panel(Object *obj, const char *value,
+                          Error **errp)
+{
+    R8qMachineState *s = R8Q_MACHINE(obj);
+
+    g_free(s->panel);
+    s->panel = g_strdup(value);
+}
+
+static char *r8q_get_touch(Object *obj, Error **errp)
+{
+    return g_strdup(R8Q_MACHINE(obj)->touch ?
+                    R8Q_MACHINE(obj)->touch : "none");
+}
+
+static void r8q_set_touch(Object *obj, const char *value,
+                          Error **errp)
+{
+    R8qMachineState *s = R8Q_MACHINE(obj);
+
+    g_free(s->touch);
+    s->touch = g_strdup(value);
 }
 
 
@@ -1345,6 +1384,28 @@ static void r8q_init(MachineState *machine)
         exit(1);
     }
     quirks_register_vmstate();
+    {
+        Error *err = NULL;
+
+        if (!r8q_panel_configure(s->panel, s->touch,
+                                 s->lcd_id, &err)) {
+            error_report("%s", error_get_pretty(err));
+            exit(1);
+        }
+        if (r8q_panel_configured() &&
+            (quirks_enabled("dsi-panel-id-stm") ||
+             quirks_enabled("dsi-panel-id-zinitix") ||
+             quirks_enabled("tsp-se5-i2c") ||
+             quirks_enabled("tsp-se5-stm") ||
+             quirks_enabled("tsp-se5-zinitix"))) {
+            error_report("r8q panel: panel=/touch= and the "
+                         "dsi-panel-id-*/tsp-se5-* quirk "
+                         "aliases are mutually exclusive; "
+                         "use one configuration surface");
+            exit(1);
+        }
+        r8q_panel_register_vmstate();
+    }
     r8q_strict_set_poll_limit(s->strict_poll_limit);
     object_initialize_child(OBJECT(machine), "soc", &s->soc, TYPE_SM8250);
     object_property_set_bool(OBJECT(&s->soc), "guest-el2", s->guest_el2,
@@ -1440,6 +1501,20 @@ static void r8q_machine_class_init(ObjectClass *oc, const void *data)
         "none|mainline|stock-hyj1|stock-gsi|installer|all, "
         "+id/-id overrides; getter returns the resolved set "
         "(default: stock-hyj1)");
+    object_class_property_add_str(oc, "panel",
+                                  r8q_get_panel, r8q_set_panel);
+    object_class_property_set_description(oc, "panel",
+        "Fitted display panel model: none|ams646yd01|"
+        "ams646yb01|ams646uj10|pba (default: none, no DSI "
+        "panel-id surface, lcd_id=0; pair with touch=, see "
+        "contrib/r8q/TOUCH-SURFACE.md matrix)");
+    object_class_property_add_str(oc, "touch",
+                                  r8q_get_touch, r8q_set_touch);
+    object_class_property_set_description(oc, "touch",
+        "Fitted touch controller: none|nack|stm-fts5cu56a|"
+        "zinitix-zt7650|zinitix-zt7650m|melfas|st-fts-se13 "
+        "(default: none; invalid panel/touch pairs are "
+        "refused with the evidenced reason)");
     object_class_property_add_str(oc, "strict-validation-summary",
                                   r8q_get_strict_summary, NULL);
     object_class_property_set_description(oc,
@@ -1461,6 +1536,12 @@ static void r8q_machine_instance_init(Object *obj)
         "strict-validation-poll-limit",
         "Poll-spin violation bound in consecutive status reads "
         "(0 = per-register default, 5000000)");
+    object_property_add_uint64_ptr(obj, "lcd-id", &s->lcd_id,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "lcd-id",
+        "Panel lcd_id revision within the evidenced set for "
+        "the panel=/touch= pair, hex (0 = pair default; "
+        "e.g. ams646yd01+stm-fts5cu56a: 0x805080|0x805081)");
     object_property_add_uint64_ptr(obj, "stock-entry", &s->stock_entry,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_set_description(obj, "stock-entry",
