@@ -7331,3 +7331,19 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     research; path 4/ABL deviation not
     implemented, path 2 stays deferred, both
     Augustus's call.
+214. Adb surfaces outside vbmeta (2026-12-29).
+    contrib/r8q/ADB-SURFACES.md: vbmeta covers
+    boot/dtbo/optics/prism/product/recovery/vendor;
+    persist/param/sec_efs/misc/metadata/cache/omr/
+    userdata uncovered. persistent_properties
+    protobuf + legacy per-file props verified AOSP
+    format but DE/metadata-encrypted, keys TZ-only
+    offline. adb_enabled CE storage, worse.
+    Cmdline/bootconfig/misc BCB no usb consumer.
+    Stock persist.img ext4 sensors/ only. Live CDC
+    ACM AT surface hypothesis (Samsung AT port on
+    04e8:6860 documented elsewhere), smallest arm
+    read-only AT/ATI/DEVCONINFO probe next stock
+    boot. Touch-to-Settings largest stock-faithful
+    arm. Path 4 not implemented, path 2 deferred,
+    Augustus decision pending.
