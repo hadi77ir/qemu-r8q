@@ -7463,3 +7463,32 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     proof only; ABL DSI read shape, lcd_id cmdline,
     sec_touchscreen registration owed to live arms
     (stage 220).
+220. Touch live arms run259 (2026-12-29).
+    Container delta sync (touch219 + tspfix patches
+    over patch stack, backup /work/pre-stage219-
+    backup), build CPUs10-11, touch/DSI qtest 4/4.
+    First launch exposed tsp-chardev -global claiming
+    on SE0 MAX77705 instance; fixed b548368509
+    (string id, SE5-only claim in realize, qtest
+    regression with SE0 present). Arms from run255
+    composed150 resume, cap300, tsp chardev socket:
+    stm tsp-se5-stm/dsi-panel-id-stm and zinitix
+    tsp-se5-zinitix/dsi-panel-id-zinitix, both rc0
+    wall ~305s, no regression (init/zygote/surface-
+    flinger up). Identical verdict both: cmdline
+    lcd_id=0x000000, get_lcd_attached LCD_ID=0x0,
+    t=31.336 zt_ts_probe and fts_parse_dt both
+    "lcd is not attached 0", fts_probe failed(-19),
+    zero sec_touchscreen, zero SE5 transfers,
+    r8q-dsi trace banner only (no DMA/RDBK packets),
+    tsp_ldo_en gpio92 on, i2c_geni 994000 registers.
+    Exact stop: composed150 snapshot is post-ABL, so
+    lcd_id=0 is baked into cmdline and kernel does
+    not re-read panel id for 0; resume arms cannot
+    exercise the DSI surface. Next evidence is a
+    fresh-boot capture arm with dsi-panel-id-* set
+    from ABL phase (does stock ABL issue the modelled
+    DMA/DCS read, what lcd_id lands in cmdline),
+    then a new snapshot for touch probe/input arms.
+    Fitted controller still unknown. Pristine
+    untouched, daemon single, scratch untouched.
