@@ -56,6 +56,7 @@
 #include "migration/vmstate.h"
 #include "hw/arm/sm8250-geni-i2c.h"
 #include "hw/quirks.h"
+#include "chardev/char.h"
 
 /* GENI SE common registers (qcom-geni-se.h) */
 #define GENI_FORCE_DEFAULT_REG   0x020
@@ -1782,7 +1783,18 @@ static void geni_i2c_realize(DeviceState *dev, Error **errp)
 {
     Sm8250GeniI2cState *s = SM8250_GENI_I2C(dev);
 
-    if (qemu_chr_fe_backend_connected(&s->tsp_chr)) {
+    if (s->tsp_chr_id &&
+        s->slave_set != GENI_I2C_SLAVES_MAX77705) {
+        Chardev *chr = qemu_chr_find(s->tsp_chr_id);
+
+        if (!chr) {
+            error_setg(errp, "tsp-chardev '%s' not found",
+                       s->tsp_chr_id);
+            return;
+        }
+        if (!qemu_chr_fe_init(&s->tsp_chr, chr, errp)) {
+            return;
+        }
         qemu_chr_fe_set_handlers(&s->tsp_chr, tsp_chr_can_read,
                                  tsp_chr_read, NULL, NULL, s,
                                  NULL, true);
@@ -1838,7 +1850,12 @@ static const Property geni_i2c_props[] = {
                      vbus_present, true),
     DEFINE_PROP_UINT32("slave-set", Sm8250GeniI2cState,
                        slave_set, GENI_I2C_SLAVES_MAX77705),
-    DEFINE_PROP_CHR("tsp-chardev", Sm8250GeniI2cState, tsp_chr),
+    /* String id, not DEFINE_PROP_CHR: -global reaches
+     * every GENI instance (SE0 MAX77705 included) and a
+     * chardev can be claimed once, so only the SE5 touch
+     * instance claims it, in realize. */
+    DEFINE_PROP_STRING("tsp-chardev", Sm8250GeniI2cState,
+                       tsp_chr_id),
 };
 
 static bool geni_i2c_tsp_needed(void *opaque)

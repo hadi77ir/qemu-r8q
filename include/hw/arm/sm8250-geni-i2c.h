@@ -111,6 +111,7 @@ struct Sm8250GeniI2cState {
      * Tap/swipe injection arrives as text lines on the
      * tsp-chardev backend (hw-sim inject_touch). */
     CharFrontend tsp_chr;
+    char *tsp_chr_id; /* deferred claim: see realize */
     uint8_t tsp_cmd[8];
     uint32_t tsp_cmd_len;
     bool tsp_ldo_en;

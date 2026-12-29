@@ -18230,7 +18230,7 @@ static void test_tsp_stm_protocol(void)
     int fd;
 
     unlink("/tmp/r8q-tsp-stm.sock");
-    qtest_start("-machine r8q,quirks=tsp-se5-stm "
+    qtest_start("-machine r8q,quirks=max77705-vbus-extcon/tsp-se5-stm "
                 "-chardev socket,id=tsp,path=/tmp/r8q-tsp-stm.sock,"
                 "server=on,wait=off "
                 "-global sm8250-geni-i2c.tsp-chardev=tsp "
