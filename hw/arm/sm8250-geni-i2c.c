@@ -1302,11 +1302,24 @@ static void geni_i2c_start_rx(Sm8250GeniI2cState *s)
      * is complete once RX bytes sit in the FIFO, so latch
      * CMD_DONE with RX_LAST/WATERMARK; FIFO data stays
      * readable after finish until drained.
+     *
+     * RX_LAST latches for every RX length, not only a
+     * single word: the i2c-qcom-geni handler drains the
+     * RX FIFO only when M_RX_FIFO_WATERMARK or
+     * M_RX_FIFO_LAST is in the status it reads, and
+     * completes on CMD_DONE either way.  Guest RX
+     * watermark is 15 words, so a 16-byte FTS event read
+     * (4 words) never raises WATERMARK; latching LAST
+     * only for <=4 bytes left every longer SE5 read
+     * undrained and the guest buffer zero (run283 STM
+     * READY/chip-id and Zinitix version reads), while
+     * 1-byte SE0 reads worked.  All RX bytes are in the
+     * FIFO at once here, so the final word is present:
+     * that is what RX_LAST reports.  Edge-latched, so a
+     * clear without drain stays clear (run126).
      */
     geni_i2c_refresh_watermarks(s);
-    if (s->rx_total <= 4) {
-        s->m_irq_status |= M_RX_FIFO_LAST;
-    }
+    s->m_irq_status |= M_RX_FIFO_LAST;
     geni_i2c_finish(s);
 }
 

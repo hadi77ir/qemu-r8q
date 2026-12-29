@@ -53,4 +53,4 @@ The reader is XBL DisplayDxe `read_ddi_id`, not ABL: set-maximum-return `01 00 3
 
 ## Exact stop / options for Augustus
 
-Exact stop is recorded per stage in BOOTCHAIN-STATUS.md (stage 221: fresh-boot arms per pairing, run283). Fitted controller remains unknown, ZT7650M lcd_id low byte and AMS646UJ10 lcd_id unverified, SE13/Melfas unmodelled, firmware-update flash paths and AOD/FOD/gesture/secure-touch modes unmodelled, no screenshot surface for Settings coordinates.
+Exact stop is recorded per stage in BOOTCHAIN-STATUS.md (stage 222: GENI RX_LAST latched for every RX length, run284 resume arms deliver READY/chip-id/version to guest on STM and Zinitix pairings, sec_touchscreen at t≈31.4 both). Fitted controller remains unknown, ZT7650M lcd_id low byte and AMS646UJ10 lcd_id unverified, SE13/Melfas unmodelled, firmware-update flash paths and AOD/FOD/gesture/secure-touch modes unmodelled, no screenshot surface for Settings coordinates — that framebuffer evidence is the next surface before any tap mapping.

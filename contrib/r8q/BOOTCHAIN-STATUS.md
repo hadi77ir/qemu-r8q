@@ -7562,3 +7562,36 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     is next surface; fitted controller still unknown,
     each arm simulates one variant. Daemon single
     untouched, scratch untouched.
+222. GENI RX_LAST delivery fix, run284 (2026-12-29).
+    Run283 re-read: both controllers' guest buffers
+    were zero (STM READY/chip-id, Zinitix cur version
+    0x0 vs model 0xff), not STM-specific; 1-byte SE0
+    reads worked. Cause: model latched M_RX_FIFO_LAST
+    only for rx_total<=4, guest RX watermark is 15
+    words, and the i2c-qcom-geni handler drains RX
+    only on WATERMARK|LAST while completing on
+    CMD_DONE either way, so every longer SE5 read
+    completed undrained. Fix: start_rx latches
+    RX_LAST for every RX length (all bytes in FIFO,
+    final word present; edge-latched, run126 clear-
+    without-drain stays clear). qtest se5 helpers now
+    set guest watermark 15 and assert LAST latched /
+    WATERMARK clear below threshold. Container build
+    CPUs10-11, delta patch applied over geni-fix
+    tree: touch/max77705 qtests pass, 49/51 list pass;
+    strict-gcc-uart and dsi-panel-id fail on container
+    delta-tree skew (panel-config test absent there),
+    unrelated to this change, local tree canonical.
+    Run284 resume-only arms from run283 snapshots,
+    both rc0: yd01+stm wait_for_ready 09 first poll,
+    zero Time Over, version FFFF/FFFF/FFFF, chip-id
+    hw 36 48, sec_touchscreen t=31.364 (was 68.860),
+    probe done t=42.186 (was 80.884); yd01+zt7650
+    cur version 0xff, no fw upgrade download,
+    mini_init ok, sec_touchscreen t=31.442 (was
+    41.613). Exact stop: touch input registers with
+    delivered events on both pairings; next surface
+    is framebuffer/screenshot evidence for Settings
+    tap mapping (no guessed coordinates), then stock
+    Settings OEM-unlock path S0-S5. Fitted controller
+    still unknown. Scratch untouched.

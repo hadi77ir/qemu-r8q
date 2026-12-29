@@ -18060,6 +18060,11 @@ static void se5_write_read(uint8_t addr, const uint8_t *tx,
 
     writel(GENI_SE5_BASE + GENI_TX_LEN, txlen);
     writel(GENI_SE5_BASE + GENI_RX_LEN, rxlen);
+    /* Guest RX watermark (run283): 15 words.  The stock
+     * handler drains RX only on WATERMARK|LAST, so LAST
+     * must latch even when the read is several words
+     * (16-byte FTS event) below the watermark. */
+    writel(GENI_SE5_BASE + GENI_RX_WM, 15);
     writel(GENI_SE5_BASE + GENI_M_CMD0, GENI_CMD(3, addr));
     for (i = 0; i < txlen; i += 4) {
         uint32_t word = 0, j;
@@ -18071,6 +18076,15 @@ static void se5_write_read(uint8_t addr, const uint8_t *tx,
     }
     g_assert_cmpuint(readl(GENI_SE5_BASE + GENI_M_IRQ_ST) &
                      GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    if (rxlen) {
+        g_assert_cmpuint(readl(GENI_SE5_BASE + GENI_M_IRQ_ST) &
+                         GENI_IRQ_RX_LAST, ==, GENI_IRQ_RX_LAST);
+        if ((rxlen + 3) / 4 < 15) {
+            g_assert_cmpuint(readl(GENI_SE5_BASE +
+                                   GENI_M_IRQ_ST) &
+                             GENI_IRQ_RX_WM, ==, 0);
+        }
+    }
     for (i = 0; i < rxlen; i += 4) {
         uint32_t word = readl(GENI_SE5_BASE + GENI_RX_FIFO);
         uint32_t j;
@@ -18172,9 +18186,14 @@ static void se5_read(uint8_t addr, uint8_t *rx, uint32_t rxlen)
 
     writel(GENI_SE5_BASE + GENI_TX_LEN, 0);
     writel(GENI_SE5_BASE + GENI_RX_LEN, rxlen);
+    writel(GENI_SE5_BASE + GENI_RX_WM, 15);
     writel(GENI_SE5_BASE + GENI_M_CMD0, GENI_CMD(2, addr));
     g_assert_cmpuint(readl(GENI_SE5_BASE + GENI_M_IRQ_ST) &
                      GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    if (rxlen) {
+        g_assert_cmpuint(readl(GENI_SE5_BASE + GENI_M_IRQ_ST) &
+                         GENI_IRQ_RX_LAST, ==, GENI_IRQ_RX_LAST);
+    }
     for (i = 0; i < rxlen; i += 4) {
         uint32_t word = readl(GENI_SE5_BASE + GENI_RX_FIFO);
         uint32_t j;
