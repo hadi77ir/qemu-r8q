@@ -7492,3 +7492,73 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     then a new snapshot for touch probe/input arms.
     Fitted controller still unknown. Pristine
     untouched, daemon single, scratch untouched.
+221. Fresh-boot panel-id arms, panel/touch parameter
+    (2026-12-29). Run260 fresh captures (capture150
+    quirks + dsi-panel-id-{stm,zinitix}, resume new
+    snapshot): reader is XBL DisplayDxe read_ddi_id,
+    not ABL; dump_dsi ERROR, ids ff/ff/ff,
+    mipi_error_flag fail, PBA booting, lcd_id=0xffffff,
+    both touch drivers "lcd is not attached FFFFFF"
+    t=31.336, zero SE5/sec_touchscreen. Run261 bounded
+    trace: embedded DMA header is [data0,data1,type,
+    flags] (last|payload|BTA bits 7/6/5), set-max-
+    return 01 00 37 80, DCS reads da/db/dc 01 06 a0,
+    DMA ctrl 0x14000000; XBL polled INT_CTRL 764x
+    value 1 waiting BTA. Kernel dsi_ctrl_hw_cmn.c:
+    DMA_DONE BIT(0), BTA_DONE BIT(20) (model had enum
+    index BIT(5)). Model fixed header parse, BTA bit,
+    INT status/enable W1C, DSI_STATUS error-only,
+    bounded r8q-dsi/r8q-mdss trace. Run262 both arms:
+    BTA INT 0x100001, RDBK DATA0 0x21<byte>0000,
+    panel matched ID 58, 1080x2400, panel-init stream,
+    but response_size 0, ids zero, lcd_id=0x000000,
+    touch gate fail. Run263-277 diagnostics refuted
+    RDBK lane packing (markers, DATA3 mirror, LE),
+    long-read 1c forms, ACK_ERR, FIFO empty bits,
+    MDSS reads, HW_VERSION, INT/PHY/TIMEOUT sweeps,
+    DMA-buffer writeback: response_size stayed 0.
+    Stock XBL disassembly (mipi_dsi_read_cmd ->
+    HAL_DSI_ReadPacket): RDBK DATA3-0 bswap into
+    16-byte buffer, short datatype at +12 / long 1a/1c
+    scan from +10, header ECC byte validated in
+    software against MIPI table; model ECC was 0.
+    r8q_dsi_ecc added to short/long replies. Run278
+    STM capture: response_size 2 DA/DB/DC, ids
+    80/50/80, panel matched, lcd_id=0x805080 cmdline.
+    Panel/touch is now explicit machine parameters
+    panel=/touch=/lcd-id= (hw/arm/r8q-panel.c, matrix
+    + parameters/metrics in TOUCH-SURFACE.md):
+    ams646yd01+stm 805080/805081, +zinitix-zt7650
+    80000a, +zinitix-zt7650m 804000 (low byte
+    unverified), ams646yb01+zinitix 800040/41/42,
+    panel-only/nack, pba ffffff; ams646uj10 (lcd_id
+    unknown), melfas (dtbo-disabled), st-fts-se13
+    (unmodelled) and gate-less pairs refused with
+    named reason; default panel=none lcd_id=0;
+    dsi-panel-id-*/tsp-se5-* quirks remain aliases,
+    mixing refused; resolved config vmstate-pinned
+    (r8q-panel section), snapshot.py --panel/--touch/
+    --lcd-id. qtest /r8q/panel-config per
+    configuration + ECC assertion, r8q-test 53/53,
+    invalid pairs CLI-refused rc1. Run279-282 resume
+    load failed: geni-i2c vmstate subsection "/tsp2"
+    prefix-claimed by "/tsp" in subsection load;
+    renamed "/touch", GENI instances given stable
+    qdev ids, verify round-trip PASS. Run283 fresh
+    capture+resume per pairing, all rc0: yd01+stm
+    lcd_id 805080, zt gate-reject, fts_probe lcdtype
+    805080, sec_touchscreen input3 t=68.860, probe
+    done t=80.884; yd01+zt7650 80000a, zt_ts_probe
+    zt7650m_enabled:0, sec_touchscreen t=41.613;
+    yb01+zt7650 800040 EA8079B cmdline panel,
+    sec_touchscreen t=41.613; yd01+zt7650m 804000,
+    zt7650m_enabled:1 page 128 zt7650m fw,
+    sec_touchscreen t=48.973. SE5 transfers live all
+    arms. Exact stop: STM guest event reads return
+    zeros (wait_for_ready/echo 12s timeouts, chip-id
+    zeros in guest) while model returns READY/echo/ID
+    bytes on SE5; probe completes and registers
+    despite it. GENI RX delivery for FTS event reads
+    is next surface; fitted controller still unknown,
+    each arm simulates one variant. Daemon single
+    untouched, scratch untouched.

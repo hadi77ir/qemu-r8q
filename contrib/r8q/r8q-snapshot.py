@@ -177,11 +177,19 @@ def launch(args, tag, extra, paused=True, gdb=True):
         os.unlink(qmp_path)
     except FileNotFoundError:
         pass
+    panel = ""
+    if getattr(args, "panel", None):
+        panel += f",panel={args.panel}"
+    if getattr(args, "touch", None):
+        panel += f",touch={args.touch}"
+    if getattr(args, "lcd_id", None):
+        panel += f",lcd-id={args.lcd_id}"
     cmd = [args.qemu,
            "-machine",
            "r8q,stock-boot=on,stock-entry=0x1469b000,"
            f"strict-validation={getattr(args, 'strict_validation', 'warn')},"
-           f"quirks={getattr(args, 'quirks', 'stock-hyj1')}",
+           f"quirks={getattr(args, 'quirks', 'stock-hyj1')}"
+           f"{panel}",
            "-smp", str(getattr(args, "smp", 1)), "-m", "8G",
            ] + (["-accel", args.accel]
                 if getattr(args, "accel", None) else []) + \
@@ -1213,6 +1221,16 @@ def main():
                          "is a throughput probe, not a proof")
     ap.add_argument("--quirks", default="stock-hyj1",
                     help="quirks preset/spec passed to machine")
+    ap.add_argument("--panel", default=None,
+                    help="machine panel= model, e.g. "
+                         "ams646yd01 (TOUCH-SURFACE.md matrix); "
+                         "capture and resume must match")
+    ap.add_argument("--touch", default=None,
+                    help="machine touch= controller, e.g. "
+                         "stm-fts5cu56a; capture/resume match")
+    ap.add_argument("--lcd-id", default=None,
+                    help="machine lcd-id= revision, e.g. "
+                         "0x805081; capture/resume match")
     ap.add_argument("--snapshot-sha256", default=None,
                     help="check: expected snapshot sha256 pin")
     ap.add_argument("--stop-samples", action="store_true",
