@@ -7347,3 +7347,30 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     boot. Touch-to-Settings largest stock-faithful
     arm. Path 4 not implemented, path 2 deferred,
     Augustus decision pending.
+215. CDC ACM AT probe + partition strings sweep
+    (2026-12-29). contrib/r8q/at-probe.py: read-only
+    allowlist (AT/ATI/AT+DEVCONINFO/...), refuses
+    state-changing/unlock commands, CDC line-coding
+    + DTR setup, response/stall/silence JSON;
+    test_at_probe 5/5. Research: Samsung ACM on
+    04e8:6860 is AT port elsewhere (galaxy-at-tool,
+    keyguard-gated); AT+USBDEBUG old models,
+    AT+SWATD/ACTIVATE service surface -- none
+    executed. run254 stock resume snapshot-mode
+    composed150, CPUs 10-11: enumeration 04e8:6860
+    MTP+CDC ACM (0x83/0x02)+vendor, setup ok,
+    bulk OUT ok x3, bulk IN NAK silence x3,
+    verdict at-absent-silence. Guest log names why:
+    acm function enabled/linked but vendor.atfwd
+    cannot start, /vendor/bin/ATFWD-daemon missing
+    in stock vendor; modem simulated, no AP-side AT
+    parser. Surface 5 closed. Strings sweep stock
+    disk ranges: param 61 nonzero bytes no hits,
+    omr no hits, sec_efs only usb_hw_param(.log)
+    filename, cache hits logs + USBSettings.apk
+    dalvik listing only, persist/misc none. No
+    usb/adb prop consumer in param/sec_efs/cache/
+    omr; surface 4 closed. Remaining adb surfaces:
+    touch-to-Settings (7), path 4 / path 2 deferred,
+    Augustus decision pending. Pristine untouched,
+    daemon restored after run.

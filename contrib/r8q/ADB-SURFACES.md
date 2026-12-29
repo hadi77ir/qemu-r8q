@@ -18,13 +18,13 @@ UsbDeviceManager reads `persist.sys.usb.config` for default functions and reconc
 
 `androidboot.*` becomes `ro.boot.*` only; no init/vendor rc hook on this build reads a usb-config boot prop (stage 205 assessment, vendor `init.qcom.usb.rc` keys off `sys.usb.config`/`persist.sys.usb.config` only). Bootconfig lives in vendor_boot/boot images, both vbmeta-covered. `misc` holds the bootloader control block (boot-recovery command, slot/recovery fields; stock `misc.bin` strings confirm BCB + signer metadata) — no usb/adb field known. Smallest arm: none; closed unless vendor rc grep on extracted vendor image finds a `ro.boot.*usb*` consumer (cheap check, do it when vendor is extracted for other work).
 
-## 4. persist / param / sec_efs / cache / omr partitions (verified persist, hypothesis rest)
+## 4. persist / param / sec_efs / cache / omr partitions (closed stage 215)
 
-Stock `persist.img` unsparsed and listed: ext4 containing only `sensors/` — Qualcomm persist, no property files, no usb config. `param` holds boot/splash/recovery configuration (up_param images, debug-level style fields on Samsung generally); no primary evidence of a usb/adb field, and ABL-side consumption would be bootloader state, not Android config. `sec_efs`/`efs` hold factory/modem identity data. `cache`/`omr` are update/OMC staging. None has a known consumer that sets `persist.sys.usb.config` or starts adbd. Smallest arm: strings/grep sweep of param/sec_efs/cache/omr from the stock disk for `usb`, `adb`, `debug` keys before any boot arm; a hit with a plausible consumer is required to proceed.
+Stock `persist.img` unsparsed and listed: ext4 containing only `sensors/` — Qualcomm persist, no property files, no usb config. `param` holds boot/splash/recovery configuration (up_param images, debug-level style fields on Samsung generally); no primary evidence of a usb/adb field, and ABL-side consumption would be bootloader state, not Android config. `sec_efs`/`efs` hold factory/modem identity data. `cache`/`omr` are update/OMC staging. None has a known consumer that sets `persist.sys.usb.config` or starts adbd. Sweep done stage 215 on stock disk ranges: param 61 nonzero bytes, no hits; omr no hits; sec_efs only `usb_hw_param`/`usb_hw_param.log` filename; cache hits are logs plus a USBSettings.apk dalvik-cache listing; persist/misc none. No usb/adb prop consumer. Closed.
 
-## 5. Live CDC ACM AT surface (hypothesis, smallest live arm)
+## 5. Live CDC ACM AT surface (closed stage 215, absent)
 
-Stock enumeration already exposes CDC ACM (0x84 intr, 0x83/0x02 data) plus vendor conn_gadget ff/40/2 (run239). On Samsung Galaxy devices the ACM interface is the modem AT port (ssudmdm; galaxy-at-tool documents AT access over 04e8:6860 MTP mode, keyguard-inactive gated). AT command sets on Samsung include device/service commands beyond 3GPP modem control; whether any toggles USB debugging or usb config on this build is unverified. Our modem is simulated, so AT handling, if present, is AP-side (RIL/atfwd style) or absent truthfully. Smallest arm: stock boot through daemon, send `AT\r`, `ATI\r`, `AT+DEVCONINFO\r` to ACM data endpoints via usb-peer, record response/stall/silence. Read-only commands only. A live AT parser is a new guest-control surface; silence closes it.
+Stock enumeration already exposes CDC ACM (0x84 intr, 0x83/0x02 data) plus vendor conn_gadget ff/40/2 (run239). On Samsung Galaxy devices the ACM interface is the modem AT port (ssudmdm; galaxy-at-tool documents AT access over 04e8:6860 MTP mode, keyguard-inactive gated). AT command sets on Samsung include device/service commands beyond 3GPP modem control; whether any toggles USB debugging or usb config on this build is unverified. Our modem is simulated, so AT handling, if present, is AP-side (RIL/atfwd style) or absent truthfully. Probed run254 via `at-probe.py` (read-only allowlist, state-changing commands refused): enumeration 04e8:6860, CDC setup ok, bulk OUT ok, AT/ATI/AT+DEVCONINFO all silence (bulk IN NAK). Guest log: acm function enabled/linked but `vendor.atfwd` cannot start, `/vendor/bin/ATFWD-daemon` missing in stock vendor; modem is simulated, so no AP-side AT parser exists. Closed. Samsung AT usb-debug/service commands documented elsewhere (AT+USBDEBUG old models, AT+SWATD/ACTIVATE) were not executed and have no parser to reach here.
 
 ## 6. Live MTP surface (verified present, no known writer)
 
@@ -36,8 +36,7 @@ The stock-faithful route remains driving Settings developer options (USB debuggi
 
 ## Ranking
 
-1. Surface 5 AT probe: one stock boot, read-only, decisive either way.
-2. Surface 4 strings sweep: offline, minutes, closes four partitions.
-3. Surface 3 vendor rc grep: offline when vendor extracted.
-4. Surface 7 touch model: real work, stock-faithful, schedule after AT verdict.
+1. Surface 7 touch model: real work, stock-faithful, next after AT/sweep closure.
+2. Surface 3 vendor rc grep: offline when vendor extracted.
+Surfaces 4/5 closed stage 215.
 Surfaces 1/2/6: blocked or no writer; revisit only via 5/7.
