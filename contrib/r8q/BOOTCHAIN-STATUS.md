@@ -7595,3 +7595,33 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     tap mapping (no guessed coordinates), then stock
     Settings OEM-unlock path S0-S5. Fitted controller
     still unknown. Scratch untouched.
+223. Framebuffer evidence, runs285-286 (2026-12-29).
+    r8q-snapshot.py resume gains R8Q_SCREENDUMP_AT
+    (wall seconds): QMP screendump PNG with PPM
+    fallback (container build has no libpng, run285
+    t30/t90/final GenericError), final dump plus raw
+    splash FB pmemsave (0x9c000000, 1080x2400x4) into
+    scratch; unit tests 9/9. Run286 yd01+stm resume
+    cap70 rc0: screendump-t30.ppm and -final.ppm
+    identical (7776017 B, md5 650c56a1...), 1080x2400
+    P6 showing the ABL splash only (Galaxy S20 FE 5G /
+    Secured by Knox / Powered by android, cyan F: N->U
+    top-left); splash-fb.raw 2946121 nonzero bytes.
+    Run285 cap150 rc0: splash FB all zero at end
+    (guest cleared it; max guest t=80.55, comms no
+    zygote/surfaceflinger, no boot_completed), so no
+    lockscreen/home/Settings state is reached in cap
+    and none could be shown anyway: the console scans
+    out only the splash carve-out (r8q-display
+    fb_ram), MDSS window is a logging stub with
+    harness regs, DSI model is panel-id only; there
+    is no SDE scanout (SSPP fetch/commit/vsync), so
+    Android composer output has no path to the
+    console and tap coordinates cannot be mapped from
+    screenshots yet. Exact stop: framebuffer evidence
+    obtained, UI tap mapping blocked on SDE scanout
+    modelling (or a longer resume to boot_completed
+    plus composer buffer capture); Settings OEM-unlock
+    S0-S5 remains behind that. Screenshots stay in
+    container scratch, not committed. Scratch
+    untouched; container /work 91% 44G free.

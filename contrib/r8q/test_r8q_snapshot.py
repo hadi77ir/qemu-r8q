@@ -170,5 +170,30 @@ class CheckCase(unittest.TestCase):
         self.assertIn("node-name=lun1", joined)
 
 
+class ScreendumpCase(unittest.TestCase):
+    def test_parse_screendump_at(self):
+        self.assertEqual(snap.parse_screendump_at(""), [])
+        self.assertEqual(snap.parse_screendump_at(None), [])
+        self.assertEqual(
+            snap.parse_screendump_at("120, 30,60"),
+            [30.0, 60.0, 120.0])
+
+    def test_screendump_qmp_shape(self):
+        seen = {}
+
+        class FakeQmp:
+            def cmd(self, execute, arguments=None):
+                seen[execute] = arguments
+                with open(arguments["filename"], "wb") as fh:
+                    fh.write(b"\x89PNG")
+                return {"return": {}}
+
+        with tempfile.TemporaryDirectory() as root:
+            path = snap.screendump(FakeQmp(), root, "t30")
+            self.assertEqual(
+                path, os.path.join(root, "screendump-t30.png"))
+            self.assertEqual(seen["screendump"]["format"], "png")
+
+
 if __name__ == "__main__":
     unittest.main()

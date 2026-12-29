@@ -109,6 +109,38 @@ MARK = re.compile(
     r"ufshcd|PMIC arbiter|pmic_arb|spmi", re.I)
 
 
+def parse_screendump_at(spec):
+    """R8Q_SCREENDUMP_AT: wall seconds (comma list) at which
+    resume captures QMP screendump PNGs into scratch, plus a
+    final dump at end of run. Empty spec disables."""
+    return sorted(float(x) for x in (spec or "").split(",")
+                  if x.strip())
+
+
+def screendump(qmp, scratch, label):
+    """Capture console framebuffer evidence. The r8q console
+    scans out only the splash FB (0x9c000000); MDSS/SDE is a
+    logging stub, so a dump proves splash state, never an
+    Android UI surface. Returns path or None on QMP error."""
+    path = os.path.join(scratch, f"screendump-{label}.png")
+    try:
+        r = qmp.cmd("screendump", {"filename": path,
+                                   "format": "png"})
+        if "error" in r:
+            # Container build has no libpng (run285 t30/t90:
+            # GenericError). PPM needs no library.
+            path = os.path.join(scratch,
+                                f"screendump-{label}.ppm")
+            r = qmp.cmd("screendump", {"filename": path})
+    except Exception as e:
+        print(f"screendump {label} failed: {e!r}", flush=True)
+        return None
+    size = os.path.getsize(path) if os.path.exists(path) else -1
+    print(f"screendump {label}: {path} size={size} {r}",
+          flush=True)
+    return path
+
+
 class Qmp:
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX)
@@ -972,9 +1004,14 @@ def cmd_resume(args):
         init_wall = None
         boot_wall = None
         poll = 0
+        dump_at = parse_screendump_at(
+            os.environ.get("R8Q_SCREENDUMP_AT"))
         while time.time() - t0 < args.cap:
             time.sleep(args.poll)
             poll += 1
+            while dump_at and time.time() - t0 >= dump_at[0]:
+                screendump(qmp, args.scratch,
+                           f"t{int(dump_at.pop(0))}")
             if os.environ.get("R8Q_INFO_REGS_AT") and \
                     poll == int(os.environ["R8Q_INFO_REGS_AT"]):
                 print("info registers:", qmp.cmd(
@@ -1105,6 +1142,20 @@ def cmd_resume(args):
         print(f"end reason={reason} wall={time.time()-t0:.0f}s "
               f"bp_hits={bp_hits} comms={sorted(comms)}",
               flush=True)
+        if os.environ.get("R8Q_SCREENDUMP_AT"):
+            screendump(qmp, args.scratch, "final")
+            # Raw splash FB (1080x2400x4 at 0x9c000000) for
+            # pixel statistics; local evidence, not committed.
+            fb = os.path.join(args.scratch, "splash-fb.raw")
+            try:
+                qmp.cmd("pmemsave", {"val": 0x9c000000,
+                                     "size": 1080 * 2400 * 4,
+                                     "filename": fb})
+                print(f"splash-fb: {fb} "
+                      f"size={os.path.getsize(fb)}", flush=True)
+            except Exception as e:
+                print(f"splash-fb dump failed: {e!r}",
+                      flush=True)
         if os.environ.get("R8Q_RAM_STRINGS"):
             # Logcat/tombstone surface: sec_log carries only
             # printk, so native-crash reasons (composer/SF)
