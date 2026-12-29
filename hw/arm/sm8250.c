@@ -7960,6 +7960,10 @@ static DeviceState *sm8250_ack_create_prio(hwaddr base, uint32_t size,
         quirks_enabled("qfprom-trace-pc")) {
         qdev_prop_set_bit(dev, "trace-pc", true);
     }
+    if (!strcmp(name, "sm8250-qfprom-secctl") &&
+        quirks_enabled("qfprom-secctl-trace-pc")) {
+        qdev_prop_set_bit(dev, "trace-pc", true);
+    }
     if (!strcmp(name, "sm8250-qfprom") &&
         quirks_enabled("qfprom-corr-mirror")) {
         qdev_prop_set_bit(dev, "corr-mirror", true);
@@ -8526,6 +8530,21 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
     sm8250_ack_create_prio(0x00793000, 0x1000, "sm8250-prng2", 0, true, 1);
     /* QFPROM: fuse reads return 0 (unfused/dev) for now. */
     sm8250_ack_create(0x00780000, 0x5000, "sm8250-qfprom", 0, false);
+    /*
+     * QFPROM security control at +0x6000 (downstream qfprom
+     * reg 0x780000/0x7000; kernel qfprom security space:
+     * version +0, blow timer +0x3c, accel +0x44, status
+     * +0x48) sits outside the ack window above and reads 0
+     * via the catchall, with no PC attribution.  Only under
+     * the trace quirk: a named ack there (regfile, writes
+     * stick like catchall sparse) so every access logs PC
+     * and secure attr.  Absent by default, so vmstate and
+     * guest-visible state are unchanged without the quirk.
+     */
+    if (quirks_enabled("qfprom-secctl-trace-pc")) {
+        sm8250_ack_create(0x00786000, 0x1000,
+                          "sm8250-qfprom-secctl", 0, false);
+    }
     /* TCSR/misc window XBL_SEC probes at 0x1fc2000/0x1fc4000. */
     sm8250_ack_create(0x01fc0000, 0x10000, "sm8250-tcsr", 0, false);
     /* UFS PHY: SBL1 programs init table, polls +0xd80 ready bit0. */

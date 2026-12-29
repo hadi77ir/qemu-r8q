@@ -238,6 +238,13 @@ static const QuirkInfo r8q_quirks[] = {
       "secure attr, to identify which fuse offset TZ/ABL "
       "reads for RPMB provisioning (stage 210, option C); "
       "host-side only, opt-in, in no preset" },
+    { "qfprom-secctl-trace-pc", "soc:sm8250", "qfprom",
+      "Log every QFPROM security-control (0x786000, "
+      "QFPROM+0x6000) access with guest PC and secure attr; "
+      "region is outside the 0x5000 QFPROM ack window and "
+      "reads 0 via catchall today, so TZ/BKSecApp gate "
+      "reads there are invisible (RPMB provisioning path 2); "
+      "host-side only, opt-in, in no preset" },
     { "qfprom-corr-mirror", "soc:sm8250", "qfprom",
       "QFPROM corrected region (+0x4000) mirrors raw fuse "
       "blows (OR) instead of reading independent zero; TZ "
