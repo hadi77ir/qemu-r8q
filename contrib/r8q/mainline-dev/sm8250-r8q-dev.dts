@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Development DT for direct mainline boot in -machine r8q.
+ *
+ * Describes only what the machine actually models today: the
+ * 8 CPUs (MPIDR Aff1 = core index, see sm8250.c), GICv3,
+ * architected timer (19.2 MHz) and the QEMU-only PL011 dev
+ * UART at 0x0b108000 / SPI 0x308 (sm8250.h). PSCI over SMC is
+ * QEMU's stub for PBL/TZ. This is NOT the upstream r8q DTS
+ * (mainline >= 6.18) and must not be used on hardware: the
+ * PL011 window does not exist on SM8250, and every real SoC
+ * block (GENI UART, GCC, RPMh, TLMM, SPMI, UFS, DWC3) is
+ * deliberately absent so drivers for unmodelled blocks do
+ * not probe stubs. Add nodes block by block as models land.
+ *
+ * Memory node matches the documented run (-m 2G); adjust
+ * both together.
+ */
+/dts-v1/;
+
+/ {
+	model = "Samsung Galaxy S20 FE 5G (r8q) QEMU dev";
+	compatible = "samsung,r8q-dev", "qcom,sm8250";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x80000000>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x000>; enable-method = "psci"; };
+		cpu@100 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x100>; enable-method = "psci"; };
+		cpu@200 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x200>; enable-method = "psci"; };
+		cpu@300 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x300>; enable-method = "psci"; };
+		cpu@400 { device_type = "cpu"; compatible = "arm,cortex-a76"; reg = <0x400>; enable-method = "psci"; };
+		cpu@500 { device_type = "cpu"; compatible = "arm,cortex-a76"; reg = <0x500>; enable-method = "psci"; };
+		cpu@600 { device_type = "cpu"; compatible = "arm,cortex-a76"; reg = <0x600>; enable-method = "psci"; };
+		cpu@700 { device_type = "cpu"; compatible = "arm,cortex-a76"; reg = <0x700>; enable-method = "psci"; };
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		clock-frequency = <19200000>;
+		interrupts = <1 13 0xf08>, <1 14 0xf08>,
+			     <1 11 0xf08>, <1 10 0xf08>;
+	};
+
+	gic: interrupt-controller@17a00000 {
+		compatible = "arm,gic-v3";
+		#interrupt-cells = <3>;
+		interrupt-controller;
+		reg = <0x0 0x17a00000 0x0 0x10000>,
+		      <0x0 0x17a60000 0x0 0x100000>;
+		interrupts = <1 9 0xf04>;
+	};
+
+	clk24: fixed-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	uart0: serial@b108000 {
+		compatible = "arm,pl011", "arm,primecell";
+		reg = <0x0 0x0b108000 0x0 0x1000>;
+		interrupts = <0 776 4>;
+		clocks = <&clk24>, <&clk24>;
+		clock-names = "uartclk", "apb_pclk";
+	};
+};

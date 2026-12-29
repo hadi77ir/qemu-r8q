@@ -1,0 +1,18 @@
+#!/bin/busybox sh
+# Proof initramfs init: report, then power off via PSCI.
+# Interactive use: replace the poweroff with exec sh.
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+echo "R8Q-MAINLINE-DEV: init reached"
+uname -a
+echo "R8Q-MAINLINE-DEV: online=$(cat /sys/devices/system/cpu/online) nproc=$(nproc)"
+grep -c ^processor /proc/cpuinfo
+cat /proc/cmdline
+echo "R8Q-MAINLINE-DEV: proof done, powering off"
+sync
+poweroff -f
+echo o > /proc/sysrq-trigger
+while true; do sleep 3600; done

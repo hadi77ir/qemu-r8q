@@ -7263,3 +7263,21 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     control region 0x786000 reads 0 via catchall,
     or bksecapp internal state); no guessed fuse
     values modelled. Option A decision Augustus's.
+211. Mainline direct-boot first proof (2026-12-29).
+    contrib/r8q/mainline-dev/: dev DTS (only modelled
+    blocks: 8 CPUs Aff1=index, GICv3 0x17a00000/0x17a60000,
+    timer 19.2MHz, QEMU-only PL011 0x0b108000 SPI 0x308,
+    PSCI SMC; GENI/GCC/RPMh/TLMM/SPMI/DWC3 absent so no
+    driver probes a stub), busybox proof init, runner
+    (quirks=none, -m 2G -smp 8). Cache check first: no
+    >=6.18 kernel/DTB local or container; used cached
+    Ubuntu 6.8.0-31-generic arm64 Image + busybox-static,
+    DTB compiled with container dtc, no download. Proof
+    13s wall rc0: PSCIv1.1, GICv3 960 SPIs, arch_timer
+    19.20MHz, smp Brought up 8 CPUs, Run /init,
+    online=0-7 nproc=8, reboot Power down. Not upstream
+    r8q DTS/hardware console. Exact stop: >=6.18 source +
+    upstream sm8250-samsung-r8q.dtb absent from caches
+    (large download + build, bandwidth-gated); then GENI
+    UART model, GCC/GDSC, RPMh in probe order. Dev DT is
+    the regression floor.
