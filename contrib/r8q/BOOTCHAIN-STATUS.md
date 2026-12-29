@@ -7306,3 +7306,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     console proof waits on a CONFIG_SERIAL_QCOM_GENI
     kernel, then GCC/GDSC + RPMh. PL011 regression
     boot rc0. Option A still Augustus's, untouched.
+213. RPMB path 3 accept-any-mac + run253 verdict
+    (2026-12-29). Augustus chose path 3 (relax
+    emulated UFS RPMB, ABL/TZ untouched) over
+    Option A ABL deviation; paths 1-4 documented
+    contrib/r8q/RPMB-PROVISIONING.md, path 2
+    (stock-faithful TZ provisioning) deferred
+    until after delivered GSI. rpmb-accept-any-mac
+    opt-in default off (rpmb-accept-any-key alias),
+    implies rpmb=on, realize warning, vmstate
+    subsection pins it; no-key gate, request-MAC
+    and counter checks dropped when on, counter
+    still increments/reports, result MAC echoed
+    from request when no key known. qtests pass.
+    run253 adb-disk fresh capture, seed
+    DeviceInfo is_unlocked=1 + accept-any-mac:
+    guest req2 counter x4, req_mac_nonzero 0,
+    result MAC echo zero, BKSecApp result-MAC
+    verification fails, IsUnlocked (0), no kernel,
+    no enumeration. Verdict: storage relaxation
+    necessary not sufficient; guest does not MAC
+    counter requests, so echo carries nothing.
+    Next surfaces outside vbmeta coverage under
+    research; path 4/ABL deviation not
+    implemented, path 2 stays deferred, both
+    Augustus's call.
