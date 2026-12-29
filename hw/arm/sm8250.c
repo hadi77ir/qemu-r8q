@@ -21,6 +21,7 @@
 #include "hw/arm/sm8250-mhi.h"
 #include "hw/arm/sm8250-cci.h"
 #include "hw/arm/sm8250-geni-i2c.h"
+#include "hw/arm/sm8250-geni-uart.h"
 #include "hw/char/pl011.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
@@ -92,12 +93,10 @@ static const struct {
     { 0x17c10000, 0x1000, "sm8250-watchdog" },
     /* Inter-processor / remoteproc plumbing (SLPI, modem, ...) */
     { 0x00408000, 0x1000, "sm8250-ipcc" },
-    /* GENI/QUP serial engines.  serial0 (the console UART on
-     * hardware) is the GENI UART at 0x988000; it is NOT modelled
-     * yet, so use the QEMU-only PL011 or a virtio console. */
+    /* GENI/QUP serial engines: serial0 console UART SE at
+     * 0x988000 is a real model below (sm8250-geni-uart). */
     /* QUPV3 wrappers 0x8c0000/0x9c0000/0xac0000 are ACK
      * models with first-touch trace (stage 109). */
-    { 0x00988000, 0x4000, "sm8250-geni-uart" }, /* SE window */
     /* Storage / USB */
     { 0x08804000, 0x1000, "sm8250-sdhci" },
     { 0x0a600000, 0x100000, "sm8250-usb0-dwc3" },
@@ -8468,6 +8467,22 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
         sysbus_mmio_map(SYS_BUS_DEVICE(uart), 0, SM8250_PL011_BASE);
         sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
                            s->spi[SM8250_PL011_SPI]);
+    }
+
+    /*
+     * GENI UART console SE (serial0, qup_uart@988000, SPI
+     * 603): real SoC block, unconditional (quirks=none too).
+     * Second -serial is its chardev; the first stays PL011.
+     */
+    {
+        DeviceState *uart = qdev_new(TYPE_SM8250_GENI_UART);
+
+        qdev_prop_set_chr(uart, "chardev", serial_hd(1));
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(uart), 0,
+                                SM8250_GENI_UART_BASE, 1);
+        sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
+                           s->spi[SM8250_GENI_UART_SPI]);
     }
 
     /* On-chip SRAM (XBL/TZ load window) + TZ secure memory. */

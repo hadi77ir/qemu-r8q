@@ -26,20 +26,36 @@ reboot: Power down
 
 Not >= 6.18, not the upstream r8q DTS, not hardware console.
 The dev DT describes only modelled blocks (CPUs, GICv3, timer,
-QEMU-only PL011 at 0x0b108000/SPI 0x308). GENI UART
-(0x988000), GCC/GDSC, RPMh, TLMM, SPMI and DWC3 nodes are
-absent on purpose: their drivers must not probe stubs yet.
+QEMU-only PL011 at 0x0b108000/SPI 0x308, GENI UART SE at
+0x988000/SPI 603 with fixed-clock dev stand-ins for GCC).
+GCC/GDSC, RPMh, TLMM, SPMI and DWC3 nodes are absent on
+purpose: their drivers must not probe stubs yet.
+
+## GENI UART (stage 212, 2026-12-29)
+
+`sm8250-geni-uart` models the console SE (TX/RX FIFO,
+M/S sequencer commands, watermark/last/stale IRQs, second
+`-serial` chardev), qtest `/r8q/geni-uart`. The `geni`
+runner variant asks for `earlycon=qcom_geni,mmio,0x988000
+console=ttyMSM0` with PL011 fallback. On the cached Ubuntu
+6.8.0-31 kernel the GENI log stays empty and PL011 carries
+the boot (rc 0): that kernel has no GENI serial driver at
+all (no `qcom,geni-debug-uart`/`qcom_geni` strings in the
+Image, no `qcom_geni_serial` module in the modules .deb;
+its `ttyMSM` is the legacy UARTDM driver). Console proof
+over GENI therefore waits on a kernel built with
+`CONFIG_SERIAL_QCOM_GENI` (and earlycon), not on the model.
 
 ## Exact stop / next
 
 No >= 6.18 kernel source or binary and no upstream
 `sm8250-samsung-r8q.dtb` in local or container caches
 (checked 2026-12-29); obtaining them is a large download
-plus a kernel build, gated on bandwidth. With that DTB the
-expected first stops, in probe order, are GENI UART console
-(model absent), GCC clock/GDSC and RPMh votes (stubs), then
-UFS root. Add DT nodes and models block by block; keep the
-dev DT booting as the regression floor.
+plus a kernel build, gated on bandwidth. GENI UART model
+landed stage 212; next stops in probe order are a kernel
+with the GENI driver, then GCC clock/GDSC and RPMh votes
+(stubs), then UFS root. Add DT nodes and models block by
+block; keep the dev DT booting as the regression floor.
 
 ## Run
 
@@ -48,4 +64,7 @@ dtc -I dts -O dtb -o sm8250-r8q-dev.dtb sm8250-r8q-dev.dts
 # initrd: cpio.gz with bin/busybox (static arm64) + init
 ./run-mainline-dev.sh qemu-system-aarch64 Image \
     sm8250-r8q-dev.dtb initrd.cpio.gz boot.log
+# GENI console variant (GENI log in boot.log.geni):
+./run-mainline-dev.sh qemu-system-aarch64 Image \
+    sm8250-r8q-dev.dtb initrd.cpio.gz boot.log geni
 ```

@@ -31,6 +31,7 @@
 
 	aliases {
 		serial0 = &uart0;
+		serial1 = &geni_uart;
 	};
 
 	psci {
@@ -73,10 +74,27 @@
 		interrupts = <1 9 0xf04>;
 	};
 
+	clk19: fixed-clock-19m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <19200000>;
+	};
+
 	clk24: fixed-clock {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
 		clock-frequency = <24000000>;
+	};
+
+	/* GENI console SE: kona-qupv3.dtsi qupv3_se2_2uart
+	 * reg/interrupt; mainline compatible/clock-names.
+	 * Clocks are fixed dev stand-ins for GCC, not hardware. */
+	geni_uart: serial@988000 {
+		compatible = "qcom,geni-debug-uart";
+		reg = <0x0 0x00988000 0x0 0x4000>;
+		interrupts = <0 603 4>;
+		clocks = <&clk19>, <&clk19>, <&clk19>;
+		clock-names = "se", "m-ahb", "s-ahb";
 	};
 
 	uart0: serial@b108000 {

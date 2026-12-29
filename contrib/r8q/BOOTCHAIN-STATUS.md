@@ -7281,3 +7281,28 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     (large download + build, bandwidth-gated); then GENI
     UART model, GCC/GDSC, RPMh in probe order. Dev DT is
     the regression floor.
+212. GENI UART model + mainline console exact stop
+    (2026-12-29). sm8250-geni-uart at 0x988000 SPI 603
+    (kona-qupv3.dtsi qupv3_se2_2uart), unconditional
+    (quirks=none too), replacing unimp stub; second
+    -serial chardev, PL011 keeps first. FIFO TX/RX,
+    M START_TX / S START_READ+STOP_READ, watermark/
+    last/stale IRQs, CMD_DONE/GP_LENGTH, direct FIFO
+    writes emit (SBL1 style), no-chardev TX dropped
+    with ready status. Semantics from qcom-geni-se.h/
+    .c + sibling GENI I2C model; FIFO depth 16, S
+    opcode 2-as-stop, GP_IRQ_0=stale UNVERIFIED.
+    qtest /r8q/geni-uart new; full r8q-test 48/48.
+    Dev DT gains serial@988000 qcom,geni-debug-uart
+    fixed-clock GCC stand-ins; runner geni variant
+    earlycon=qcom_geni,mmio,0x988000 console=ttyMSM0
+    + PL011 fallback, DTB via container dtc. Boot
+    cached 6.8.0-31 rc0 12.7s: GENI log empty, PL011
+    carried kernel+/init, Power down. Exact stop:
+    cached kernel has no GENI serial driver at all
+    (no qcom,geni-debug-uart/qcom_geni strings in
+    Image, no qcom_geni_serial module in modules
+    .deb; ttyMSM there is legacy UARTDM), so GENI
+    console proof waits on a CONFIG_SERIAL_QCOM_GENI
+    kernel, then GCC/GDSC + RPMh. PL011 regression
+    boot rc0. Option A still Augustus's, untouched.

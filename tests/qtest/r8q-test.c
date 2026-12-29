@@ -931,9 +931,9 @@ static void test_strict_stock_good_zero_violations(void)
     g_assert_true(strict_poll_clear(GCC_CBCR, 1u << 31));
     g_assert_true(readl(GCC_PLL_LOCK) & (1u << 31)); /* PLL locked */
 
-    /* UART stock-good: PL011 TX empty, GENI stub reads truthful 0. */
+    /* UART stock-good: PL011 TX empty, GENI UART SE idle. */
     g_assert_true(readl(PL011_BASE + 0x18) & (1u << 7));
-    g_assert_cmpuint(readl(GENI_UART_BASE), ==, 0);
+    g_assert_cmpuint(readl(GENI_UART_BASE + 0x40), ==, 0);
 
     /* TLMM stub + harness IDs: no error status anywhere. */
     g_assert_cmpuint(readl(TLMM_BASE), ==, 0);
@@ -1411,9 +1411,12 @@ static void test_strict_gcc_uart_tlmm_conformance(void)
     writel(PL011_BASE + 0x00, 'x');         /* DR: must not wedge */
     g_assert_true(readl(PL011_BASE + 0x18) & (1u << 7));
 
-    /* GENI UART + TLMM are truthful stubs: writes do not stick. */
+    /* GENI UART is a model (stage 212): config writes stick,
+     * status registers stay read-only.  TLMM stub below. */
     writel(GENI_UART_BASE + 0x100, 0xdeadbeef);
-    g_assert_cmpuint(readl(GENI_UART_BASE + 0x100), ==, 0);
+    g_assert_cmphex(readl(GENI_UART_BASE + 0x100), ==, 0xdeadbeef);
+    writel(GENI_UART_BASE + 0x800, 0xffffffffu); /* TX_FIFO_ST RO */
+    g_assert_cmpuint(readl(GENI_UART_BASE + 0x800), ==, 0);
     /* TLMM base+0x1000 is TZ xPU id 15 region regs, not
      * TLMM: writes stick there (see tz-smmu-idr test). */
     writel(TLMM_BASE + 0x100000, 0xdeadbeef);
@@ -18274,6 +18277,178 @@ static void test_sdx55_external_sim(void)
     qtest_end();
 }
 
+/* GENI UART SE 0x988000 (serial0, SPI 603), chardev-backed.
+ * Present under quirks=none; second -serial is its backend. */
+#define GUART_BASE   0x00988000ULL
+#define GUART_S_CMD0 0x630
+#define GUART_S_CTRL 0x634
+#define GUART_S_IRQ_ST 0x640
+#define GUART_S_IRQ_EN 0x644
+#define GUART_S_IRQ_CLR 0x648
+#define GUART_TX_FIFO_ST 0x800
+
+static void test_geni_uart(void)
+{
+    g_autoptr(GError) err = NULL;
+    g_autofree char *dir = g_dir_make_tmp("r8q-guart-XXXXXX", &err);
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    char buf[16] = { 0 };
+    int sock, i, n;
+
+    g_assert_no_error(err);
+    path = g_strdup_printf("%s/uart.sock", dir);
+    args = g_strdup_printf(
+        "-machine r8q,quirks=none -m 512M -smp 2 -display none "
+        "-serial null -chardev socket,id=guart,path=%s,server=on,"
+        "wait=off -serial chardev:guart", path);
+    qtest_start(args);
+    /* Identity: UART protocol, FIFO width/depth, summary IRQ. */
+    g_assert_cmpuint((readl(GUART_BASE + GENI_FW_REV) >> 8) & 0xff,
+                     ==, 2);
+    g_assert_cmphex(readl(GUART_BASE + GENI_HW_PARAM0), ==,
+                    (4u << 24) | (16u << 16));
+    g_assert_cmpuint(readl(GUART_BASE + GENI_SE_IRQ_EN) & BIT(2),
+                     ==, BIT(2));
+    g_assert_cmpuint(readl(GUART_BASE + GENI_SE_IRQ_EN) & BIT(3),
+                     ==, BIT(3));
+    g_assert_cmphex(readl(GUART_BASE + GUART_TX_FIFO_ST), ==, 0);
+    g_assert_cmphex(readl(GUART_BASE + GENI_RX_FIFO_ST), ==, 0);
+
+    sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    g_assert_cmpint(sock, >=, 0);
+    strcpy(addr.sun_path, path);
+    g_assert_cmpint(connect(sock, (struct sockaddr *)&addr,
+                            sizeof(addr)), ==, 0);
+
+    /* START_TX 6 bytes: watermark IRQ, CMD_DONE, GP_LENGTH,
+     * final word truncated (no padding bytes on the wire). */
+    writel(GUART_BASE + GENI_M_IRQ_EN_SET,
+           GENI_IRQ_DONE | GENI_IRQ_TX_WM);
+    writel(GUART_BASE + GENI_TX_LEN, 6);
+    writel(GUART_BASE + GENI_M_CMD0, 1u << 27);
+    writel(GUART_BASE + GENI_TX_WM, 1);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_STATUS) & 1, ==, 1);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_TX_WM, ==, GENI_IRQ_TX_WM);
+    writel(GUART_BASE + GENI_TX_FIFO, 0x44434241); /* ABCD */
+    g_assert_cmpuint(readl(GUART_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, 0);
+    writel(GUART_BASE + GENI_TX_FIFO, 0x4645);     /* EF */
+    g_assert_cmpuint(readl(GUART_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_STATUS) & 1, ==, 0);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_GP_LENGTH), ==, 6);
+    /* SPI 603 (INTID 635) pending: ISPENDR19 bit27. */
+    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x24c) & BIT(27),
+                     ==, BIT(27));
+    writel(GUART_BASE + GENI_TX_WM, 0);
+    writel(GUART_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_DONE | GENI_IRQ_TX_WM);
+    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x24c) & BIT(27),
+                     ==, 0);
+    n = 0;
+    for (i = 0; i < 200 && n < 6; i++) {
+        int r = recv(sock, buf + n, sizeof(buf) - n, MSG_DONTWAIT);
+
+        if (r > 0) {
+            n += r;
+        } else {
+            g_usleep(10000);
+        }
+    }
+    g_assert_cmpint(n, ==, 6);
+    g_assert_cmpmem(buf, 6, "ABCDEF", 6);
+
+    /* Direct FIFO write with no START_TX (SBL1 style). */
+    writel(GUART_BASE + GENI_TX_FIFO, 0x0a21); /* "!\n" + pad */
+    memset(buf, 0, sizeof(buf));
+    n = 0;
+    for (i = 0; i < 200 && n < 4; i++) {
+        int r = recv(sock, buf + n, sizeof(buf) - n, MSG_DONTWAIT);
+
+        if (r > 0) {
+            n += r;
+        } else {
+            g_usleep(10000);
+        }
+    }
+    g_assert_cmpint(n, ==, 4);
+    g_assert_cmpmem(buf, 2, "!\n", 2);
+
+    /* RX: START_READ, peer bytes -> S watermark/last/stale,
+     * RX_FIFO_STATUS last+valid, drain, STOP_READ CMD_DONE. */
+    writel(GUART_BASE + GUART_S_IRQ_EN,
+           GENI_IRQ_DONE | GENI_IRQ_RX_WM | GENI_IRQ_RX_LAST |
+           BIT(9));
+    writel(GUART_BASE + GENI_RX_WM, 1);
+    writel(GUART_BASE + GUART_S_CMD0, 1u << 27);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_STATUS) & BIT(12),
+                     ==, BIT(12));
+    g_assert_cmpint(send(sock, "xyz", 3, 0), ==, 3);
+    for (i = 0; i < 200 &&
+         !(readl(GUART_BASE + GUART_S_IRQ_ST) & GENI_IRQ_RX_LAST);
+         i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmpuint(readl(GUART_BASE + GUART_S_IRQ_ST) &
+                     (GENI_IRQ_RX_WM | GENI_IRQ_RX_LAST | BIT(9)),
+                     ==, GENI_IRQ_RX_WM | GENI_IRQ_RX_LAST | BIT(9));
+    g_assert_cmpuint(readl(GIC_DIST_BASE + 0x24c) & BIT(27),
+                     ==, BIT(27));
+    g_assert_cmphex(readl(GUART_BASE + GENI_RX_FIFO_ST), ==,
+                    BIT(31) | (2u << 28) | 1);
+    g_assert_cmphex(readl(GUART_BASE + GENI_RX_FIFO) & 0xffffff,
+                    ==, 0x7a7978);
+    g_assert_cmphex(readl(GUART_BASE + GENI_RX_FIFO_ST), ==, 0);
+    g_assert_cmpuint(readl(GUART_BASE + GUART_S_IRQ_ST) &
+                     (GENI_IRQ_RX_WM | GENI_IRQ_RX_LAST | BIT(9)),
+                     ==, 0);
+    writel(GUART_BASE + GUART_S_CMD0, 3u << 27); /* STOP_READ */
+    g_assert_cmpuint(readl(GUART_BASE + GUART_S_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_STATUS) & BIT(12),
+                     ==, 0);
+    writel(GUART_BASE + GUART_S_IRQ_CLR, GENI_IRQ_DONE);
+
+    /* Illegal opcodes are truthful on both sequencers. */
+    writel(GUART_BASE + GENI_M_CMD0, 9u << 27);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_M_IRQ_ST) &
+                     (GENI_IRQ_ILLEGAL | GENI_IRQ_FAILURE),
+                     ==, GENI_IRQ_ILLEGAL | GENI_IRQ_FAILURE);
+    writel(GUART_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_ILLEGAL | GENI_IRQ_FAILURE);
+    writel(GUART_BASE + GUART_S_CMD0, 9u << 27);
+    g_assert_cmpuint(readl(GUART_BASE + GUART_S_IRQ_ST) &
+                     (GENI_IRQ_ILLEGAL | GENI_IRQ_FAILURE),
+                     ==, GENI_IRQ_ILLEGAL | GENI_IRQ_FAILURE);
+    writel(GUART_BASE + GUART_S_IRQ_CLR,
+           GENI_IRQ_ILLEGAL | GENI_IRQ_FAILURE);
+
+    /* Cancel an active TX via M_CMD_CTRL. */
+    writel(GUART_BASE + GENI_TX_LEN, 8);
+    writel(GUART_BASE + GENI_M_CMD0, 1u << 27);
+    writel(GUART_BASE + GENI_M_CTRL, BIT(2));
+    g_assert_cmpuint(readl(GUART_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_CANCEL, ==, GENI_IRQ_CANCEL);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_STATUS) & 1, ==, 0);
+    close(sock);
+    qtest_end();
+
+    /* No chardev: TX dropped, status ready, CMD_DONE latches
+     * (stock poll loops must not hang). */
+    qtest_start("-machine r8q,quirks=none -m 512M -smp 2 "
+                "-display none -serial null");
+    writel(GUART_BASE + GENI_TX_LEN, 4);
+    writel(GUART_BASE + GENI_M_CMD0, 1u << 27);
+    writel(GUART_BASE + GENI_TX_FIFO, 0x44434241);
+    g_assert_cmpuint(readl(GUART_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    g_assert_cmphex(readl(GUART_BASE + GUART_TX_FIFO_ST), ==, 0);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -18341,5 +18516,6 @@ int main(int argc, char **argv)
                    test_max77705_vbus_extcon);
     qtest_add_func("/r8q/qupv3-wrapper-trace",
                    test_qupv3_wrapper_trace);
+    qtest_add_func("/r8q/geni-uart", test_geni_uart);
     return g_test_run();
 }
