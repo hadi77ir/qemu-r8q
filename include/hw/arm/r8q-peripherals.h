@@ -85,6 +85,13 @@ void r8q_peripherals_init(MemoryRegion *sysmem, qemu_irq *spi);
  *   +0x8401c IRQ_ENABLE rw  bit0: raise SPI 83 on vsync
  */
 #define R8Q_MDSS_HARNESS_OFF 0x84000ULL
+/* DSI controllers (kona-sde.dtsi): ctrl0 0xae94000/0x400,
+ * ctrl1 0xae96000/0x400 -- outside the MDSS window above,
+ * previously catch-all ACK regfile.  Panel-ID read surface
+ * modelled only under dsi-panel-id-{stm,zinitix} quirks;
+ * quirk-off this region is a plain stored regfile. */
+#define R8Q_DSI_BASE         0x0ae94000ULL
+#define R8Q_DSI_REGION_SIZE  0x2400ULL /* ctrl0 + gap + ctrl1 */
 
 /* ------------------------------------------------------------------ */
 /* Invented harness window: 0x70000000..0x700fffff.                   */

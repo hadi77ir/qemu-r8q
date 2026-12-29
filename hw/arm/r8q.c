@@ -168,15 +168,28 @@ static const QuirkInfo r8q_quirks[] = {
       "0x20 / STM 0x49 both truthful NACK; opt-in, "
       "no preset (stage 217)" },
     { "tsp-se5-zinitix", "board:r8q", "touch",
-      "SE5 as tsp-se5-i2c but ACK-id Zinitix ZT7650 "
-      "0x20 only (zero/unverified values, driver "
-      "version-check gates on transfer success); "
-      "STM 0x49 NACK; opt-in, no preset" },
+      "SE5 as tsp-se5-i2c but serve Zinitix ZT7650 "
+      "0x20 state machine (chip-id/sysinfo/report, "
+      "driver-source protocol, simulated fw identity); "
+      "STM 0x49 NACK; pair dsi-panel-id-zinitix; "
+      "opt-in, no preset" },
     { "tsp-se5-stm", "board:r8q", "touch",
-      "SE5 as tsp-se5-i2c but ACK-id STM FTS5CU56A "
-      "0x49 only (FTS_ID0 0x48/FTS_ID1 0x36 from "
-      "driver source); Zinitix 0x20 NACK; opt-in, "
+      "SE5 as tsp-se5-i2c but serve STM FTS5CU56A "
+      "0x49 state machine (chip-id/echo/event FIFO, "
+      "driver-source protocol, simulated fw identity); "
+      "Zinitix 0x20 NACK; pair dsi-panel-id-stm; "
+      "opt-in, no preset" },
+    { "dsi-panel-id-stm", "board:r8q", "touch",
+      "DSI0/1 ctrl 0xae94000 DMA/RDBK panel surface: "
+      "DCS DA/DB/DC reply lcd_id 0x805080 so ABL "
+      "cmdline passes STM FTS panel gate; fitted "
+      "variant unknown (dual-source); opt-in, "
       "no preset" },
+    { "dsi-panel-id-zinitix", "board:r8q", "touch",
+      "DSI panel surface as dsi-panel-id-stm but "
+      "lcd_id 0x800000 for Zinitix ZT7650 gate "
+      "((lcdtype>>8)=0x8000, low byte unverified); "
+      "fitted variant unknown; opt-in, no preset" },
     { "geni-irq-trace", "soc:sm8250", "usb-vbus",
       "bounded GENI I2C IRQ/cmd/FIFO trace (run121/122 "
       "freeze t=31.3 in geni_i2c_irq); resume-only, "

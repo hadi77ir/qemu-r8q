@@ -29,6 +29,9 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/irq.h"
 #include "hw/arm/r8q-peripherals.h"
+#include "hw/quirks.h"
+#include "qemu/bswap.h"
+#include "qemu/error-report.h"
 #include "system/address-spaces.h"
 #include "system/dma.h"
 #include "ui/console.h"
@@ -189,6 +192,7 @@ struct R8QDisplayState {
     SysBusDevice parent_obj;
     MemoryRegion fb_ram;
     MemoryRegion mdss;
+    MemoryRegion dsi_io;
     QemuConsole *con;
     qemu_irq irq;
     uint32_t fb_format;      /* harness reg, see header */
@@ -198,6 +202,15 @@ struct R8QDisplayState {
     uint32_t irq_status;
     uint32_t irq_enable;
     uint32_t mdss_regs[0x100]; /* stored values for low MDSS offsets */
+    /* DSI panel-ID surface (dsi-panel-id-* quirks only;
+     * panel_id 0 = stub behaviour unchanged). */
+    uint32_t panel_id;
+    uint32_t dsi_regs[R8Q_DSI_REGION_SIZE / 4];
+    uint32_t dsi_rdbk[4];
+    uint32_t dsi_rdbk_cnt;
+    uint32_t dsi_int_status;
+    uint32_t dsi_max_return;
+    unsigned dsi_trace_n;
 };
 
 static pixman_format_code_t r8q_display_pixman_format(uint32_t fmt)
@@ -271,6 +284,361 @@ static void r8q_display_invalidate(void *opaque)
 static const GraphicHwOps r8q_display_gfx_ops = {
     .invalidate = r8q_display_invalidate,
     .gfx_update = r8q_display_gfx_update,
+};
+
+/*
+ * DSI0 controller + panel-ID read surface (touch slice):
+ * only under dsi-panel-id-{stm,zinitix}.  Evidence:
+ *  - kona-sde.dtsi mdss_dsi0 reg 0xae94000/0x400 (inside
+ *    the MDSS window at +0x94000), dsi1 0xae96000.
+ *  - Register offsets + DMA/RDBK semantics:
+ *    techpack/display/msm/dsi/dsi_ctrl_reg.h,
+ *    dsi_ctrl_hw_cmn.c (kickoff embedded/non-embedded,
+ *    clear_rdbk, get_cmd_read_data packing),
+ *    dsi_ctrl.c (embedded packet header+payload padded
+ *    to 4, short/long read response parse).
+ *  - Panel manufacture ID: AMS646YD01 dtsi
+ *    manufacture_id{0,1,2}_rx_cmds = DCS read DA/DB/DC,
+ *    1 byte each; ss_dsi_panel_common.c assembles
+ *    (b0<<16)|(b1<<8)|b2 and __setup("lcd_id=0x") parses
+ *    the ABL cmdline.  ABL is therefore the reader that
+ *    must see DA/DB/DC replies here; with the stub
+ *    reading 0 it wrote lcd_id=0x000000 (run255) and
+ *    both touch drivers failed their panel gate.
+ *  - Fitted variant unknown (dual-source): the quirk
+ *    selects which accepted lcdtype the simulated panel
+ *    presents -- STM 0x805080 (driver also accepts
+ *    0x805081) or Zinitix 0x800000 ((lcdtype>>8) 0x8000;
+ *    0x8040xx is ZT7650M, low byte unverified either
+ *    way).  Pair with the matching tsp-se5-* quirk.
+ * No ABL DSI trace exists in tree yet: bounded
+ * error_report trace names every DMA trigger/packet so
+ * the first live arm proves or refutes ABL's access
+ * shape.  Other DCS reads reply simulated-panel state
+ * (RDDPM display-on) or zero; writes ACK.  DSI state
+ * is transient and not migrated (panel id re-derives
+ * from the quirk at realize).
+ */
+#define R8Q_DSI0_OFF   0x0ULL     /* region base 0xae94000 */
+#define R8Q_DSI1_OFF   0x2000ULL  /* 0xae96000 */
+#define R8Q_DSI_SIZE   0x400ULL
+#define DSI_STATUS_REG        0x008
+#define DSI_CMD_DMA_CTRL      0x03c
+#define DSI_DMA_CMD_OFFSET    0x048
+#define DSI_DMA_CMD_LENGTH    0x04c
+#define DSI_RDBK_DATA0        0x06c
+#define DSI_CMD_DMA_TRIGGER   0x090
+#define DSI_CMD_BTA_TRIGGER   0x098
+#define DSI_INT_CTRL          0x110
+#define DSI_RDBK_DATA_CTRL    0x1d4
+#define DSI_INT_DMA_DONE      (1u << 0)
+#define DSI_INT_BTA_DONE      (1u << 5)
+
+static uint32_t r8q_panel_id_from_quirks(void)
+{
+    bool stm = quirks_enabled("dsi-panel-id-stm");
+    bool zt = quirks_enabled("dsi-panel-id-zinitix");
+
+    if (stm && zt) {
+        error_report("r8q-dsi: both panel-id quirks set, "
+                     "presenting no panel id");
+        return 0;
+    }
+    if (stm) {
+        return 0x805080;
+    }
+    if (zt) {
+        return 0x800000;
+    }
+    return 0;
+}
+
+static void r8q_dsi_trace(R8QDisplayState *s, const char *what,
+                          uint32_t a, uint32_t b)
+{
+    if (s->dsi_trace_n < 200) {
+        s->dsi_trace_n++;
+        error_report("r8q-dsi: %s a=0x%x b=0x%x panel_id=0x%x",
+                     what, a, b, s->panel_id);
+    }
+}
+
+/* Panel reply byte for a DCS/generic read command. */
+static uint8_t r8q_dsi_panel_byte(R8QDisplayState *s, uint8_t cmd)
+{
+    switch (cmd) {
+    case 0xda: return s->panel_id >> 16;
+    case 0xdb: return s->panel_id >> 8;
+    case 0xdc: return s->panel_id;
+    case 0x0a: return 0x9c; /* RDDPM: display on, simulated */
+    case 0x0c: return 0x77; /* RDDCOLMOD 24bpp, simulated */
+    default:   return 0;    /* unverified, zero */
+    }
+}
+
+/*
+ * Latch a read response into RDBK exactly as
+ * get_cmd_read_data() unpacks it: packet right-aligned
+ * in a 16-byte buffer, read_cnt (RDBK_DATA_CTRL>>16) is
+ * the packet length, DATAi holds bswap32 of the word
+ * the driver reconstructs at buff[(3-i)*4].
+ */
+static void r8q_dsi_latch_rdbk(R8QDisplayState *s,
+                               const uint8_t *pkt, uint32_t len)
+{
+    uint8_t buf[16] = {0};
+    int i;
+
+    if (len > sizeof(buf)) {
+        len = sizeof(buf);
+    }
+    memcpy(buf + sizeof(buf) - len, pkt, len);
+    for (i = 0; i < 4; i++) {
+        uint32_t w;
+
+        memcpy(&w, buf + (3 - i) * 4, 4);
+        s->dsi_rdbk[i] = bswap32(w);
+    }
+    s->dsi_rdbk_cnt = len;
+    r8q_dsi_trace(s, "rdbk", pkt[0], len);
+}
+
+static void r8q_dsi_read_reply(R8QDisplayState *s, uint8_t cmd)
+{
+    uint32_t want = s->dsi_max_return;
+
+    if (want <= 1) {
+        uint8_t pkt[4] = {0x21, r8q_dsi_panel_byte(s, cmd),
+                          0, 0}; /* DCS short read 1 byte */
+
+        r8q_dsi_latch_rdbk(s, pkt, sizeof(pkt));
+    } else if (want == 2) {
+        uint8_t pkt[4] = {0x22, r8q_dsi_panel_byte(s, cmd),
+                          0, 0}; /* DCS short read 2 bytes */
+
+        r8q_dsi_latch_rdbk(s, pkt, sizeof(pkt));
+    } else {
+        uint8_t pkt[16] = {0};
+        uint32_t n = MIN(want, 10u);
+        uint32_t i;
+
+        pkt[0] = 0x1c; /* DCS long read response */
+        pkt[1] = n;
+        pkt[2] = n >> 8;
+        for (i = 0; i < n; i++) {
+            pkt[4 + i] = i == 0 ?
+                r8q_dsi_panel_byte(s, cmd) : 0;
+        }
+        /* CRC bytes zero: kernel parse ignores them. */
+        r8q_dsi_latch_rdbk(s, pkt, 4 + n + 2);
+    }
+}
+
+/* One embedded-mode packet: 4-byte header + payload. */
+static void r8q_dsi_packet(R8QDisplayState *s,
+                           const uint8_t *p, uint32_t avail)
+{
+    uint8_t dtype = p[0] & 0x3f;
+
+    r8q_dsi_trace(s, "packet", dtype,
+                  avail > 1 ? p[1] : 0);
+    switch (dtype) {
+    case 0x06: /* DCS read, param = command */
+    case 0x14: /* generic read 1 param */
+        if (avail >= 2) {
+            r8q_dsi_read_reply(s, p[1]);
+        }
+        break;
+    case 0x04: /* generic read 0 param */
+        r8q_dsi_read_reply(s, 0);
+        break;
+    case 0x24: /* generic read 2 param */
+        if (avail >= 3) {
+            r8q_dsi_read_reply(s, p[1]);
+        }
+        break;
+    case 0x37: /* set maximum return packet size */
+        if (avail >= 3) {
+            s->dsi_max_return = p[1] | (p[2] << 8);
+        }
+        break;
+    default:
+        /* DCS/generic writes: simulated panel ACKs. */
+        break;
+    }
+}
+
+static void r8q_dsi_dma_trigger(R8QDisplayState *s)
+{
+    uint32_t len = s->dsi_regs[DSI_DMA_CMD_LENGTH / 4] &
+                   0xffffff;
+    uint32_t ctrl = s->dsi_regs[DSI_CMD_DMA_CTRL / 4];
+    g_autofree uint8_t *buf = NULL;
+
+    r8q_dsi_trace(s, "dma-trigger",
+                  s->dsi_regs[DSI_DMA_CMD_OFFSET / 4], len);
+    if (len && len <= 65536) {
+        buf = g_malloc(len);
+        if (address_space_read(&address_space_memory,
+                               s->dsi_regs[DSI_DMA_CMD_OFFSET / 4],
+                               MEMTXATTRS_UNSPECIFIED,
+                               buf, len) == MEMTX_OK) {
+            if (ctrl & (1u << 28)) {
+                /* Embedded mode: packet stream, each
+                 * header+payload padded to 4 bytes. */
+                uint32_t off = 0;
+
+                while (off + 4 <= len) {
+                    uint8_t dtype = buf[off] & 0x3f;
+                    uint32_t wc = buf[off + 1] |
+                                  (buf[off + 2] << 8);
+                    uint32_t plen;
+
+                    r8q_dsi_packet(s, buf + off, len - off);
+                    if (dtype == 0x39 || dtype == 0x29 ||
+                        dtype == 0x0c) {
+                        plen = 4 + wc; /* long write */
+                    } else {
+                        plen = 4; /* short packet */
+                    }
+                    plen = (plen + 3) & ~3u;
+                    if (!plen || off + plen > len + 4) {
+                        break;
+                    }
+                    off += plen;
+                    if (buf[off - plen + 3] & 0x80) {
+                        break; /* last-command bit */
+                    }
+                }
+            } else {
+                /* Non-embedded: datatype in DMA_CTRL
+                 * bits 21:16, buffer is raw payload. */
+                uint8_t hdr[4] = {
+                    (ctrl >> 16) & 0x3f,
+                    len > 0 ? buf[0] : 0,
+                    len > 1 ? buf[1] : 0, 0,
+                };
+
+                r8q_dsi_packet(s, hdr, sizeof(hdr));
+            }
+        } else {
+            r8q_dsi_trace(s, "dma-read-failed",
+                          s->dsi_regs[DSI_DMA_CMD_OFFSET / 4],
+                          len);
+        }
+    }
+    s->dsi_int_status |= DSI_INT_DMA_DONE;
+}
+
+static bool r8q_dsi_in_window(hwaddr offset, hwaddr *reg)
+{
+    if (offset >= R8Q_DSI0_OFF &&
+        offset < R8Q_DSI0_OFF + R8Q_DSI_SIZE) {
+        *reg = offset - R8Q_DSI0_OFF;
+        return true;
+    }
+    if (offset >= R8Q_DSI1_OFF &&
+        offset < R8Q_DSI1_OFF + R8Q_DSI_SIZE) {
+        *reg = offset - R8Q_DSI1_OFF;
+        return true; /* same simulated panel surface */
+    }
+    return false;
+}
+
+static uint64_t r8q_dsi_read(R8QDisplayState *s, hwaddr reg)
+{
+    switch (reg) {
+    case DSI_RDBK_DATA0:
+    case DSI_RDBK_DATA0 + 4:
+    case DSI_RDBK_DATA0 + 8:
+    case DSI_RDBK_DATA0 + 12:
+        return s->dsi_rdbk[(reg - DSI_RDBK_DATA0) / 4];
+    case DSI_RDBK_DATA_CTRL:
+        return s->dsi_rdbk_cnt << 16;
+    case DSI_INT_CTRL:
+        return s->dsi_int_status;
+    case DSI_STATUS_REG:
+        return s->dsi_int_status;
+    default:
+        if (reg < sizeof(s->dsi_regs) && !(reg & 3)) {
+            return s->dsi_regs[reg / 4];
+        }
+        return 0;
+    }
+}
+
+static void r8q_dsi_write(R8QDisplayState *s, hwaddr reg,
+                          uint64_t val)
+{
+    switch (reg) {
+    case DSI_CMD_DMA_TRIGGER:
+        if (val & 1) {
+            r8q_dsi_dma_trigger(s);
+        }
+        break;
+    case DSI_CMD_BTA_TRIGGER:
+        if (val & 1) {
+            s->dsi_int_status |= DSI_INT_BTA_DONE;
+        }
+        break;
+    case DSI_RDBK_DATA_CTRL:
+        if (val & 1) { /* clear_rdbk_reg */
+            memset(s->dsi_rdbk, 0, sizeof(s->dsi_rdbk));
+            s->dsi_rdbk_cnt = 0;
+        }
+        break;
+    case DSI_INT_CTRL:
+    case DSI_STATUS_REG:
+        s->dsi_int_status &= ~(uint32_t)val; /* W1C ack */
+        break;
+    default:
+        if (reg < sizeof(s->dsi_regs) && !(reg & 3)) {
+            s->dsi_regs[reg / 4] = val;
+        }
+        break;
+    }
+}
+
+static uint64_t r8q_dsi_io_read(void *opaque, hwaddr offset,
+                                unsigned size)
+{
+    R8QDisplayState *s = opaque;
+    hwaddr reg;
+
+    if (s->panel_id && r8q_dsi_in_window(offset, &reg)) {
+        return r8q_dsi_read(s, reg);
+    }
+    /* Quirk off / gap: plain stored regfile, matching the
+     * catch-all ACK behaviour this region overlaps. */
+    if (offset < sizeof(s->dsi_regs) && size == 4 &&
+        !(offset & 3)) {
+        return s->dsi_regs[offset / 4];
+    }
+    return 0;
+}
+
+static void r8q_dsi_io_write(void *opaque, hwaddr offset,
+                             uint64_t val, unsigned size)
+{
+    R8QDisplayState *s = opaque;
+    hwaddr reg;
+
+    if (s->panel_id && r8q_dsi_in_window(offset, &reg)) {
+        r8q_dsi_write(s, reg, val);
+        return;
+    }
+    if (offset < sizeof(s->dsi_regs) && size == 4 &&
+        !(offset & 3)) {
+        s->dsi_regs[offset / 4] = val;
+    }
+}
+
+static const MemoryRegionOps r8q_dsi_ops = {
+    .read = r8q_dsi_io_read,
+    .write = r8q_dsi_io_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
 static uint64_t r8q_mdss_read(void *opaque, hwaddr offset, unsigned size)
@@ -370,10 +738,21 @@ static void r8q_display_realize(DeviceState *dev, Error **errp)
                            R8Q_SPLASH_FB_SIZE, &error_fatal);
     memory_region_set_log(&s->fb_ram, true, DIRTY_MEMORY_VGA);
     sysbus_init_mmio(sbd, &s->fb_ram);
-    /* Region 1: MDSS/SDE + DSI register stub. */
+    /* Region 1: MDSS/SDE register stub. */
     memory_region_init_io(&s->mdss, OBJECT(dev), &r8q_mdss_ops, s,
                           "r8q-mdss-dsi", R8Q_MDSS_SIZE);
     sysbus_init_mmio(sbd, &s->mdss);
+    /* Region 2: DSI0/DSI1 controllers + panel-ID surface. */
+    s->panel_id = r8q_panel_id_from_quirks();
+    if (s->panel_id) {
+        error_report("r8q-dsi: panel-id quirk, simulated "
+                     "panel lcd_id=0x%x (fitted variant "
+                     "unknown, dual-source)", s->panel_id);
+    }
+    memory_region_init_io(&s->dsi_io, OBJECT(dev), &r8q_dsi_ops,
+                          s, "r8q-dsi-panel",
+                          R8Q_DSI_REGION_SIZE);
+    sysbus_init_mmio(sbd, &s->dsi_io);
     sysbus_init_irq(sbd, &s->irq);
 
     s->con = qemu_graphic_console_create(dev, 0, &r8q_display_gfx_ops, s);
@@ -1032,6 +1411,8 @@ void r8q_peripherals_init(MemoryRegion *sysmem, qemu_irq *spi)
         static const R8QMapEntry maps[] = {
             { R8Q_SPLASH_FB_BASE, 1 },
             { R8Q_MDSS_BASE, INT_MIN },
+            /* Overlap the catch-all ACK regfile. */
+            { R8Q_DSI_BASE, 1 },
         };
         r8q_create(TYPE_R8Q_DISPLAY, maps, ARRAY_SIZE(maps),
                    R8Q_SPI_MDSS, spi);

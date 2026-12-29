@@ -29,6 +29,7 @@
 
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
+#include "chardev/char-fe.h"
 #include "qom/object.h"
 
 #define TYPE_SM8250_GENI_I2C "sm8250-geni-i2c"
@@ -102,12 +103,36 @@ struct Sm8250GeniI2cState {
     uint8_t chg_regs[256];
     uint8_t chg_ptr;
 
-    /* Touch slave (SE5): last write command bytes; read
-     * replies derive from driver-source chip-id evidence
-     * only (stage 217), other bytes zero/unverified. */
+    /* Touch slaves (SE5, stage 217+): dual-source fitted
+     * part unknown; exactly one controller ACKs per quirk,
+     * the other NACKs truthfully.  Protocol state machines
+     * from Samsung driver source (see .c).  tsp-irq is the
+     * shared TLMM gpio15 line, idle high, asserted low.
+     * Tap/swipe injection arrives as text lines on the
+     * tsp-chardev backend (hw-sim inject_touch). */
+    CharFrontend tsp_chr;
     uint8_t tsp_cmd[8];
     uint32_t tsp_cmd_len;
     bool tsp_ldo_en;
+    bool tsp_irq_level; /* pad level driven to TLMM gpio15 */
+    char tsp_line[128]; /* injection line assembly */
+    uint32_t tsp_line_len;
+    /* Injected finger (single-touch injection surface). */
+    bool tsp_finger_down;
+    uint16_t tsp_finger_x, tsp_finger_y;
+    /* STM FTS5CU56A: 16-byte event FIFO + stored areas. */
+    uint8_t fts_events[32][16];
+    uint32_t fts_ev_head, fts_ev_count;
+    bool fts_ic_int_en;
+    uint8_t fts_sysinfo[256]; /* A4 06 01/90/91 -> A6 read */
+    uint8_t fts_sponge[256];  /* AA sponge window */
+    /* Zinitix ZT7650: 16-bit LE register file + report. */
+    uint16_t zt_regs[0x400];
+    uint16_t zt_ptr;
+    uint8_t zt_sponge[256];
+    uint8_t zt_report[8][16]; /* queued point_info frames */
+    uint32_t zt_rep_head, zt_rep_count;
+    bool zt_int_pending;
     uint32_t cmd_trace_n; /* per-instance bounded trace */
 };
 OBJECT_DECLARE_SIMPLE_TYPE(Sm8250GeniI2cState, SM8250_GENI_I2C)

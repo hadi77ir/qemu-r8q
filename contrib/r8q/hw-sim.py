@@ -15,6 +15,14 @@ Usage:
   hw-sim.py replay --log resume96-w1.log scenarios/*.json
   hw-sim.py live --log guest.log --fabric /run/fabric.sock \
       --qmp /run/qmp.sock scenarios/voice-call.json
+  hw-sim.py live --log guest.log --tsp /run/tsp.sock \
+      scenarios/touch-tap.json
+Touch injection (--tsp, GENI SE5 tsp-chardev text lines):
+  steps inject_touch {action: tap|down|move|up|swipe,
+  x, y, x2, y2, steps} in panel pixels 1080x2400.  QEMU
+  side: -chardev socket,id=tsp,path=/run/tsp.sock,server=on,
+  wait=off -global sm8250-geni-i2c.tsp-chardev=tsp with
+  tsp-se5-{stm,zinitix} + matching dsi-panel-id-* quirk.
   hw-sim.py matrix --log resume96-w1.log scenarios/*.json
 Output: matrix (markdown) + JSON verdicts; exit 1 on any FAIL.
 """
@@ -94,7 +102,27 @@ class Log:
         m = re.search(r"t=([0-9.]+)", line)
         return float(m.group(1)) if m else None
 
-def run_step(step, log, fabric, qmp, live):
+class Tsp:
+    """Text-line touch injection to GENI SE5 tsp-chardev."""
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(path)
+    def send(self, line):
+        self.sock.sendall((line + "\n").encode())
+
+def touch_line(step):
+    action = step.get("action", "tap")
+    if action == "up":
+        return "up"
+    if action == "swipe":
+        return "swipe %d %d %d %d %d" % (
+            step["x"], step["y"], step["x2"], step["y2"],
+            step.get("steps", 8))
+    if action in ("tap", "down", "move"):
+        return "%s %d %d" % (action, step["x"], step["y"])
+    return None
+
+def run_step(step, log, fabric, qmp, live, tsp=None):
     kind = step["do"]
     if kind == "expect_log":
         hits = log.find(step["pattern"])
@@ -129,6 +157,16 @@ def run_step(step, log, fabric, qmp, live):
             if k in step: frame[k] = step[k]
         fabric.call(frame)
         return PASS, f"{op} sent"
+    if kind == "inject_touch":
+        if not live:
+            return SKIP, "injection needs live mode; replay asserts log only"
+        if not tsp:
+            return ABSENT, "no --tsp socket: touch injection absent"
+        line = touch_line(step)
+        if line is None:
+            return FAIL, "unknown touch action %s" % step.get("action")
+        tsp.send(line)
+        return PASS, "tsp %s sent" % line
     if kind == "qmp_key":
         if not live or not qmp:
             return SKIP, "QMP key needs live mode + --qmp"
@@ -155,10 +193,11 @@ def run_step(step, log, fabric, qmp, live):
         return FAIL, f"timeout waiting: {step['pattern']}"
     return FAIL, f"unknown step {kind}"
 
-def run_scenario(scn, log, fabric, qmp, live):
+def run_scenario(scn, log, fabric, qmp, live, tsp=None):
     rows = []
     for step in scn["steps"]:
-        verdict, detail = run_step(step, log, fabric, qmp, live)
+        verdict, detail = run_step(step, log, fabric, qmp,
+                                   live, tsp)
         rows.append({"feature": scn["feature"], "step": step.get("name", step["do"]),
                      "verdict": verdict, "detail": detail})
     return rows
@@ -169,16 +208,19 @@ def main():
     ap.add_argument("--log", required=True)
     ap.add_argument("--fabric")
     ap.add_argument("--qmp")
+    ap.add_argument("--tsp")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("scenarios", nargs="+")
     a = ap.parse_args()
     log = Log(a.log)
     fabric = Fabric(a.fabric) if a.fabric and a.mode == "live" else None
     qmp = QMP(a.qmp) if a.qmp and a.mode == "live" else None
+    tsp = Tsp(a.tsp) if a.tsp and a.mode == "live" else None
     rows = []
     for path in a.scenarios:
         scn = json.loads(Path(path).read_text())
-        rows += run_scenario(scn, log, fabric, qmp, a.mode == "live")
+        rows += run_scenario(scn, log, fabric, qmp,
+                             a.mode == "live", tsp)
     if a.json:
         print(json.dumps(rows, indent=1))
     else:

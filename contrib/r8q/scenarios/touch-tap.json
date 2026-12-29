@@ -1,0 +1,8 @@
+{"feature":"touch","steps":[
+ {"name":"touch driver probes (panel gate passed)","do":"expect_log","pattern":"lcdtype 0x00805080|lcdtype: 800000"},
+ {"name":"input device registers","do":"expect_log","pattern":"sec_touchscreen"},
+ {"name":"tap centre","do":"inject_touch","action":"tap","x":540,"y":1200},
+ {"name":"press reported","do":"expect_log","pattern":"\\[P\\] tID:0"},
+ {"name":"release reported","do":"expect_log","pattern":"\\[R\\] tID:0"},
+ {"name":"swipe up","do":"inject_touch","action":"swipe","x":540,"y":1800,"x2":540,"y2":600,"steps":8}
+]}

@@ -18144,6 +18144,340 @@ static void test_tsp_se5_i2c(void)
     qtest_end();
 }
 
+/* Touch protocol slices + DSI panel-ID surface. */
+static void se5_write(uint8_t addr, const uint8_t *tx,
+                      uint32_t txlen)
+{
+    uint32_t i;
+
+    writel(GENI_SE5_BASE + GENI_TX_LEN, txlen);
+    writel(GENI_SE5_BASE + GENI_RX_LEN, 0);
+    writel(GENI_SE5_BASE + GENI_M_CMD0, GENI_CMD(1, addr));
+    for (i = 0; i < txlen; i += 4) {
+        uint32_t word = 0, j;
+
+        for (j = 0; j < 4 && i + j < txlen; j++) {
+            word |= (uint32_t)tx[i + j] << (8 * j);
+        }
+        writel(GENI_SE5_BASE + GENI_TX_FIFO, word);
+    }
+    g_assert_cmpuint(readl(GENI_SE5_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    writel(GENI_SE5_BASE + GENI_M_IRQ_CLR, GENI_IRQ_DONE);
+}
+
+static void se5_read(uint8_t addr, uint8_t *rx, uint32_t rxlen)
+{
+    uint32_t i;
+
+    writel(GENI_SE5_BASE + GENI_TX_LEN, 0);
+    writel(GENI_SE5_BASE + GENI_RX_LEN, rxlen);
+    writel(GENI_SE5_BASE + GENI_M_CMD0, GENI_CMD(2, addr));
+    g_assert_cmpuint(readl(GENI_SE5_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    for (i = 0; i < rxlen; i += 4) {
+        uint32_t word = readl(GENI_SE5_BASE + GENI_RX_FIFO);
+        uint32_t j;
+
+        for (j = 0; j < 4 && i + j < rxlen; j++) {
+            rx[i + j] = word >> (8 * j);
+        }
+    }
+    writel(GENI_SE5_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_DONE | GENI_IRQ_RX_LAST | GENI_IRQ_RX_WM);
+}
+
+static int tsp_inject_connect(const char *path)
+{
+    struct sockaddr_un un = { .sun_family = AF_UNIX };
+    int fd, i;
+
+    g_strlcpy(un.sun_path, path, sizeof(un.sun_path));
+    for (i = 0; i < 100; i++) {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        g_assert_cmpint(fd, >=, 0);
+        if (connect(fd, (struct sockaddr *)&un,
+                    sizeof(un)) == 0) {
+            return fd;
+        }
+        close(fd);
+        usleep(10000);
+    }
+    g_assert_not_reached();
+}
+
+static void tsp_inject_send(int fd, const char *line)
+{
+    g_assert_cmpint(write(fd, line, strlen(line)), ==,
+                    (int)strlen(line));
+    /* Let the chardev handler run: poll TLMM gpio15 low. */
+    {
+        int i;
+
+        for (i = 0; i < 200; i++) {
+            if (!(readl(0x0f000000 + 15 * 0x1000 + 4) & 1)) {
+                return;
+            }
+            usleep(5000);
+        }
+    }
+    g_assert_not_reached();
+}
+
+static void test_tsp_stm_protocol(void)
+{
+    uint8_t rx[32];
+    int fd;
+
+    unlink("/tmp/r8q-tsp-stm.sock");
+    qtest_start("-machine r8q,quirks=tsp-se5-stm "
+                "-chardev socket,id=tsp,path=/tmp/r8q-tsp-stm.sock,"
+                "server=on,wait=off "
+                "-global sm8250-geni-i2c.tsp-chardev=tsp "
+                "-m 512M -smp 2 -display none");
+    /* Power-on READY queued: gpio15 asserted low. */
+    g_assert_cmpuint(readl(0x0f000000 + 15 * 0x1000 + 4) & 1,
+                     ==, 0);
+    /* fts_init flush read pops READY (eid1/stype2/id0). */
+    se5_write_read(0x49, (const uint8_t[]){ 0x00 }, 1, rx, 16);
+    g_assert_cmphex(rx[0], ==, 0x09);
+    g_assert_cmphex(rx[1], ==, 0);
+    g_assert_cmpuint(readl(0x0f000000 + 15 * 0x1000 + 4) & 1,
+                     ==, 1);
+    /* Corruption check: reset write, CRC status 0, READY. */
+    se5_write(0x49, (const uint8_t[]){
+              0xfa, 0x20, 0, 0, 0x24, 0x81 }, 6);
+    se5_write_read(0x49, (const uint8_t[]){
+                   0xfa, 0x20, 0, 0, 0x78 }, 5, rx, 1);
+    g_assert_cmphex(rx[0], ==, 0);
+    se5_write_read(0x49, (const uint8_t[]){ 0x60 }, 1, rx, 16);
+    g_assert_cmphex(rx[0], ==, 0x09);
+    /* Version: maximal fw/config/main, ic_name 0xff. */
+    se5_write_read(0x49, (const uint8_t[]){ 0x24 }, 1, rx, 9);
+    g_assert_cmphex(rx[0], ==, 0xff);
+    g_assert_cmphex(rx[7], ==, 0xff);
+    /* Echo events: calibration, scanmode, clear-all. */
+    se5_write(0x49, (const uint8_t[]){ 0x13 }, 1);
+    se5_write_read(0x49, (const uint8_t[]){ 0x60 }, 1, rx, 16);
+    g_assert_cmphex(rx[0], ==, 0x43);
+    g_assert_cmphex(rx[1], ==, 0x01);
+    g_assert_cmphex(rx[2], ==, 0x13);
+    se5_write(0x49, (const uint8_t[]){ 0xa0, 0x00, 0x01 }, 3);
+    se5_write_read(0x49, (const uint8_t[]){ 0x60 }, 1, rx, 16);
+    g_assert_cmphex(rx[2], ==, 0xa0);
+    g_assert_cmphex(rx[4], ==, 0x01);
+    /* Sysinfo request echoes; A6 window reads back NVM. */
+    se5_write(0x49, (const uint8_t[]){ 0xa4, 0x06, 0x01 }, 3);
+    se5_write_read(0x49, (const uint8_t[]){ 0x60 }, 1, rx, 16);
+    g_assert_cmphex(rx[2], ==, 0xa4);
+    se5_write(0x49, (const uint8_t[]){
+              0xc7, 0x01, 0x05, 0xaa, 0xbb }, 5);
+    se5_write_read(0x49, (const uint8_t[]){
+                   0xa6, 0x00, 0x05 }, 3, rx, 2);
+    g_assert_cmphex(rx[0], ==, 0xaa);
+    g_assert_cmphex(rx[1], ==, 0xbb);
+    /* Sponge window store/readback. */
+    se5_write(0x49, (const uint8_t[]){
+              0xaa, 0x00, 0x10, 0x5a }, 4);
+    se5_write_read(0x49, (const uint8_t[]){
+                   0xaa, 0x00, 0x10 }, 3, rx, 1);
+    g_assert_cmphex(rx[0], ==, 0x5a);
+    /* Clear-all echoes, queue then empty, gpio15 high. */
+    se5_write(0x49, (const uint8_t[]){ 0x62 }, 1);
+    se5_write_read(0x49, (const uint8_t[]){ 0x60 }, 1, rx, 16);
+    g_assert_cmphex(rx[2], ==, 0x62);
+    se5_write_read(0x49, (const uint8_t[]){ 0x60 }, 1, rx, 16);
+    g_assert_cmphex(rx[0], ==, 0);
+    g_assert_cmpuint(readl(0x0f000000 + 15 * 0x1000 + 4) & 1,
+                     ==, 1);
+    /* Injection: tap queues press+release coordinate
+     * records in 0xfff space, left_event counts down. */
+    fd = tsp_inject_connect("/tmp/r8q-tsp-stm.sock");
+    tsp_inject_send(fd, "tap 540 1200\n");
+    se5_write_read(0x49, (const uint8_t[]){ 0x61 }, 1, rx, 32);
+    g_assert_cmphex(rx[0] >> 6, ==, 1); /* press */
+    g_assert_cmphex(rx[7] & 0x1f, ==, 1); /* one left */
+    g_assert_cmpuint((rx[1] << 4) | (rx[3] >> 4), ==,
+                     540 * 0xfff / 1079);
+    g_assert_cmpuint((rx[2] << 4) | (rx[3] & 0xf), ==,
+                     1200 * 0xfff / 2399);
+    g_assert_cmphex(rx[16] >> 6, ==, 3); /* release */
+    g_assert_cmphex(rx[16 + 7] & 0x1f, ==, 0);
+    g_assert_cmpuint(readl(0x0f000000 + 15 * 0x1000 + 4) & 1,
+                     ==, 1);
+    close(fd);
+    qtest_end();
+    unlink("/tmp/r8q-tsp-stm.sock");
+}
+
+static void test_tsp_zinitix_protocol(void)
+{
+    uint8_t rx[16];
+    int fd;
+
+    unlink("/tmp/r8q-tsp-zt.sock");
+    qtest_start("-machine r8q,quirks=tsp-se5-zinitix "
+                "-chardev socket,id=tsp,path=/tmp/r8q-tsp-zt.sock,"
+                "server=on,wait=off "
+                "-global sm8250-geni-i2c.tsp-chardev=tsp "
+                "-m 512M -smp 2 -display none");
+    /* Idle high, no report pending. */
+    g_assert_cmpuint(readl(0x0f000000 + 15 * 0x1000 + 4) & 1,
+                     ==, 1);
+    /* Power sequence: checksum CORRECT_CHECK_SUM. */
+    se5_write_read(0x20, (const uint8_t[]){ 0x2c, 0x01 },
+                   2, rx, 2);
+    g_assert_cmphex(rx[0], ==, 0xaa);
+    g_assert_cmphex(rx[1], ==, 0x55);
+    /* ic_version_check: vendor, minor, chip-revision. */
+    se5_write_read(0x20, (const uint8_t[]){ 0x1c, 0x00 },
+                   2, rx, 2);
+    g_assert_cmphex(rx[0], ==, 0);
+    se5_write_read(0x20, (const uint8_t[]){ 0x21, 0x01 },
+                   2, rx, 2);
+    g_assert_cmphex(rx[0], ==, 0xff);
+    g_assert_cmphex(rx[1], ==, 0xff);
+    se5_write_read(0x20, (const uint8_t[]){ 0x11, 0x00 },
+                   2, rx, 8);
+    g_assert_cmphex(rx[2], ==, 0xff); /* fw_version 0x00ff */
+    g_assert_cmphex(rx[3], ==, 0x00);
+    g_assert_cmphex(rx[4], ==, 0xff); /* reg_data_version */
+    /* EEPROM info zero: no hw-calibration bit. */
+    se5_write_read(0x20, (const uint8_t[]){ 0x18, 0x00 },
+                   2, rx, 2);
+    g_assert_cmphex(rx[0], ==, 0);
+    /* Node counts y=16 x=34 (init_touch read). */
+    se5_write_read(0x20, (const uint8_t[]){ 0x60, 0x00 },
+                   2, rx, 4);
+    g_assert_cmphex(rx[0], ==, 16);
+    g_assert_cmphex(rx[2], ==, 34);
+    /* mini_init: swreset, touch mode, clear-int x1. */
+    se5_write(0x20, (const uint8_t[]){ 0x00, 0x00 }, 2);
+    se5_write(0x20, (const uint8_t[]){
+              0x10, 0x00, 0x00, 0x00 }, 4);
+    se5_write(0x20, (const uint8_t[]){ 0x03, 0x00 }, 2);
+    /* Sponge write/sync/read round-trip. */
+    se5_write(0x20, (const uint8_t[]){
+              0x03, 0xa4, 0x00, 0x00, 0x02, 0x00,
+              0x34, 0x12 }, 8);
+    se5_write(0x20, (const uint8_t[]){ 0x04, 0xa4 }, 2);
+    se5_write(0x20, (const uint8_t[]){
+              0x02, 0xa4, 0x00, 0x00, 0x02, 0x00 }, 6);
+    se5_write(0x20, (const uint8_t[]){ 0x02, 0xa4 }, 2);
+    se5_read(0x20, rx, 2);
+    g_assert_cmphex(rx[0], ==, 0x34);
+    g_assert_cmphex(rx[1], ==, 0x12);
+    /* Injection: tap queues press then release frames;
+     * clear-int pops each, gpio15 re-asserts between. */
+    fd = tsp_inject_connect("/tmp/r8q-tsp-zt.sock");
+    tsp_inject_send(fd, "tap 540 1200\n");
+    se5_write_read(0x20, (const uint8_t[]){ 0x00, 0x02 },
+                   2, rx, 16);
+    g_assert_cmphex(rx[0] >> 6, ==, 1); /* press */
+    g_assert_cmpuint((rx[1] << 4) | (rx[3] >> 4), ==, 540);
+    g_assert_cmpuint((rx[2] << 4) | (rx[3] & 0xf), ==, 1200);
+    se5_write(0x20, (const uint8_t[]){ 0x03, 0x00 }, 2);
+    g_assert_cmpuint(readl(0x0f000000 + 15 * 0x1000 + 4) & 1,
+                     ==, 0); /* release still pending */
+    se5_write_read(0x20, (const uint8_t[]){ 0x00, 0x02 },
+                   2, rx, 16);
+    g_assert_cmphex(rx[0] >> 6, ==, 3); /* release */
+    se5_write(0x20, (const uint8_t[]){ 0x03, 0x00 }, 2);
+    g_assert_cmpuint(readl(0x0f000000 + 15 * 0x1000 + 4) & 1,
+                     ==, 1);
+    close(fd);
+    qtest_end();
+    unlink("/tmp/r8q-tsp-zt.sock");
+}
+
+#define DSI0_BASE 0x0ae94000ULL
+
+static uint32_t dsi_read_cmd(uint8_t cmd)
+{
+    /* Embedded packets: set-max-return 1, DCS read cmd. */
+    uint8_t buf[8] = { 0x37, 0x01, 0x00, 0x00,
+                       0x06, cmd, 0x00, 0x80 };
+    int i;
+
+    for (i = 0; i < 8; i += 4) {
+        writel(SCRATCH + i, buf[i] | (buf[i + 1] << 8) |
+               (buf[i + 2] << 16) | ((uint32_t)buf[i + 3] << 24));
+    }
+    writel(DSI0_BASE + 0x03c, 1u << 28); /* embedded mode */
+    writel(DSI0_BASE + 0x048, SCRATCH);
+    writel(DSI0_BASE + 0x04c, 8);
+    writel(DSI0_BASE + 0x090, 1); /* DMA trigger */
+    g_assert_cmpuint(readl(DSI0_BASE + 0x110) & 1, ==, 1);
+    g_assert_cmpuint(readl(DSI0_BASE + 0x1d4) >> 16, ==, 4);
+    /* RDBK_DATA0 bswap: [0x21, byte, 0, 0] response. */
+    return bswap32(readl(DSI0_BASE + 0x06c));
+}
+
+static void test_dsi_panel_id(void)
+{
+    uint32_t id;
+
+    /* Quirk off: plain regfile, no DMA completion. */
+    qtest_start("-machine r8q,quirks=none "
+                "-m 512M -smp 2 -display none");
+    writel(DSI0_BASE + 0x048, 0xdeadbeef);
+    g_assert_cmphex(readl(DSI0_BASE + 0x048), ==, 0xdeadbeef);
+    writel(DSI0_BASE + 0x090, 1);
+    g_assert_cmpuint(readl(DSI0_BASE + 0x110) & 1, ==, 0);
+    qtest_end();
+
+    /* STM variant: DA/DB/DC assemble 0x805080. */
+    qtest_start("-machine r8q,quirks=dsi-panel-id-stm "
+                "-m 512M -smp 2 -display none");
+    id = (dsi_read_cmd(0xda) >> 8) << 16;
+    id |= ((dsi_read_cmd(0xdb) >> 8) & 0xff) << 8;
+    id |= (dsi_read_cmd(0xdc) >> 8) & 0xff;
+    g_assert_cmphex(id, ==, 0x805080);
+    g_assert_cmphex(dsi_read_cmd(0xda) & 0xff, ==, 0x21);
+    /* Long read: max-return 11, module-info cmd 0xa1. */
+    {
+        uint8_t buf[8] = { 0x37, 0x0b, 0x00, 0x00,
+                           0x06, 0xa1, 0x00, 0x80 };
+        int i;
+
+        for (i = 0; i < 8; i += 4) {
+            writel(SCRATCH + i, buf[i] | (buf[i + 1] << 8) |
+                   (buf[i + 2] << 16) |
+                   ((uint32_t)buf[i + 3] << 24));
+        }
+        writel(DSI0_BASE + 0x03c, 1u << 28);
+        writel(DSI0_BASE + 0x048, SCRATCH);
+        writel(DSI0_BASE + 0x04c, 8);
+        writel(DSI0_BASE + 0x090, 1);
+        g_assert_cmpuint(readl(DSI0_BASE + 0x1d4) >> 16,
+                         ==, 16);
+        /* buff[0] via DATA3 bswap = long-read type. */
+        g_assert_cmphex(bswap32(readl(DSI0_BASE + 0x078)) &
+                        0xff, ==, 0x1c);
+    }
+    /* Non-embedded: datatype in DMA_CTRL, raw payload.
+     * Reset max-return to 1 first (embedded packet). */
+    (void)dsi_read_cmd(0xda);
+    writel(SCRATCH, 0xda);
+    writel(DSI0_BASE + 0x03c, (0x06u << 16) | (1u << 24) |
+           (1u << 29));
+    writel(DSI0_BASE + 0x048, SCRATCH);
+    writel(DSI0_BASE + 0x04c, 1);
+    writel(DSI0_BASE + 0x090, 1);
+    g_assert_cmphex((bswap32(readl(DSI0_BASE + 0x06c)) >> 8) &
+                    0xff, ==, 0x80);
+    qtest_end();
+
+    /* Zinitix variant: DA/DB/DC assemble 0x800000. */
+    qtest_start("-machine r8q,quirks=dsi-panel-id-zinitix "
+                "-m 512M -smp 2 -display none");
+    id = (dsi_read_cmd(0xda) >> 8) << 16;
+    id |= ((dsi_read_cmd(0xdb) >> 8) & 0xff) << 8;
+    id |= (dsi_read_cmd(0xdc) >> 8) & 0xff;
+    g_assert_cmphex(id, ==, 0x800000);
+    qtest_end();
+}
+
 static void test_cam_cci_tlmm(void)
 {
     qtest_start("-machine r8q,quirks=cam-cci-tlmm "
@@ -18619,5 +18953,10 @@ int main(int argc, char **argv)
                    test_qupv3_wrapper_trace);
     qtest_add_func("/r8q/geni-uart", test_geni_uart);
     qtest_add_func("/r8q/tsp-se5-i2c", test_tsp_se5_i2c);
+    qtest_add_func("/r8q/tsp-stm-protocol",
+                   test_tsp_stm_protocol);
+    qtest_add_func("/r8q/tsp-zinitix-protocol",
+                   test_tsp_zinitix_protocol);
+    qtest_add_func("/r8q/dsi-panel-id", test_dsi_panel_id);
     return g_test_run();
 }
