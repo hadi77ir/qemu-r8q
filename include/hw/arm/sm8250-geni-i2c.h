@@ -36,6 +36,14 @@
 #define SM8250_GENI_I2C_BASE      0x00980000ULL
 #define SM8250_GENI_I2C_MMIO_SIZE 0x4000
 #define SM8250_GENI_I2C_SPI       0x259
+#define SM8250_GENI_SE5_BASE      0x00994000ULL
+#define SM8250_GENI_SE5_SPI       606
+
+/* slave-set property values */
+#define GENI_I2C_SLAVES_MAX77705 0
+#define GENI_I2C_SLAVES_TSP_NACK 1
+#define GENI_I2C_SLAVES_TSP_ZINITIX 2
+#define GENI_I2C_SLAVES_TSP_STM 3
 
 #define GENI_I2C_FIFO_MAX_BYTES 8192
 
@@ -44,9 +52,11 @@ struct Sm8250GeniI2cState {
     MemoryRegion iomem;
     qemu_irq irq;
     qemu_irq max77705_int_n;
+    qemu_irq tsp_irq;
 
     /* properties */
     bool vbus_present;
+    uint32_t slave_set;
 
     /* GENI SE common / I2C master state */
     uint32_t spare[SM8250_GENI_I2C_MMIO_SIZE / 4];
@@ -91,6 +101,14 @@ struct Sm8250GeniI2cState {
     uint8_t muic_ptr;
     uint8_t chg_regs[256];
     uint8_t chg_ptr;
+
+    /* Touch slave (SE5): last write command bytes; read
+     * replies derive from driver-source chip-id evidence
+     * only (stage 217), other bytes zero/unverified. */
+    uint8_t tsp_cmd[8];
+    uint32_t tsp_cmd_len;
+    bool tsp_ldo_en;
+    uint32_t cmd_trace_n; /* per-instance bounded trace */
 };
 OBJECT_DECLARE_SIMPLE_TYPE(Sm8250GeniI2cState, SM8250_GENI_I2C)
 

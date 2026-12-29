@@ -304,6 +304,10 @@ static void max77705_cable_attach(void *opaque, int n, int level)
     Sm8250GeniI2cState *s = opaque;
     bool attached = level != 0;
 
+    if (s->slave_set != GENI_I2C_SLAVES_MAX77705) {
+        return; /* cable truth is an SE0/MAX77705 surface */
+    }
+
     if (attached == s->vbus_present) {
         return;
     }
@@ -357,15 +361,18 @@ static int geni_i2c_post_load(void *opaque, int version_id)
 {
     Sm8250GeniI2cState *s = opaque;
 
-    if (quirks_enabled("max77705-muic-charger")) {
+    if (s->slave_set == GENI_I2C_SLAVES_MAX77705 &&
+        quirks_enabled("max77705-muic-charger")) {
         /* Resume-only: MUIC status over restored regs. */
         max77705_muic_seed(s);
     }
     /* Snapshot regfiles predate the PMICID1 seed (run141:
      * restored ID 0, stock probe still failed -19).  ID/REV
      * are read-only silicon identity, re-apply on resume. */
-    s->pmic_regs[MAX77705_PMICID1] = 0x05;
-    s->pmic_regs[MAX77705_PMICREV] = MAX77705_PASS3;
+    if (s->slave_set == GENI_I2C_SLAVES_MAX77705) {
+        s->pmic_regs[MAX77705_PMICID1] = 0x05;
+        s->pmic_regs[MAX77705_PMICREV] = MAX77705_PASS3;
+    }
     if (quirks_enabled("snapshot-compat") && s->cmd_active) {
         /*
          * Run124: composed119 snapshot carries an ABL-era
@@ -393,7 +400,9 @@ static int geni_i2c_post_load(void *opaque, int version_id)
                              M_RX_FIFO_LAST | M_TX_FIFO_WATERMARK);
         geni_i2c_update_irq(s);
     }
-    max77705_update_int(s);
+    if (s->slave_set == GENI_I2C_SLAVES_MAX77705) {
+        max77705_update_int(s);
+    }
     return 0;
 }
 
@@ -619,7 +628,41 @@ static void max77705_muic_read(Sm8250GeniI2cState *s,
     max77705_sync_intsrc(s);
 }
 
-static bool geni_i2c_slave_known(uint32_t addr)
+/* ---- Slave-set dispatch (stage 217) ----
+ * SE0 MAX77705 behaviour is unchanged: same known set,
+ * same write/read bodies, reached through the ops table.
+ * Touch sets serve SE5: NACK both dual-source addresses,
+ * or ACK-id exactly one controller.  Chip-id bytes are
+ * driver-source evidence only (Samsung kernel tree,
+ * lineage-22.2 pin, drift vs HYJ1 labelled):
+ *  - STM fts5cu56a: FTS_READ_DEVICE_ID 0x22 read 5,
+ *    val[2]=FTS_ID0 0x48, val[3]=FTS_ID1 0x36 (val[0/1]
+ *    chars unverified, zero); hw-id write
+ *    {0xfa,0x20,0,0,0} read 8, val[0]=FTS_ID1,
+ *    val[1]=FTS_ID0, rest zero/unverified.
+ *  - Zinitix zt7650: ic_version_check reads vendor-id
+ *    reg 0x001c (2B LE addr), minor-fw 0x0121,
+ *    chip-revision 0x0011 (8B); no value check, only
+ *    transfer success gates probe, so ACK + zero bytes
+ *    (values unverified) moves the probe stop truthfully
+ *    to the next stage.  No input device is claimed.
+ */
+#define TSP_ZINITIX_ADDR 0x20
+#define TSP_STM_ADDR     0x49
+#define FTS_READ_DEVICE_ID 0x22
+#define FTS_ID0 0x48
+#define FTS_ID1 0x36
+
+typedef struct GeniI2cSlaveOps {
+    bool (*known)(Sm8250GeniI2cState *s, uint32_t addr);
+    void (*write)(Sm8250GeniI2cState *s, uint32_t addr,
+                  const uint8_t *buf, uint32_t len);
+    void (*read)(Sm8250GeniI2cState *s, uint32_t addr,
+                 uint8_t *buf, uint32_t len);
+} GeniI2cSlaveOps;
+
+static bool max77705_slave_known(Sm8250GeniI2cState *s,
+                                 uint32_t addr)
 {
     if (addr == MAX77705_PMIC_ADDR || addr == MAX77705_FG_ADDR) {
         return true;
@@ -628,7 +671,8 @@ static bool geni_i2c_slave_known(uint32_t addr)
            (addr == MAX77705_MUIC_ADDR || addr == MAX77705_CHG_ADDR);
 }
 
-static void geni_i2c_slave_write(Sm8250GeniI2cState *s, uint32_t addr,
+static void max77705_slave_write(Sm8250GeniI2cState *s,
+                                 uint32_t addr,
                                  const uint8_t *buf, uint32_t len)
 {
     if (addr == MAX77705_PMIC_ADDR) {
@@ -643,7 +687,8 @@ static void geni_i2c_slave_write(Sm8250GeniI2cState *s, uint32_t addr,
     /* Unknown address with IGNORE_ADD_NACK: bytes discarded. */
 }
 
-static void geni_i2c_slave_read(Sm8250GeniI2cState *s, uint32_t addr,
+static void max77705_slave_read(Sm8250GeniI2cState *s,
+                                uint32_t addr,
                                 uint8_t *buf, uint32_t len)
 {
     if (addr == MAX77705_PMIC_ADDR) {
@@ -659,11 +704,98 @@ static void geni_i2c_slave_read(Sm8250GeniI2cState *s, uint32_t addr,
     }
 }
 
+static bool tsp_slave_known(Sm8250GeniI2cState *s, uint32_t addr)
+{
+    if (s->slave_set == GENI_I2C_SLAVES_TSP_ZINITIX) {
+        return addr == TSP_ZINITIX_ADDR;
+    }
+    if (s->slave_set == GENI_I2C_SLAVES_TSP_STM) {
+        return addr == TSP_STM_ADDR;
+    }
+    return false; /* TSP_NACK: both controllers absent */
+}
+
+static void tsp_slave_write(Sm8250GeniI2cState *s, uint32_t addr,
+                            const uint8_t *buf, uint32_t len)
+{
+    s->tsp_cmd_len = MIN(len, (uint32_t)sizeof(s->tsp_cmd));
+    memcpy(s->tsp_cmd, buf, s->tsp_cmd_len);
+    error_report("sm8250-geni-i2c: tsp write addr=0x%02x len=%u "
+                 "b0=%02x b1=%02x ldo=%d",
+                 addr, len, len > 0 ? buf[0] : 0,
+                 len > 1 ? buf[1] : 0, s->tsp_ldo_en);
+}
+
+static void tsp_slave_read(Sm8250GeniI2cState *s, uint32_t addr,
+                           uint8_t *buf, uint32_t len)
+{
+    memset(buf, 0, len);
+    if (addr == TSP_STM_ADDR && s->tsp_cmd_len >= 1 &&
+        s->tsp_cmd[0] == FTS_READ_DEVICE_ID && len >= 4) {
+        buf[2] = FTS_ID0;
+        buf[3] = FTS_ID1;
+    } else if (addr == TSP_STM_ADDR && s->tsp_cmd_len >= 2 &&
+               s->tsp_cmd[0] == 0xfa && s->tsp_cmd[1] == 0x20 &&
+               len >= 2) {
+        buf[0] = FTS_ID1;
+        buf[1] = FTS_ID0;
+    }
+    /* Zinitix and all other reads: zero, values unverified. */
+    error_report("sm8250-geni-i2c: tsp read addr=0x%02x len=%u "
+                 "cmd0=%02x b0=%02x b1=%02x b2=%02x b3=%02x",
+                 addr, len, s->tsp_cmd_len ? s->tsp_cmd[0] : 0,
+                 len > 0 ? buf[0] : 0, len > 1 ? buf[1] : 0,
+                 len > 2 ? buf[2] : 0, len > 3 ? buf[3] : 0);
+}
+
+static const GeniI2cSlaveOps geni_i2c_slave_ops[] = {
+    [GENI_I2C_SLAVES_MAX77705] = {
+        max77705_slave_known, max77705_slave_write,
+        max77705_slave_read,
+    },
+    [GENI_I2C_SLAVES_TSP_NACK] = {
+        tsp_slave_known, tsp_slave_write, tsp_slave_read,
+    },
+    [GENI_I2C_SLAVES_TSP_ZINITIX] = {
+        tsp_slave_known, tsp_slave_write, tsp_slave_read,
+    },
+    [GENI_I2C_SLAVES_TSP_STM] = {
+        tsp_slave_known, tsp_slave_write, tsp_slave_read,
+    },
+};
+
+static const GeniI2cSlaveOps *geni_i2c_ops_for(
+    Sm8250GeniI2cState *s)
+{
+    if (s->slave_set >= ARRAY_SIZE(geni_i2c_slave_ops)) {
+        return &geni_i2c_slave_ops[GENI_I2C_SLAVES_TSP_NACK];
+    }
+    return &geni_i2c_slave_ops[s->slave_set];
+}
+
+static bool geni_i2c_slave_known(Sm8250GeniI2cState *s,
+                                 uint32_t addr)
+{
+    return geni_i2c_ops_for(s)->known(s, addr);
+}
+
+static void geni_i2c_slave_write(Sm8250GeniI2cState *s,
+                                 uint32_t addr,
+                                 const uint8_t *buf, uint32_t len)
+{
+    geni_i2c_ops_for(s)->write(s, addr, buf, len);
+}
+
+static void geni_i2c_slave_read(Sm8250GeniI2cState *s,
+                                uint32_t addr,
+                                uint8_t *buf, uint32_t len)
+{
+    geni_i2c_ops_for(s)->read(s, addr, buf, len);
+}
+
 /* ---- GENI I2C command execution ---- */
 
 /* Bounded command trace (stage 112): ABL max77705 init. */
-static unsigned geni_i2c_cmd_trace_n;
-
 static void geni_i2c_finish(Sm8250GeniI2cState *s)
 {
     if (geni_irq_trace()) {
@@ -706,7 +838,7 @@ static void geni_i2c_start_rx(Sm8250GeniI2cState *s)
 
 static void geni_i2c_tx_complete(Sm8250GeniI2cState *s)
 {
-    if (geni_i2c_cmd_trace_n < 400) {
+    if (s->cmd_trace_n < 400) {
         error_report("sm8250-geni-i2c: tx addr=0x%02x len=%u "
                      "b0=%02x b1=%02x b2=%02x b3=%02x",
                      s->cmd_addr, s->tx_need,
@@ -744,8 +876,8 @@ static void geni_i2c_start_cmd(Sm8250GeniI2cState *s, uint32_t val)
                      s->m_irq_status, s->m_irq_en, s->se_irq_en,
                      s->tx_watermark, s->rx_watermark);
     }
-    if (geni_i2c_cmd_trace_n < 400) {
-        geni_i2c_cmd_trace_n++;
+    if (s->cmd_trace_n < 400) {
+        s->cmd_trace_n++;
         error_report("sm8250-geni-i2c: cmd addr=0x%02x op=%u "
                      "txlen=%u rxlen=%u params=0x%x",
                      s->cmd_addr, s->cmd_opcode, s->tx_trans_len,
@@ -773,7 +905,7 @@ static void geni_i2c_start_cmd(Sm8250GeniI2cState *s, uint32_t val)
         return;
     }
 
-    if (!geni_i2c_slave_known(s->cmd_addr) &&
+    if (!geni_i2c_slave_known(s, s->cmd_addr) &&
         !(s->cmd_params & I2C_PARAM_IGNORE_ADD_NACK) &&
         s->cmd_opcode != I2C_OP_BUS_CLEAR &&
         s->cmd_opcode != I2C_OP_STOP_ON_BUS) {
@@ -1141,13 +1273,35 @@ static void geni_i2c_reset_hold(Object *obj, ResetType type)
     s->rx_pos = 0;
     /* MAX77705 is battery-powered: regfiles survive SoC reset. */
     geni_i2c_update_irq(s);
-    max77705_update_int(s);
+    if (s->slave_set == GENI_I2C_SLAVES_MAX77705) {
+        max77705_update_int(s);
+    }
+}
+
+static void tsp_ldo_en_in(void *opaque, int n, int level)
+{
+    Sm8250GeniI2cState *s = opaque;
+
+    if (!!level != s->tsp_ldo_en) {
+        s->tsp_ldo_en = !!level;
+        error_report("sm8250-geni-i2c: tsp_ldo_en gpio92 %s",
+                     level ? "on" : "off");
+    }
 }
 
 static void geni_i2c_realize(DeviceState *dev, Error **errp)
 {
     Sm8250GeniI2cState *s = SM8250_GENI_I2C(dev);
 
+    if (s->slave_set != GENI_I2C_SLAVES_MAX77705) {
+        qemu_log_mask(LOG_UNIMP,
+                      "sm8250-geni-i2c: touch SE5 slave-set %u "
+                      "(1=NACK both, 2=Zinitix 0x20 ACK-id, "
+                      "3=STM 0x49 ACK-id); tsp-irq -> TLMM "
+                      "gpio15, tsp_ldo_en gpio92 observed\n",
+                      s->slave_set);
+        return;
+    }
     max77705_seed(s);
     qemu_log_mask(LOG_UNIMP,
                   "sm8250-geni-i2c: MAX77705 at 0x%02x, VBUS %s; "
@@ -1172,11 +1326,37 @@ static void geni_i2c_init(Object *obj)
                              "max77705-int-n", 1);
     qdev_init_gpio_in_named(DEVICE(obj), max77705_cable_attach,
                             "cable-attach", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->tsp_irq,
+                             "tsp-irq", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), tsp_ldo_en_in,
+                            "tsp-ldo-en", 1);
 }
 
 static const Property geni_i2c_props[] = {
     DEFINE_PROP_BOOL("vbus-present", Sm8250GeniI2cState,
                      vbus_present, true),
+    DEFINE_PROP_UINT32("slave-set", Sm8250GeniI2cState,
+                       slave_set, GENI_I2C_SLAVES_MAX77705),
+};
+
+static bool geni_i2c_tsp_needed(void *opaque)
+{
+    Sm8250GeniI2cState *s = opaque;
+
+    return s->slave_set != GENI_I2C_SLAVES_MAX77705;
+}
+
+static const VMStateDescription vmstate_geni_i2c_tsp = {
+    .name = TYPE_SM8250_GENI_I2C "/tsp",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = geni_i2c_tsp_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8_ARRAY(tsp_cmd, Sm8250GeniI2cState, 8),
+        VMSTATE_UINT32(tsp_cmd_len, Sm8250GeniI2cState),
+        VMSTATE_BOOL(tsp_ldo_en, Sm8250GeniI2cState),
+        VMSTATE_END_OF_LIST()
+    }
 };
 
 static const VMStateDescription vmstate_geni_i2c = {
@@ -1222,6 +1402,10 @@ static const VMStateDescription vmstate_geni_i2c = {
         VMSTATE_UINT8(chg_ptr, Sm8250GeniI2cState),
         VMSTATE_BOOL(fg_lo_phase, Sm8250GeniI2cState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_geni_i2c_tsp,
+        NULL
     }
 };
 

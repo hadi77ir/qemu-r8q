@@ -9057,6 +9057,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
      * drives PM8150L gpio11 through the SPMI arbiter IRQ.
      */
     DeviceState *max77705_geni = NULL;
+    DeviceState *tsp_geni = NULL;
 
     if (quirks_enabled("max77705-vbus-extcon")) {
         DeviceState *geni = qdev_new(TYPE_SM8250_GENI_I2C);
@@ -9079,6 +9080,41 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                 qdev_get_gpio_in_named(sm8250_spmi_apid_dev,
                                        "max77705-int-n", 0));
         }
+    }
+
+    /*
+     * Touch GENI SE5 (stage 217, TOUCH-SURFACE slices
+     * 1+2): i2c@994000 SPI 606 [dtbo fragment176],
+     * dual-source Zinitix 0x20 / STM 0x49.  Opt-in
+     * quirks only, no preset: tsp-se5-i2c NACKs both,
+     * tsp-se5-zinitix / tsp-se5-stm ACK-id exactly one
+     * (fitted-part determination arms).  Implies TLMM
+     * (below) for tsp-irq gpio15 in / tsp_ldo_en
+     * gpio92 out observation.
+     */
+    if (quirks_enabled("tsp-se5-i2c") ||
+        quirks_enabled("tsp-se5-zinitix") ||
+        quirks_enabled("tsp-se5-stm")) {
+        DeviceState *geni = qdev_new(TYPE_SM8250_GENI_I2C);
+        uint32_t slave_set = GENI_I2C_SLAVES_TSP_NACK;
+
+        if (quirks_enabled("tsp-se5-zinitix") &&
+            quirks_enabled("tsp-se5-stm")) {
+            error_report("sm8250: both tsp ACK quirks set, "
+                         "serving NACK both");
+        } else if (quirks_enabled("tsp-se5-zinitix")) {
+            slave_set = GENI_I2C_SLAVES_TSP_ZINITIX;
+        } else if (quirks_enabled("tsp-se5-stm")) {
+            slave_set = GENI_I2C_SLAVES_TSP_STM;
+        }
+        qdev_prop_set_uint32(geni, "slave-set", slave_set);
+        tsp_geni = geni;
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(geni),
+                                 &error_fatal);
+        sysbus_mmio_map_overlap(SYS_BUS_DEVICE(geni), 0,
+                                SM8250_GENI_SE5_BASE, 1);
+        sysbus_connect_irq(SYS_BUS_DEVICE(geni), 0,
+                           s->spi[SM8250_GENI_SE5_SPI]);
     }
 
     /*
@@ -9169,7 +9205,7 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
             sysbus_mmio_map_overlap(SYS_BUS_DEVICE(cci1), 0,
                                     SM8250_CCI1_BASE, 1);
         }
-        if (quirks_enabled("cam-cci-tlmm") || esoc) {
+        if (quirks_enabled("cam-cci-tlmm") || esoc || tsp_geni) {
             tlmm = qdev_new(TYPE_SM8250_TLMM);
             qdev_prop_set_bit(tlmm, "pdc-gpio-wake",
                               quirks_enabled("pdc-gpio-wake"));
@@ -9180,6 +9216,17 @@ static void sm8250_realize(DeviceState *dev, Error **errp)
                                     SM8250_TLMM_BASE, 1);
             sysbus_connect_irq(SYS_BUS_DEVICE(tlmm), 0,
                                s->spi[SM8250_TLMM_SPI]);
+            if (tsp_geni) {
+                /* Touch IRQ gpio15 (dtbo irq_gpio 15) and
+                 * tsp_ldo_en gpio92 observation. */
+                qdev_connect_gpio_out_named(
+                    tsp_geni, "tsp-irq", 0,
+                    qdev_get_gpio_in_named(tlmm, "pin-in", 15));
+                qdev_connect_gpio_out_named(
+                    tlmm, "pin-out", 92,
+                    qdev_get_gpio_in_named(tsp_geni,
+                                           "tsp-ldo-en", 0));
+            }
         }
         if (esoc) {
             qdev_connect_gpio_out_named(tlmm, "pin-out", 56,

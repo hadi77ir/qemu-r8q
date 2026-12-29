@@ -162,6 +162,21 @@ static const QuirkInfo r8q_quirks[] = {
       "stock driver registers psy/extcon and dwc3-msm "
       "starts gadget pullup; opt-in only, in no preset, "
       "stock/snapshot quirk sets unchanged (W1.5 USB)" },
+    { "tsp-se5-i2c", "board:r8q", "touch",
+      "GENI I2C SE5 0x994000 SPI606 (dtbo fragment176) "
+      "+ TLMM gpio15/92; dual-source touch Zinitix "
+      "0x20 / STM 0x49 both truthful NACK; opt-in, "
+      "no preset (stage 217)" },
+    { "tsp-se5-zinitix", "board:r8q", "touch",
+      "SE5 as tsp-se5-i2c but ACK-id Zinitix ZT7650 "
+      "0x20 only (zero/unverified values, driver "
+      "version-check gates on transfer success); "
+      "STM 0x49 NACK; opt-in, no preset" },
+    { "tsp-se5-stm", "board:r8q", "touch",
+      "SE5 as tsp-se5-i2c but ACK-id STM FTS5CU56A "
+      "0x49 only (FTS_ID0 0x48/FTS_ID1 0x36 from "
+      "driver source); Zinitix 0x20 NACK; opt-in, "
+      "no preset" },
     { "geni-irq-trace", "soc:sm8250", "usb-vbus",
       "bounded GENI I2C IRQ/cmd/FIFO trace (run121/122 "
       "freeze t=31.3 in geni_i2c_irq); resume-only, "

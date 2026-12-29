@@ -18043,6 +18043,107 @@ static void test_max77705_vbus_extcon(void)
     qtest_end();
 }
 
+/* Touch SE5 (stage 217): slave-set dispatch, NACK/ACK-id. */
+#define GENI_SE5_BASE 0x00994000ULL
+
+static uint32_t se5_cmd(uint32_t op, uint8_t addr)
+{
+    writel(GENI_SE5_BASE + GENI_M_CMD0, GENI_CMD(op, addr));
+    return readl(GENI_SE5_BASE + GENI_M_IRQ_ST);
+}
+
+static void se5_write_read(uint8_t addr, const uint8_t *tx,
+                           uint32_t txlen, uint8_t *rx,
+                           uint32_t rxlen)
+{
+    uint32_t i;
+
+    writel(GENI_SE5_BASE + GENI_TX_LEN, txlen);
+    writel(GENI_SE5_BASE + GENI_RX_LEN, rxlen);
+    writel(GENI_SE5_BASE + GENI_M_CMD0, GENI_CMD(3, addr));
+    for (i = 0; i < txlen; i += 4) {
+        uint32_t word = 0, j;
+
+        for (j = 0; j < 4 && i + j < txlen; j++) {
+            word |= (uint32_t)tx[i + j] << (8 * j);
+        }
+        writel(GENI_SE5_BASE + GENI_TX_FIFO, word);
+    }
+    g_assert_cmpuint(readl(GENI_SE5_BASE + GENI_M_IRQ_ST) &
+                     GENI_IRQ_DONE, ==, GENI_IRQ_DONE);
+    for (i = 0; i < rxlen; i += 4) {
+        uint32_t word = readl(GENI_SE5_BASE + GENI_RX_FIFO);
+        uint32_t j;
+
+        for (j = 0; j < 4 && i + j < rxlen; j++) {
+            rx[i + j] = word >> (8 * j);
+        }
+    }
+    writel(GENI_SE5_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_DONE | GENI_IRQ_RX_LAST | GENI_IRQ_RX_WM);
+}
+
+static void test_tsp_se5_i2c(void)
+{
+    uint8_t rx[8];
+
+    /* Quirk off: no GENI identity at SE5. */
+    qtest_start("-machine r8q,quirks=none "
+                "-m 512M -smp 2 -display none");
+    g_assert_cmphex(readl(GENI_SE5_BASE + GENI_FW_REV), ==, 0);
+    qtest_end();
+
+    /* NACK set: both dual-source addresses absent, TLMM
+     * implied (gpio92 drive/readback, gpio15 idle low). */
+    qtest_start("-machine r8q,quirks=tsp-se5-i2c "
+                "-m 512M -smp 2 -display none");
+    g_assert_cmpuint((readl(GENI_SE5_BASE + GENI_FW_REV) >> 8) &
+                     0xff, ==, 3);
+    g_assert_cmpuint(se5_cmd(4, 0x20) & GENI_IRQ_GP1, ==,
+                     GENI_IRQ_GP1);
+    writel(GENI_SE5_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_GP1 | GENI_IRQ_FAILURE);
+    g_assert_cmpuint(se5_cmd(4, 0x49) & GENI_IRQ_GP1, ==,
+                     GENI_IRQ_GP1);
+    writel(GENI_SE5_BASE + GENI_M_IRQ_CLR,
+           GENI_IRQ_GP1 | GENI_IRQ_FAILURE);
+    writel(0x0f000000 + 92 * 0x1000, BIT(9));
+    writel(0x0f000000 + 92 * 0x1000 + 4, BIT(1));
+    g_assert_cmpuint(readl(0x0f000000 + 92 * 0x1000 + 4) & 2,
+                     ==, 2);
+    g_assert_cmpuint(readl(0x0f000000 + 15 * 0x1000 + 4) & 1,
+                     ==, 0);
+    qtest_end();
+
+    /* STM ACK-id: FTS_ID0/ID1 at device-id + hw-id reads,
+     * Zinitix still NACK. */
+    qtest_start("-machine r8q,quirks=tsp-se5-stm "
+                "-m 512M -smp 2 -display none");
+    se5_write_read(0x49, (const uint8_t[]){ 0x22 }, 1, rx, 5);
+    g_assert_cmphex(rx[2], ==, 0x48);
+    g_assert_cmphex(rx[3], ==, 0x36);
+    se5_write_read(0x49,
+                   (const uint8_t[]){ 0xfa, 0x20, 0, 0, 0 },
+                   5, rx, 8);
+    g_assert_cmphex(rx[0], ==, 0x36);
+    g_assert_cmphex(rx[1], ==, 0x48);
+    g_assert_cmpuint(se5_cmd(4, 0x20) & GENI_IRQ_GP1, ==,
+                     GENI_IRQ_GP1);
+    qtest_end();
+
+    /* Zinitix ACK-id: vendor-id reg 0x001c LE read succeeds
+     * (zero/unverified), STM still NACK. */
+    qtest_start("-machine r8q,quirks=tsp-se5-zinitix "
+                "-m 512M -smp 2 -display none");
+    se5_write_read(0x20, (const uint8_t[]){ 0x1c, 0x00 },
+                   2, rx, 2);
+    g_assert_cmphex(rx[0], ==, 0);
+    g_assert_cmphex(rx[1], ==, 0);
+    g_assert_cmpuint(se5_cmd(4, 0x49) & GENI_IRQ_GP1, ==,
+                     GENI_IRQ_GP1);
+    qtest_end();
+}
+
 static void test_cam_cci_tlmm(void)
 {
     qtest_start("-machine r8q,quirks=cam-cci-tlmm "
@@ -18517,5 +18618,6 @@ int main(int argc, char **argv)
     qtest_add_func("/r8q/qupv3-wrapper-trace",
                    test_qupv3_wrapper_trace);
     qtest_add_func("/r8q/geni-uart", test_geni_uart);
+    qtest_add_func("/r8q/tsp-se5-i2c", test_tsp_se5_i2c);
     return g_test_run();
 }
