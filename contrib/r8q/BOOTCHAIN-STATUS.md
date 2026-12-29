@@ -7397,3 +7397,38 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     options in TOUCH-SURFACE.md; no model built
     this arm, no tap sequence claimed. Path4/2
     untouched pending Augustus.
+217. Touch slices 1+2 (2026-12-29).
+    Slice1 commit b30d5bf82f: GENI slave ops table,
+    SE0 MAX77705 bodies unchanged through dispatch;
+    SE5 0x994000 SPI606 behind tsp-se5-i2c (NACK
+    both) / tsp-se5-zinitix (ACK-id 0x20, zero/
+    unverified) / tsp-se5-stm (ACK-id 0x49, FTS_ID0
+    0x48/ID1 0x36 driver-source), opt-in no preset;
+    SE5 implies TLMM, tsp-irq gpio15 in, tsp_ldo_en
+    gpio92 observed. r8q-test 49/49 local incl.
+    unchanged max77705 regression; container build
+    + tsp/max77705 qtest pass (patch applied over
+    geni-fix, backup /work/pre-stage217-backup).
+    Slice2 run255 arms (composed150 resume, run254
+    quirk set + one tsp quirk, cap300): all three
+    identical. Invalid proto 0 gone, i2c_geni
+    994000 adapter registers, tsp_ldo_en gpio92 on
+    observed, zero tsp I2C transfers: both drivers
+    probe t=31.336 bus5 and fail panel-identity
+    gate before chip-id, lcd is not attached 0,
+    FTS failed(-19). Driver source: FTS lcdtype
+    0x805080/81, Zinitix (lcdtype>>8) 0x8000/8040;
+    lcd_id=0 from ABL cmdline (DSI panel ID
+    unmodelled). Fitted part is panel-ID-encoded;
+    ACK-id cannot distinguish until LCD_ID surface
+    presents fitted panel id. No input claimed.
+    Enumeration arm run257 (tsp-se5-i2c, cap2100):
+    stopped wall547 guest t=109.0, init/zygote up,
+    no regression, boot_completed/pullup not
+    reached at icount rate; enumeration unproven
+    with SE5 quirk, SE0 regression is qtest-level.
+    Next slice: LCD_ID evidence (Samsung display
+    sparse-add, lcd_id parse, AMS646YD01 panel id,
+    ABL cmdline surface), then re-run ACK arms.
+    Path4/2 untouched. Push access-blocked, ahead 3
+    + ledger, retry owed.
