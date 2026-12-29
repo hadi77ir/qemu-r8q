@@ -30,9 +30,9 @@ Stock enumeration already exposes CDC ACM (0x84 intr, 0x83/0x02 data) plus vendo
 
 MTP bulk/interrupt endpoints enumerate and bind. MTP can write files to shared storage (CE/media), but no known stock consumer turns a media file into a persistent prop or settings change. Smallest arm: none unless a Samsung service watching shared storage for config is identified.
 
-## 7. Input surface to Settings toggle (hypothesis, larger)
+## 7. Input surface to Settings toggle (researched stage 216)
 
-The stock-faithful route remains driving Settings developer options (USB debugging + OEM unlock toggle) with modelled touch/keys. Touch is UNKNOWN/absent in the matrix; display/composer is alive. This needs a touch model (I2C/TLMM evidence) plus UI automation against SystemUI/Settings, then surfaces 1/2 get written by the guest itself. Largest arm, only stock-faithful one besides deferred path 2.
+The stock-faithful route remains driving Settings developer options (USB debugging + OEM unlock toggle) with modelled touch/keys; surfaces 1/2 then get written by the guest itself. Controller identity, bus, IRQ, protocol depth, model slices, and exact stop: `TOUCH-SURFACE.md`. Summary: dual-source Zinitix ZT7650 @0x20 / STM FTS5CU56A @0x49 on GENI SE5 I2C 0x994000 SPI 606, IRQ gpio15, fitted part unknown, SE5 unmodelled, no screenshot surface yet. Largest arm, only stock-faithful one besides deferred path 2.
 
 ## Ranking
 

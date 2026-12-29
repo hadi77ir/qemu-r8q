@@ -7374,3 +7374,26 @@ boot.img 67,108,864 B, dtbo.img 8,388,608 B, recovery.img
     touch-to-Settings (7), path 4 / path 2 deferred,
     Augustus decision pending. Pristine untouched,
     daemon restored after run.
+216. Touch surface research (2026-12-29).
+    contrib/r8q/TOUCH-SURFACE.md: stock dtbo
+    fragment176 qupv3_se5_i2c (0x994000 SPI606,
+    gpio12/13 qup5) dual-source touchscreen@20
+    zinitix,zt_ts_device ZT7650 + touchscreen@49
+    stm,fts_touch FTS5CU56A, both ok, irq gpio15
+    0x2008, tsp_ldo_en gpio92 3.0V, res 1080x2400;
+    melfas@48 disabled. Fragment57 se13
+    (0xa94000 SPI358) st,fts@49 irq39/reset38 =
+    second panel variant, applied set unverified.
+    r8q.config both drivers + SEC_SECURE_TOUCH.
+    Fitted controller unknown. Driver source
+    sparse-added drivers/input/touchscreen: FTS
+    probe chip-id/sysinfo/fw/TCLM/event-FIFO,
+    Zinitix ~10.4k lines; neither simple regfile.
+    Guest run254: no touch probe lines, sec_input
+    volume_up only. GENI model SE0-only MAX77705
+    hardcoded; SE5 instance + slave refactor,
+    TLMM gpio15 IRQ, screenshot surface owed.
+    Plan slices + mock-evdev/virtio-input labelled
+    options in TOUCH-SURFACE.md; no model built
+    this arm, no tap sequence claimed. Path4/2
+    untouched pending Augustus.

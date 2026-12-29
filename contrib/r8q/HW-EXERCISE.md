@@ -27,7 +27,7 @@ first-class truthful verdict, silent fake success is FAIL.
 | Feature | Verdict | Evidence / gap |
 |---|---|---|
 | Display/composer/GPU | PASS-alive, render UNKNOWN | SF/composer/allocator/bootanim/gpu alive; FB scanout, GMU HFI + CP PM4 fence, no rendering |
-| Touch/keys | UNKNOWN/absent | sec-sysinput alive, PON input, no touch lines; TLMM/QUP unimplemented, FTS harness not stock-visible |
+| Touch/keys | UNKNOWN/absent | sec-sysinput alive, PON input, volume_up sec_input lines, no touch probe lines; dual-source ZT7650@0x20/FTS5CU56A@0x49 on GENI SE5 0x994000 SPI606 IRQ gpio15 (TOUCH-SURFACE.md stage216), fitted part unknown, SE5 unmodelled |
 | Sensors | FAIL SSC loop | sensors HAL alive, factory_ssc x14 loop; SLPI/GLINK absent |
 | Camera capture | FAIL crash | provider SIGSEGV, cameraserver SIGABRT; CCI queues+sensor slaves+TLMM subset landed opt-in quirk cam-cci-tlmm (cci0 0x0ac4f000 verified, cci1/SPI unverified), qtest; CSIPHY/IFE absent, live probe owed host return |
 | Audio | UNKNOWN-alive | audio HAL/audioserver alive, no stream evidence; ADSP/SoundWire absent |
